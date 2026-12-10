@@ -1,0 +1,34 @@
+name: windows-daemon
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  daemon-windows-paths-and-exe:
+    name: Daemon Windows paths (pycaw/SendInput/SMTC mocked) + PyInstaller exe build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install daemon deps incl. Windows extras and PyInstaller
+        working-directory: daemon
+        run: |
+          python -m pip install -e ".[test,windows,dev]"
+      - name: Run daemon tests on Windows (platform modules mocked, ANF-100..105)
+        working-directory: daemon
+        run: python -m pytest tests -q
+      - name: Build PyInstaller onefile exe (ANF-100)
+        working-directory: daemon
+        run: pyinstaller daemon.spec --noconfirm --distpath dist
+      - name: Verify exe artifact exists
+        run: |
+          Test-Path dist/lan-playlist-daemon.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lan-playlist-daemon-exe
+          path: daemon/dist/lan-playlist-daemon.exe

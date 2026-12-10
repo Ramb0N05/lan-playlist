@@ -1,0 +1,42 @@
+name: ui-tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  chromium-dom-checks:
+    name: Chromium WebDriver DOM checks with screenshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install system deps (chromium, chromedriver, backend deps)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y chromium chromium-driver
+          pip install selenium httpx fastapi "uvicorn[standard]" sqlalchemy apscheduler argon2-cffi pydantic pydantic-settings astral pytest pytest-asyncio
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run build
+      - name: Run DOM checks (screenshots per test case)
+        working-directory: frontend
+        env:
+          SHOTS_DIR: ${{ github.workspace }}/ui-shots
+        run: python tests/ui_dom_check.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screenshots
+          path: ui-shots

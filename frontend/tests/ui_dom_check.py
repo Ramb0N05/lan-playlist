@@ -1,0 +1,287 @@
+"""Chromium WebDriver DOM checks against the spec (ANF-050..084, NFR-008/010, ANF-157).
+
+Starts the real backend (uvicorn) with a seeded temp SQLite DB and the built
+frontend, then drives headless Chromium via Selenium. Every check saves a
+screenshot. No Spotify API is called (backend runs without tokens; all Spotify
+paths are unused in these checks).
+
+Run: python frontend/tests/ui_dom_check.py
+Env:  BACKEND_URL (default http://127.0.0.1:8123), SHOTS_DIR (default ./shots)
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+
+REPO = Path(__file__).resolve().parents[2]
+BACKEND_DIR = REPO / "backend"
+sys.path.insert(0, str(BACKEND_DIR))
+
+BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8123")
+SHOTS = Path(os.environ.get("SHOTS_DIR", str(Path(__file__).parent / "shots")))
+SHOTS.mkdir(parents=True, exist_ok=True)
+
+os.environ["DATABASE_URL"] = f"sqlite:///{SHOTS.parent / 'ui-test.db'}"
+os.environ["ADMIN_USERNAME"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "admin-password-123"
+os.environ["SESSION_SECRET"] = "ui-secret"
+
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.orm import sessionmaker  # noqa: E402
+
+from app.auth.passwords import hash_password  # noqa: E402
+from app.db import Base  # noqa: E402
+from app.models import (  # noqa: E402
+    AppSetting,
+    AuditLog,
+    Event,
+    EventConfig,
+    PlaybackDevice,
+    Song,
+    SpotifyAccount,
+    SunriseTime,
+    User,
+)
+from app.services.playback import hash_token  # noqa: E402
+from app.timeutil import to_iso  # noqa: E402
+
+
+def seed() -> None:
+    db_path = SHOTS.parent / "ui-test.db"
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(db_path) + suffix)
+        if p.exists():
+            p.unlink()
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    db = factory()
+    now = datetime.now(timezone.utc)
+    admin = User(username="admin", role="admin", password_hash=hash_password("admin-password-123"), login_disabled=0, created_at=to_iso(now))
+    user = User(username="bob", role="user", password_hash=hash_password("bob-password-123"), login_disabled=0, created_at=to_iso(now))
+    db.add_all([admin, user])
+    db.commit()
+    event = Event(
+        name="Probelauf", start_ts=to_iso(now - timedelta(hours=1)), end_ts=to_iso(now + timedelta(days=2)),
+        latest_add_time=None, active_playlist_id="pl1", status="active",
+        location_lat=52.5, location_lng=13.4, timezone="Europe/Berlin", created_at=to_iso(now),
+    )
+    db.add(event)
+    db.commit()
+    db.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8, bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=1, gaming_required=1, budget_reset_mode="additive", sunrise_source="api"))
+    db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(now + timedelta(hours=5)), source="api"))
+    db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=0))
+    db.add(SpotifyAccount(account="admin", access_token=None, refresh_token="rt", expires_at=None, authorized_at=to_iso(now), scopes="playlist-modify-public playlist-modify-private"))
+    db.add(SpotifyAccount(account="playback", access_token="at", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="user-read-playback-state user-modify-playback-state"))
+    db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json='{"audio_devices":[{"id":"d1","name":"Lautsprecher","is_default":true}],"default_device":"d1"}', restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))
+    db.add(AppSetting(key="watchdog_last", value='{"ts":"%s","warnings":[],"playing":true,"current_track":"t1","progress_ms":1000}' % to_iso(now)))
+    from app.services import audit
+
+    audit.log_action(db, "song_add", {"event_id": event.id, "song_id": 1, "spotify_track_id": "t1"}, actor_user_id=user.id, spotify_snapshot_id="snap1")
+    audit.log_action(db, "config_change", {"event_id": event.id}, actor_user_id=admin.id)
+    db.commit()
+    db.close()
+
+
+def start_backend() -> subprocess.Popen:
+    env = dict(os.environ)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8123"],
+        cwd=BACKEND_DIR, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    for _ in range(60):
+        try:
+            if httpx.get(f"{BACKEND_URL}/api/public/status", timeout=1).status_code == 200:
+                return proc
+        except Exception:
+            time.sleep(0.5)
+    raise RuntimeError("backend did not start")
+
+
+def main() -> int:
+    seed()
+    proc = start_backend()
+    failures: list[str] = []
+    try:
+        from selenium import webdriver
+        from selenium.webdriver.chrome.options import Options
+        from selenium.webdriver.chrome.service import Service
+        from selenium.webdriver.common.by import By
+
+        opts = Options()
+        opts.add_argument("--headless=new")
+        opts.add_argument("--no-sandbox")
+        opts.add_argument("--disable-dev-shm-usage")
+        opts.add_argument("--window-size=1280,2000")
+        driver = webdriver.Chrome(service=Service(), options=opts)
+
+        def check(name: str, fn) -> None:
+            try:
+                fn()
+                print(f"PASS {name}")
+            except Exception as exc:
+                failures.append(f"{name}: {exc}")
+                print(f"FAIL {name}: {exc}")
+            driver.save_screenshot(str(SHOTS / f"{name}.png"))
+
+        def has(testid: str):
+            return driver.find_element(By.CSS_SELECTOR, f"[data-testid='{testid}']")
+
+        def text_of(testid: str) -> str:
+            return has(testid).text
+
+        # --- public home (ANF-050..053) ---
+        driver.get(BACKEND_URL)
+        time.sleep(1.5)
+
+        def c_public():
+            assert has("public-home")
+            assert has("public-status")
+            assert has("queue")
+            assert has("login-button")
+            assert "Probelauf" in text_of("public-status")
+            assert has("attribution-spotify")
+            assert "sunrise-sunset.org" in driver.find_element(By.CSS_SELECTOR, "[data-testid='attribution-sunrise']").text
+
+        check("public-home", c_public)
+
+        def c_dark_default():
+            assert "dark" in driver.execute_script("return document.documentElement.className")
+
+        check("dark-default", c_dark_default)
+
+        # --- login as user -> user view (ANF-060..062) ---
+        has("login-button").click()
+        time.sleep(0.5)
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("bob")
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("bob-password-123")
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+        time.sleep(1.5)
+
+        def c_userview():
+            assert has("user-view")
+            assert "Restbudget" in text_of("budget-remaining")
+            assert has("next-reset")
+            assert has("gaming-status")
+            assert has("my-songs")
+            assert "Testlied" in text_of("my-songs")
+            assert has("search-field")
+            assert has("link-field")
+            assert has("password-box")
+
+        check("user-view", c_userview)
+
+        # --- login as admin -> AdminUI (ANF-070..084) ---
+        driver.get(BACKEND_URL)
+        time.sleep(1)
+        has("login-button").click()
+        time.sleep(0.5)
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+        time.sleep(1.5)
+        has("nav-admin").click()
+        time.sleep(1)
+
+        def c_event_form():
+            assert has("event-admin")
+            assert has("event-form")
+            assert has("reset-mode")
+            assert has("sunrise-source")
+            assert has("token-status")
+            assert has("reauth-admin")
+            assert has("reauth-playback")
+
+        check("admin-events", c_event_form)
+
+        has("tab-users").click()
+        time.sleep(1)
+
+        def c_users():
+            assert has("users-admin")
+            assert has("lockdown-toggle")
+            assert has("user-list")
+            assert "bob" in text_of("user-list")
+            assert has("gaming-box")
+
+        check("admin-users", c_users)
+
+        has("tab-playlist").click()
+        time.sleep(1)
+
+        def c_playlist():
+            assert has("playlist-admin")
+            assert has("playlist-table")
+            assert "Testlied" in driver.find_element(By.CSS_SELECTOR, "[data-testid='playlist-table']").text
+            assert has("privileged-toggle")
+
+        check("admin-playlist", c_playlist)
+
+        has("tab-monitoring").click()
+        time.sleep(1)
+
+        def c_monitoring():
+            assert has("monitoring-admin")
+            web = text_of("actions-webapi")
+            daemon = text_of("actions-daemon")
+            assert "Web API" in web and "Play" in web and "Pause" in web
+            assert "Daemon" in daemon
+            assert has("volume-webapi") and has("volume-daemon")
+            assert has("device-dropdown")
+            assert has("watchdog-warnings") or "Keine Abweichungen" in driver.page_source
+
+        check("admin-monitoring", c_monitoring)
+
+        has("tab-audit").click()
+        time.sleep(1)
+
+        def c_audit():
+            assert has("audit-admin")
+            assert has("audit-filters")
+            assert has("revert-1")  # song_add entry is revertible (ANF-131)
+
+        check("admin-audit", c_audit)
+
+        has("tab-stats").click()
+        time.sleep(1)
+
+        def c_stats():
+            assert has("stats-admin")
+            assert has("export-csv") and has("export-json")
+
+        check("admin-stats", c_stats)
+
+        # German umlauts present (NFR-010)
+        def c_umlauts():
+            body = driver.find_element(By.TAG_NAME, "body").text
+            assert any(ch in body for ch in "äöüÄÖÜ"), "no umlauts found"
+
+        check("german-umlauts", c_umlauts)
+
+        driver.quit()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    if failures:
+        print("\nFAILURES:")
+        for f in failures:
+            print(" -", f)
+        return 1
+    print(f"\nAll DOM checks passed. Screenshots in {SHOTS}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
