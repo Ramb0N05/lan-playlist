@@ -1,0 +1,100 @@
+export interface PublicStatus {
+  event: { id: number; name: string; status: string; timezone: string } | null;
+  current: { title: string; artist: string; added_by: string | null; progress_ms: number } | null;
+  queue: { position: number; title: string; artist: string; duration_ms: number; added_by: string | null }[];
+  total_duration_ms: number;
+  next_reset_ts: string | null;
+}
+
+export interface PublicStats {
+  event: { id: number; name: string; status: string; timezone: string } | null;
+  total_songs: number;
+  total_duration_ms: number;
+  top_songs: { title: string; count: number }[];
+}
+
+export interface MeOverview {
+  event: { id: number; name: string; timezone: string } | null;
+  day_index: number;
+  budget_remaining_sec: number;
+  gaming_done: boolean;
+  bonus_claimed: boolean;
+  next_reset_ts: string | null;
+  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean }[];
+}
+
+export interface Me {
+  id: number;
+  username: string;
+  role: "admin" | "playlist_manager" | "user";
+}
+
+export interface SearchResult {
+  items: { id: string; title: string; artist: string; duration_ms: number; cover_url: string | null }[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface AdminSong {
+  id: number;
+  title: string;
+  artist: string;
+  duration_ms: number;
+  position: number;
+  added_at: string;
+  added_by: string | null;
+  privileged: boolean;
+}
+
+export interface PlaylistView {
+  playlist_id: string | null;
+  playlist: { name: string | null; public: boolean | null; total_tracks: number | null };
+  songs: AdminSong[];
+}
+
+export interface AdminUser {
+  id: number;
+  username: string;
+  role: string;
+  login_disabled: boolean;
+  created_at: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  actor: string;
+  action: string;
+  payload: Record<string, unknown>;
+  comment: string | null;
+  spotify_snapshot_id: string | null;
+  reverted: boolean;
+  revert_of_id: number | null;
+  revertible: boolean;
+}
+
+export interface MonitoringStatus {
+  watchdog: { ts?: string; warnings: { code: string; message: string }[]; playing?: boolean; current_track?: string | null };
+  devices: {
+    id: number;
+    name: string;
+    last_seen: string | null;
+    spotify_process_status: string | null;
+    listener_address: string | null;
+    audio_devices: { id: string; name: string; is_default: boolean }[];
+    default_device: string | null;
+  }[];
+  spotify_accounts: Record<string, { authorized_at: string; expires_at: string | null; has_tokens: boolean; scopes: string }>;
+  server_time: string;
+}
+
+export interface LiveStats {
+  event_id: number;
+  total_songs: number;
+  total_duration_ms: number;
+  per_user: { username: string; songs: number; total_ms: number }[];
+  top_songs: { title: string; count: number }[];
+  adds_per_day: Record<string, number>;
+  budgets: { user_id: number; username: string; day_index: number; budget_remaining_sec: number; bonus_sec: number; gaming_done: boolean; bonus_claimed: boolean }[];
+}
