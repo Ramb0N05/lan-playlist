@@ -1,0 +1,128 @@
+// ANF-076..079: monitoring with action groups "Web API" and "Daemon", both volume axes, device dropdown, token status.
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../api/client";
+import { usePollingQuery } from "../../hooks/polling";
+import type { MonitoringStatus } from "../../api/types";
+import { Button, Card, Select, formatDuration } from "../../components/ui";
+
+export function MonitoringAdmin() {
+  const queryClient = useQueryClient();
+  const status = usePollingQuery<MonitoringStatus>(["monitoring"], "/api/admin/playback/status");
+  const [webVolume, setWebVolume] = useState(50);
+  const [daemonVolume, setDaemonVolume] = useState(50);
+  const [selectedDevice, setSelectedDevice] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+
+  const run = useMutation({
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) => api.post(path, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["monitoring"] }),
+    onError: (e: any) => setMessage(e.message),
+  });
+
+  const m = status.data;
+  const device = m?.devices?.[0];
+  const daemonOnline = !!device?.last_seen;
+  const webApiOnline = !!m?.spotify_accounts?.playback?.has_tokens;
+
+  return (
+    <div className="space-y-4" data-testid="monitoring-admin">
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
+        <div className="space-y-1 text-sm" data-testid="monitoring-status">
+          <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
+          <div>Spotify-Prozess: {device?.spotify_process_status ?? "unbekannt"}</div>
+          <div>Wiedergabe läuft: {m?.watchdog?.playing ? "ja" : "nein"}</div>
+          {m?.watchdog?.warnings?.length ? (
+            <ul className="text-amber-400" data-testid="watchdog-warnings">
+              {m.watchdog.warnings.map((w, i) => (
+                <li key={i}>{w.message}</li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-emerald-400">Keine Abweichungen.</div>
+          )}
+        </div>
+      </Card>
+
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Aktionen</h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div data-testid="actions-webapi" className={webApiOnline ? "" : "opacity-40"}>
+            <h3 className="mb-1 font-semibold">Web API</h3>
+            <div className="flex flex-wrap gap-1">
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/play" })} disabled={!webApiOnline} testId="webapi-play">Play</Button>
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/pause" })} disabled={!webApiOnline} testId="webapi-pause">Pause</Button>
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/start_playlist" })} disabled={!webApiOnline} testId="webapi-start">Playlist starten</Button>
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/next" })} disabled={!webApiOnline} testId="webapi-next">Skip</Button>
+            </div>
+            <div className="mt-2">
+              <label className="text-sm">Lautstärke (Web-API-Achse / Spotify-Connect): {webVolume} %</label>
+              <input
+                type="range" min={0} max={100} value={webVolume}
+                data-testid="volume-webapi"
+                onChange={(e) => setWebVolume(Number(e.target.value))}
+                onMouseUp={() => run.mutate({ path: "/api/admin/playback/webapi/volume", body: { args: { percent: webVolume } } })}
+                className="w-full"
+              />
+            </div>
+          </div>
+          <div data-testid="actions-daemon" className={daemonOnline ? "" : "opacity-40"}>
+            <h3 className="mb-1 font-semibold">Daemon</h3>
+            <div className="flex flex-wrap gap-1">
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/play` })} disabled={!daemonOnline} testId="daemon-play">Play</Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/pause` })} disabled={!daemonOnline} testId="daemon-pause">Pause</Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/open_playlist`, body: { args: { playlist_uri: "spotify:playlist:x" } } })} disabled={!daemonOnline} testId="daemon-open">Playlist öffnen</Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_start` })} disabled={!daemonOnline} testId="daemon-client-start">Client starten</Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_restart` })} disabled={!daemonOnline} testId="daemon-client-restart">Client neu starten</Button>
+            </div>
+            <div className="mt-2">
+              <label className="text-sm">Lautstärke (Daemon-Achse / OS-Mixer): {daemonVolume} %</label>
+              <input
+                type="range" min={0} max={100} value={daemonVolume}
+                data-testid="volume-daemon"
+                onChange={(e) => setDaemonVolume(Number(e.target.value))}
+                onMouseUp={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/volume`, body: { args: { percent: daemonVolume } } })}
+                disabled={!daemonOnline}
+                className="w-full"
+              />
+            </div>
+          </div>
+        </div>
+        {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
+      </Card>
+
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Audiogeräte</h2>
+        <div className="flex items-center gap-2" data-testid="device-dropdown-box">
+          <Select
+            value={selectedDevice || device?.default_device || ""}
+            onChange={(e) => setSelectedDevice(e.target.value)}
+            data-testid="device-dropdown"
+          >
+            {device?.audio_devices?.length ? (
+              device.audio_devices.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} {d.is_default ? "(Standard)" : ""}
+                </option>
+              ))
+            ) : (
+              <option value="">Keine Geräte gemeldet</option>
+            )}
+          </Select>
+          <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/list_devices` })} testId="device-refresh">
+            Aktualisieren
+          </Button>
+          <Button
+            onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/set_device`, body: { args: { device_id: selectedDevice } } })}
+            disabled={!selectedDevice || !daemonOnline}
+            testId="device-set"
+          >
+            Standardgerät setzen
+          </Button>
+        </div>
+        <div className="mt-1 text-xs text-neutral-500">Das Wiedergabegerät wird nie automatisch gesetzt (ANF-079). Gesamtlaufzeit: {formatDuration(0)}</div>
+      </Card>
+    </div>
+  );
+}

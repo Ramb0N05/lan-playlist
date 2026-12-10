@@ -1,0 +1,159 @@
+// ANF-070, ANF-071: event form with concept prefill, config view, status changes, spotify auth.
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../api/client";
+import { usePollingQuery } from "../../hooks/polling";
+import { Button, Card, Input, Select, Toggle } from "../../components/ui";
+
+interface EventItem {
+  id: number;
+  name: string;
+  start_ts: string;
+  end_ts: string;
+  status: string;
+  active_playlist_id: string;
+  timezone: string;
+  latest_add_time: string | null;
+  location_lat: number;
+  location_lng: number;
+}
+
+export function EventAdmin() {
+  const queryClient = useQueryClient();
+  const events = usePollingQuery<{ events: EventItem[] }>(["admin-events"], "/api/admin/events");
+  const spotifyStatus = usePollingQuery<any>(["spotify-status"], "/api/admin/spotify/status");
+  const [form, setForm] = useState({
+    name: "",
+    start_ts: "",
+    end_ts: "",
+    latest_add_time: "",
+    active_playlist_id: "",
+    location_lat: "52.52",
+    location_lng: "13.405",
+    timezone: "Europe/Berlin",
+    budget_day1_min: 10,
+    budget_following_days_min: 5,
+    max_song_min: 8,
+    bonus_min_min: 2,
+    bonus_max_min: 5,
+    bonus_per_day: 1,
+    add_after_sunrise: true,
+    gaming_required: true,
+    budget_reset_mode: "additive",
+    sunrise_source: "api",
+  });
+  const [message, setMessage] = useState<string | null>(null);
+  const [authUrl, setAuthUrl] = useState<{ account: string; url: string } | null>(null);
+  const [redirectedUrl, setRedirectedUrl] = useState("");
+
+  const create = useMutation({
+    mutationFn: (body: unknown) => api.post("/api/admin/events", body),
+    onSuccess: () => {
+      setMessage("Veranstaltung angelegt.");
+      queryClient.invalidateQueries({ queryKey: ["admin-events"] });
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+
+  const finish = useMutation({
+    mutationFn: (id: number) => api.post(`/api/admin/events/${id}/finish`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin-events"] }),
+  });
+
+  const startAuth = useMutation({
+    mutationFn: (account: string) => api.get<{ account: string; authorize_url: string }>(`/api/admin/spotify/authorize?account=${account}`),
+    onSuccess: (data) => setAuthUrl({ account: data.account, url: data.authorize_url }),
+  });
+
+  const submitAuth = useMutation({
+    mutationFn: (body: { account: string; redirected_url: string }) => api.post("/api/admin/spotify/authorize", body),
+    onSuccess: () => {
+      setAuthUrl(null);
+      setRedirectedUrl("");
+      queryClient.invalidateQueries({ queryKey: ["spotify-status"] });
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+
+  return (
+    <div className="space-y-4" data-testid="event-admin">
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Veranstaltung anlegen</h2>
+        <div className="grid gap-2 md:grid-cols-2" data-testid="event-form">
+          <Input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <Input placeholder="Start (ISO-8601)" value={form.start_ts} onChange={(e) => setForm({ ...form, start_ts: e.target.value })} />
+          <Input placeholder="Ende (ISO-8601)" value={form.end_ts} onChange={(e) => setForm({ ...form, end_ts: e.target.value })} />
+          <Input placeholder="Spätester Zugabetermin (optional)" value={form.latest_add_time} onChange={(e) => setForm({ ...form, latest_add_time: e.target.value })} />
+          <Input placeholder="Spotify-Playlist-ID oder Link" value={form.active_playlist_id} onChange={(e) => setForm({ ...form, active_playlist_id: e.target.value })} />
+          <Input placeholder="Breitengrad" value={form.location_lat} onChange={(e) => setForm({ ...form, location_lat: e.target.value })} />
+          <Input placeholder="Längengrad" value={form.location_lng} onChange={(e) => setForm({ ...form, location_lng: e.target.value })} />
+          <Input placeholder="IANA-Zeitzone" value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
+          <Input type="number" placeholder="Budget Tag 1 (Min)" value={form.budget_day1_min} onChange={(e) => setForm({ ...form, budget_day1_min: Number(e.target.value) })} />
+          <Input type="number" placeholder="Budget Folgetage (Min)" value={form.budget_following_days_min} onChange={(e) => setForm({ ...form, budget_following_days_min: Number(e.target.value) })} />
+          <Input type="number" placeholder="Max. Songlänge (Min)" value={form.max_song_min} onChange={(e) => setForm({ ...form, max_song_min: Number(e.target.value) })} />
+          <Input type="number" placeholder="Bonus min (Min)" value={form.bonus_min_min} onChange={(e) => setForm({ ...form, bonus_min_min: Number(e.target.value) })} />
+          <Input type="number" placeholder="Bonus max (Min)" value={form.bonus_max_min} onChange={(e) => setForm({ ...form, bonus_max_min: Number(e.target.value) })} />
+          <Select value={form.budget_reset_mode} onChange={(e) => setForm({ ...form, budget_reset_mode: e.target.value })} data-testid="reset-mode">
+            <option value="additive">additiv (Rest bleibt erhalten)</option>
+            <option value="hard_bonus_lost">hart, Bonus verfällt</option>
+            <option value="hard_bonus_kept">hart, Bonus bleibt</option>
+          </Select>
+          <Select value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source">
+            <option value="api">api (sunrise-sunset.org)</option>
+            <option value="local">lokal (astral)</option>
+          </Select>
+          <Toggle checked={form.add_after_sunrise} onChange={(v) => setForm({ ...form, add_after_sunrise: v })} label="Zugaben erst nach Sonnenaufgang" testId="add-after-sunrise" />
+          <Toggle checked={form.gaming_required} onChange={(v) => setForm({ ...form, gaming_required: v })} label="Gaming-Session erforderlich" testId="gaming-required" />
+        </div>
+        <div className="mt-2">
+          <Button onClick={() => create.mutate(form)} testId="event-create">Veranstaltung speichern</Button>
+        </div>
+        {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
+      </Card>
+
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Veranstaltungen</h2>
+        <ul className="space-y-1 text-sm" data-testid="event-list">
+          {events.data?.events?.map((e) => (
+            <li key={e.id} className="flex items-center justify-between gap-2">
+              <span>
+                {e.name} ({e.status}) – Playlist {e.active_playlist_id}
+              </span>
+              {e.status === "active" && (
+                <Button variant="ghost" onClick={() => finish.mutate(e.id)} testId={`finish-${e.id}`}>
+                  Abschließen
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Card>
+
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Spotify-Konten</h2>
+        <div className="space-y-2 text-sm" data-testid="token-status">
+          {Object.entries(spotifyStatus.data?.accounts ?? {}).map(([account, info]: [string, any]) => (
+            <div key={account} className="flex items-center justify-between gap-2">
+              <span>
+                {account === "admin" ? "Admin-Konto" : "Wiedergabe-Konto"}:{" "}
+                {info.has_tokens ? `autorisiert am ${info.authorized_at}` : "nicht autorisiert"}
+              </span>
+              <Button onClick={() => startAuth.mutate(account)} testId={`reauth-${account}`}>
+                Re-Auth
+              </Button>
+            </div>
+          ))}
+        </div>
+        {authUrl && (
+          <div className="mt-2 space-y-2" data-testid="reauth-dialog">
+            <div className="break-all text-xs">{authUrl.url}</div>
+            <Input placeholder="Redirected URL hier einfügen" value={redirectedUrl} onChange={(e) => setRedirectedUrl(e.target.value)} data-testid="redirected-url" />
+            <Button onClick={() => submitAuth.mutate({ account: authUrl.account, redirected_url: redirectedUrl })} testId="submit-redirected">
+              Code einlösen
+            </Button>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
