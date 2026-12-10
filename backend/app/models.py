@@ -1,0 +1,203 @@
+"""ORM models per data model section 18.
+
+Primary keys are autoincrement integers, timestamps are ISO-8601 UTC
+strings, booleans are INTEGER 0/1 (NFR-012).
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    REAL,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+ROLE_ADMIN = "admin"
+ROLE_PLAYLIST_MANAGER = "playlist_manager"
+ROLE_USER = "user"
+ROLES = (ROLE_ADMIN, ROLE_PLAYLIST_MANAGER, ROLE_USER)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String, nullable=False)
+    login_disabled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+    __table_args__ = (CheckConstraint("role IN ('admin','playlist_manager','user')", name="ck_users_role"),)
+
+
+class AppSetting(Base):
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class SpotifyAccount(Base):
+    __tablename__ = "spotify_accounts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    access_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    authorized_at: Mapped[str] = mapped_column(String, nullable=False)
+    scopes: Mapped[str] = mapped_column(String, nullable=False)
+
+    __table_args__ = (CheckConstraint("account IN ('admin','playback')", name="ck_spotify_accounts_account"),)
+
+
+class PlaybackDevice(Base):
+    __tablename__ = "playback_devices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    device_token_hash: Mapped[str] = mapped_column(String, nullable=False)
+    last_seen: Mapped[str | None] = mapped_column(String, nullable=True)
+    spotify_process_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_report_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    restart_on_exit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    listener_address: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Event(Base):
+    __tablename__ = "events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    start_ts: Mapped[str] = mapped_column(String, nullable=False)
+    end_ts: Mapped[str] = mapped_column(String, nullable=False)
+    latest_add_time: Mapped[str | None] = mapped_column(String, nullable=True)
+    active_playlist_id: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="active")
+    location_lat: Mapped[float] = mapped_column(REAL, nullable=False)
+    location_lng: Mapped[float] = mapped_column(REAL, nullable=False)
+    timezone: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('active','finished','archived')", name="ck_events_status"),
+        Index("ix_events_status", "status"),
+    )
+
+
+class EventConfig(Base):
+    __tablename__ = "event_config"
+
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), primary_key=True)
+    budget_day1_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    budget_following_days_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_song_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    bonus_min_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    bonus_max_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    bonus_per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    add_after_sunrise: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    gaming_required: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    budget_reset_mode: Mapped[str] = mapped_column(String, nullable=False, default="additive")
+    sunrise_source: Mapped[str] = mapped_column(String, nullable=False, default="api")
+
+    __table_args__ = (
+        CheckConstraint(
+            "budget_reset_mode IN ('additive','hard_bonus_lost','hard_bonus_kept')",
+            name="ck_event_config_mode",
+        ),
+        CheckConstraint("sunrise_source IN ('api','local')", name="ck_event_config_source"),
+    )
+
+
+class SunriseTime(Base):
+    __tablename__ = "sunrise_times"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), nullable=False)
+    day_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    sunrise_ts: Mapped[str] = mapped_column(String, nullable=False)
+    source: Mapped[str] = mapped_column(String, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("source IN ('api','local','local_fallback')", name="ck_sunrise_source"),
+        UniqueConstraint("event_id", "day_index", name="uq_sunrise_event_day"),
+    )
+
+
+class UserEventState(Base):
+    __tablename__ = "user_event_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
+    day_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    budget_remaining_sec: Mapped[int] = mapped_column(Integer, nullable=False)
+    bonus_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    gaming_done: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bonus_claimed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    __table_args__ = (UniqueConstraint("event_id", "user_id", "day_index", name="uq_ues_event_user_day"),)
+
+
+class TrackCache(Base):
+    __tablename__ = "track_cache"
+
+    spotify_track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    artist: Mapped[str] = mapped_column(String, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    cover_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    fetched_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Song(Base):
+    __tablename__ = "songs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), nullable=False)
+    spotify_track_id: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    artist: Mapped[str] = mapped_column(String, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    added_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    added_at: Mapped[str] = mapped_column(String, nullable=False)
+    position_in_playlist: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class PlayHistory(Base):
+    __tablename__ = "play_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), nullable=False)
+    song_id: Mapped[int] = mapped_column(Integer, ForeignKey("songs.id"), nullable=False)
+    spotify_track_id: Mapped[str] = mapped_column(String, nullable=False)
+    started_at: Mapped[str] = mapped_column(String, nullable=False)
+    observed_via: Mapped[str] = mapped_column(String, nullable=False)
+
+    __table_args__ = (CheckConstraint("observed_via IN ('web_api','daemon')", name="ck_play_history_via"),)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[str] = mapped_column(String, nullable=False)
+    actor_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    spotify_snapshot_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reverted: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reverted_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    revert_of_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("audit_log.id"), nullable=True)
