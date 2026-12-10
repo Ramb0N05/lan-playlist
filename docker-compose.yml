@@ -1,0 +1,17 @@
+# NFR-001: single container, SQLite + config in a volume, direct LAN port, no reverse proxy.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: lan-playlist
+    env_file:
+      - .env
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - lan-playlist-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  lan-playlist-data:
