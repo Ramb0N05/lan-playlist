@@ -1,0 +1,229 @@
+"""Playlist operations via the Spotify Web API with the admin account (ANF-030..045, ANF-155, ANF-156).
+
+All writes go through the Spotify client (never direct from routes), every
+change is audit-logged with the returned snapshot_id (ANF-045), and track
+metadata is cached in track_cache so repeat submissions cause no API call
+(ANF-032).
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import Event, EventConfig, PlayHistory, Song, TrackCache, User, UserEventState
+from ..spotify.links import LinkParseError, parse_track_link
+from ..timeutil import utcnow_iso
+from . import audit, budget
+from .validation_chain import ChainContext, ChainViolation, duplicate_in_playlist, run_chain
+
+
+class PlaylistError(Exception):
+    def __init__(self, status: int, code: str, message: str, details: dict | None = None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+async def get_track_metadata(db: Session, spotify_client, track_id: str, admin_token: str) -> TrackCache:
+    """Return cached track metadata or fetch it once via GET /v1/tracks/{id} (ANF-032)."""
+    cached = db.get(TrackCache, track_id)
+    if cached is not None:
+        return cached
+    data = await spotify_client.get_track(track_id, admin_token)
+    artists = ", ".join(a["name"] for a in data.get("artists", []))
+    cover = None
+    images = data.get("album", {}).get("images", [])
+    if images:
+        cover = images[-1]["url"]
+    entry = TrackCache(
+        spotify_track_id=track_id,
+        title=data["name"],
+        artist=artists,
+        duration_ms=data["duration_ms"],
+        cover_url=cover,
+        fetched_at=utcnow_iso(),
+    )
+    db.add(entry)
+    db.flush()
+    return entry
+
+
+def resolve_track_id(link_or_id: str) -> str:
+    """Accept a raw track ID, a track URL or a spotify: URI (ANF-030)."""
+    text = link_or_id.strip()
+    if text.startswith("spotify:") or "open.spotify.com" in text:
+        try:
+            return parse_track_link(text)
+        except LinkParseError as exc:
+            raise PlaylistError(422, "bad_link", str(exc))
+    if text.isalnum() and len(text) == 22:
+        return text
+    raise PlaylistError(422, "bad_link", "Weder Track-ID noch gültiger Spotify-Track-Link (ANF-030)")
+
+
+async def add_song(
+    db: Session,
+    spotify_client,
+    event: Event,
+    config: EventConfig,
+    track_id: str,
+    admin_token: str,
+    *,
+    user: User | None,
+    overrides: set[str] | None = None,
+    override_comment: str | None = None,
+) -> Song:
+    """User/admin submission through the validation chain (ANF-036)."""
+    track = await get_track_metadata(db, spotify_client, track_id, admin_token)
+    state = None
+    if user is not None:
+        day_index = _current_day_index(db, event)
+        state = budget.ensure_state(db, event, config, user.id, day_index)
+    ctx = ChainContext(
+        event=event, config=config, state=state,
+        track_duration_ms=track.duration_ms,
+        duplicate=duplicate_in_playlist(db, event.id, track_id),
+    )
+    try:
+        fired = run_chain(db, ctx, overrides=overrides if user is None or overrides else overrides)
+    except ChainViolation as exc:
+        db.rollback()
+        raise PlaylistError(exc.status, exc.code, exc.message, exc.details)
+
+    if fired and not override_comment:
+        db.rollback()
+        raise PlaylistError(422, "comment_required", "Bei Grenzwert-Übergehung ist ein Kommentar Pflicht (ANF-034)")
+
+    response = await spotify_client.add_items(event.active_playlist_id, [f"spotify:track:{track_id}"], admin_token)
+    snapshot = (response or {}).get("snapshot_id")
+    position = await _next_position(db, spotify_client, event, admin_token)
+    song = Song(
+        event_id=event.id,
+        spotify_track_id=track_id,
+        title=track.title,
+        artist=track.artist,
+        duration_ms=track.duration_ms,
+        added_by_user_id=user.id if user else None,
+        added_at=utcnow_iso(),
+        position_in_playlist=position,
+    )
+    db.add(song)
+    if user is not None and state is not None:
+        state.budget_remaining_sec -= track.duration_ms // 1000
+    action = "song_add_override" if fired else "song_add"
+    audit.log_action(
+        db, action,
+        {"event_id": event.id, "song_id": None, "spotify_track_id": track_id, "user_id": user.id if user else None, "overridden_steps": fired},
+        actor_user_id=user.id if user else None,
+        spotify_snapshot_id=snapshot,
+        comment=override_comment,
+    )
+    song_id_holder = song
+    db.flush()
+    # patch payload with real song id
+    entry = db.execute(select(__import__("app.models", fromlist=["AuditLog"]).AuditLog).order_by(__import__("app.models", fromlist=["AuditLog"]).AuditLog.id.desc())).scalars().first()
+    payload = json.loads(entry.payload_json)
+    payload["song_id"] = song_id_holder.id
+    entry.payload_json = json.dumps(payload, ensure_ascii=False)
+    db.commit()
+    return song
+
+
+async def _next_position(db: Session, spotify_client, event: Event, admin_token: str) -> int:
+    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
+    return (playlist.get("tracks", {}).get("total") or 0) - 1
+
+
+def _current_day_index(db: Session, event: Event) -> int:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, f"sunrise_applied_{event.id}")
+    applied = int(row.value) if row and row.value else 0
+    return applied if applied >= 1 else 1
+
+
+def song_played(db: Session, song: Song) -> bool:
+    return db.execute(select(PlayHistory.id).where(PlayHistory.song_id == song.id)).first() is not None
+
+
+async def remove_song_async(db: Session, spotify_client, event: Event, song: Song, admin_token: str, *, actor: User | None, override_comment: str | None = None, via_user: bool = False) -> None:
+    if via_user:
+        if song.added_by_user_id != (actor.id if actor else None):
+            raise PlaylistError(403, "not_own_song", "Nur eigene Songs können entfernt werden (ANF-041)")
+        if song_played(db, song):
+            raise PlaylistError(403, "already_played", "Song wurde bereits abgespielt und kann nicht entfernt werden (ANF-041)")
+    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
+    snapshot = playlist.get("snapshot_id")
+    response = await spotify_client.remove_items(event.active_playlist_id, f"spotify:track:{song.spotify_track_id}", snapshot, admin_token)
+    if song.added_by_user_id is not None:
+        from ..models import AppSetting
+
+        day_index = _current_day_index(db, event)
+        state = budget.get_state(db, event.id, song.added_by_user_id, day_index)
+        if state is not None:
+            state.budget_remaining_sec += song.duration_ms // 1000
+    db.delete(song)
+    audit.log_action(
+        db, "song_remove",
+        {"event_id": event.id, "song_id": song.id, "spotify_track_id": song.spotify_track_id},
+        actor_user_id=actor.id if actor else None,
+        spotify_snapshot_id=(response or {}).get("snapshot_id"),
+        comment=override_comment,
+    )
+    db.commit()
+
+
+async def reorder_song(db: Session, spotify_client, event: Event, song: Song, new_position: int, admin_token: str, actor: User) -> None:
+    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
+    snapshot = playlist.get("snapshot_id")
+    response = await spotify_client.reorder_items(
+        event.active_playlist_id,
+        range_start=song.position_in_playlist,
+        insert_before=new_position,
+        token=admin_token,
+        snapshot_id=snapshot,
+    )
+    song.position_in_playlist = new_position
+    audit.log_action(
+        db, "reorder",
+        {"event_id": event.id, "song_id": song.id, "from": song.position_in_playlist, "to": new_position},
+        actor_user_id=actor.id,
+        spotify_snapshot_id=(response or {}).get("snapshot_id"),
+    )
+    db.commit()
+
+
+async def assign_song(db: Session, spotify_client, event: Event, config: EventConfig, song: Song, user_id: int, admin_token: str, actor: User, override_comment: str | None = None) -> None:
+    """Assign a song to a user; budget is charged with warning + override (ANF-039)."""
+    day_index = _current_day_index(db, event)
+    state = budget.ensure_state(db, event, config, user_id, day_index)
+    if song.duration_ms // 1000 > state.budget_remaining_sec and not override_comment:
+        raise PlaylistError(422, "budget_exceeded", "Song passt nicht ins Budget des Nutzers; Übergehung nur mit Kommentar (ANF-039)")
+    song.added_by_user_id = user_id
+    state.budget_remaining_sec -= song.duration_ms // 1000
+    audit.log_action(
+        db, "song_assign",
+        {"event_id": event.id, "song_id": song.id, "user_id": user_id},
+        actor_user_id=actor.id, comment=override_comment,
+    )
+    db.commit()
+
+
+async def unassign_song(db: Session, event: Event, song: Song, actor: User) -> None:
+    """Unassign a song (back to privileged); budget is refunded (ANF-040)."""
+    if song.added_by_user_id is not None:
+        from ..models import AppSetting
+
+        day_index = _current_day_index(db, event)
+        state = budget.get_state(db, event.id, song.added_by_user_id, day_index)
+        if state is not None:
+            state.budget_remaining_sec += song.duration_ms // 1000
+    song.added_by_user_id = None
+    audit.log_action(db, "song_unassign", {"event_id": event.id, "song_id": song.id}, actor_user_id=actor.id)
+    db.commit()

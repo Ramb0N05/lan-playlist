@@ -1,0 +1,114 @@
+"""User self-service routes (ANF-060..062)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..auth.dependencies import require_any_user
+from ..db import get_db
+from ..models import Event, EventConfig, Song, User
+from ..services import budget
+from ..services.playlist import PlaylistError, add_song, remove_song_async, resolve_track_id
+from ..services.validation_chain import duplicate_in_playlist
+from ..spotify.client import SpotifyClient
+
+router = APIRouter(prefix="/api/me", tags=["me"])
+
+
+def _active_event(db: Session) -> Event | None:
+    return db.execute(select(Event).where(Event.status == "active")).scalars().first()
+
+
+def _spotify_client() -> SpotifyClient:
+    return SpotifyClient()
+
+
+@router.get("/overview")
+def my_overview(user: User = Depends(require_any_user), db: Session = Depends(get_db)):
+    event = _active_event(db)
+    if event is None:
+        return {"event": None}
+    config = db.get(EventConfig, event.id)
+    day_index = 1
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, f"sunrise_applied_{event.id}")
+    if row and row.value:
+        day_index = max(1, int(row.value))
+    state = budget.ensure_state(db, event, config, user.id, day_index) if config else None
+    songs = db.execute(
+        select(Song).where(Song.event_id == event.id, Song.added_by_user_id == user.id).order_by(Song.position_in_playlist)
+    ).scalars().all()
+    from ..services.playlist import song_played
+
+    return {
+        "event": {"id": event.id, "name": event.name, "timezone": event.timezone},
+        "day_index": day_index,
+        "budget_remaining_sec": state.budget_remaining_sec if state else 0,
+        "gaming_done": bool(state.gaming_done) if state else False,
+        "bonus_claimed": bool(state.bonus_claimed) if state else False,
+        "next_reset_ts": budget.next_sunrise_ts(db, event.id),
+        "songs": [
+            {
+                "id": s.id,
+                "title": s.title,
+                "artist": s.artist,
+                "duration_ms": s.duration_ms,
+                "position": s.position_in_playlist,
+                "removable": not song_played(db, s),
+            }
+            for s in songs
+        ],
+    }
+
+
+@router.get("/songs")
+def my_songs(user: User = Depends(require_any_user), db: Session = Depends(get_db)):
+    event = _active_event(db)
+    if event is None:
+        return {"songs": []}
+    songs = db.execute(
+        select(Song).where(Song.event_id == event.id, Song.added_by_user_id == user.id).order_by(Song.position_in_playlist)
+    ).scalars().all()
+    return {"songs": [{"id": s.id, "title": s.title, "artist": s.artist, "duration_ms": s.duration_ms, "position": s.position_in_playlist} for s in songs]}
+
+
+@router.post("/songs", status_code=201)
+async def submit_song(payload: dict, user: User = Depends(require_any_user), db: Session = Depends(get_db)):
+    from ..schemas import SongSubmitRequest
+
+    req = SongSubmitRequest(**payload)
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    config = db.get(EventConfig, event.id)
+    track_id = resolve_track_id(req.spotify_track_id or req.link or "")
+    admin_token = None
+    from ..services.playback import get_account_token
+
+    admin_token = get_account_token(db, "admin") or ""
+    try:
+        song = await add_song(
+            db, _spotify_client(), event, config, track_id, admin_token,
+            user=user, overrides=set(req.overrides or []), override_comment=req.override_comment,
+        )
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    return {"id": song.id, "title": song.title, "position": song.position_in_playlist}
+
+
+@router.delete("/songs/{song_id}")
+async def remove_my_song(song_id: int, user: User = Depends(require_any_user), db: Session = Depends(get_db)):
+    event = _active_event(db)
+    song = db.get(Song, song_id) if event else None
+    if song is None or event is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    from ..services.playback import get_account_token
+
+    try:
+        await remove_song_async(db, _spotify_client(), event, song, get_account_token(db, "admin") or "", actor=user, via_user=True)
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    return {"ok": True}

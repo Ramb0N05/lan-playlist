@@ -1,0 +1,124 @@
+"""Playlist direct edit routes (ANF-038..045, ANF-075). Admin + playlist_manager."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..auth.dependencies import require_staff
+from ..db import get_db
+from ..models import Event, Song, User
+from ..schemas import AdminSongAddRequest, AssignRequest, ReorderRequest
+from ..services.playback import get_account_token
+from ..services.playlist import PlaylistError, add_song, assign_song, remove_song_async, reorder_song, resolve_track_id, unassign_song
+from ..spotify.client import SpotifyClient
+
+router = APIRouter(prefix="/api/admin/playlist", tags=["admin-playlist"])
+
+
+def _active_event(db: Session) -> Event | None:
+    return db.execute(select(Event).where(Event.status == "active")).scalars().first()
+
+
+@router.get("")
+async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(require_staff)):
+    event = _active_event(db)
+    if event is None:
+        return {"songs": [], "playlist_id": None}
+    songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
+    users = {u.id: u.username for u in db.execute(select(User)).scalars().all()}
+    client = SpotifyClient()
+    token = get_account_token(db, "admin") or ""
+    playlist_info = {}
+    try:
+        playlist = await client.get_playlist(event.active_playlist_id, token)
+        playlist_info = {"name": playlist.get("name"), "public": playlist.get("public"), "total_tracks": playlist.get("tracks", {}).get("total")}
+    except Exception:
+        playlist_info = {"name": None, "public": None, "total_tracks": None}
+    return {
+        "playlist_id": event.active_playlist_id,
+        "playlist": playlist_info,
+        "songs": [
+            {
+                "id": s.id, "title": s.title, "artist": s.artist, "duration_ms": s.duration_ms,
+                "position": s.position_in_playlist, "added_at": s.added_at,
+                "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
+                "privileged": s.added_by_user_id is None,
+            }
+            for s in songs
+        ],
+    }
+
+
+@router.post("/songs", status_code=201)
+async def admin_add_song(payload: AdminSongAddRequest, db: Session = Depends(get_db), actor: User = Depends(require_staff)):
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    from ..models import EventConfig
+
+    config = db.get(EventConfig, event.id)
+    track_id = resolve_track_id(payload.spotify_track_id or payload.link or "")
+    target_user = None
+    if not payload.privileged and payload.added_by_user_id is not None:
+        target_user = db.get(User, payload.added_by_user_id)
+    try:
+        song = await add_song(
+            db, SpotifyClient(), event, config, track_id, get_account_token(db, "admin") or "",
+            user=target_user, overrides=set(payload.overrides or []), override_comment=payload.override_comment,
+        )
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    return {"id": song.id, "title": song.title, "position": song.position_in_playlist}
+
+
+@router.delete("/songs/{song_id}")
+async def admin_remove_song(song_id: int, db: Session = Depends(get_db), actor: User = Depends(require_staff)):
+    event = _active_event(db)
+    song = db.get(Song, song_id)
+    if event is None or song is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    try:
+        await remove_song_async(db, SpotifyClient(), event, song, get_account_token(db, "admin") or "", actor=actor)
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    return {"ok": True}
+
+
+@router.put("/songs/{song_id}/assign")
+async def assign(song_id: int, payload: AssignRequest, db: Session = Depends(get_db), actor: User = Depends(require_staff)):
+    event = _active_event(db)
+    song = db.get(Song, song_id)
+    if event is None or song is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    from ..models import EventConfig
+
+    try:
+        await assign_song(db, SpotifyClient(), event, db.get(EventConfig, event.id), song, payload.user_id, get_account_token(db, "admin") or "", actor, payload.override_comment)
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    return {"ok": True}
+
+
+@router.put("/songs/{song_id}/unassign")
+async def unassign(song_id: int, db: Session = Depends(get_db), actor: User = Depends(require_staff)):
+    event = _active_event(db)
+    song = db.get(Song, song_id)
+    if event is None or song is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    await unassign_song(db, event, song, actor)
+    return {"ok": True}
+
+
+@router.put("/reorder")
+async def reorder(payload: ReorderRequest, db: Session = Depends(get_db), actor: User = Depends(require_staff)):
+    event = _active_event(db)
+    song = db.get(Song, payload.song_id)
+    if event is None or song is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    try:
+        await reorder_song(db, SpotifyClient(), event, song, payload.new_position, get_account_token(db, "admin") or "", actor)
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    return {"ok": True}

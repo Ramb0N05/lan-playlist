@@ -1,0 +1,166 @@
+"""FastAPI application factory and entrypoint.
+
+Registers all routes, boots the SQLite schema, seeds the first admin from
+ADMIN_USERNAME/ADMIN_PASSWORD (ANF-130) and starts the APScheduler jobs
+(sunrise, watchdog, event window, session cleanup).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+
+from .auth.passwords import hash_password
+from .config import get_settings
+from .db import get_db, get_session_factory, init_db
+from .models import Event, User
+from .routes import (
+    admin_audit,
+    admin_event,
+    admin_playback,
+    admin_playlist,
+    admin_stats,
+    admin_users,
+    auth,
+    device,
+    public,
+    search,
+    user,
+)
+from .scheduler import jobs
+from .services.sunrise import sunrise_for_day  # noqa: F401  (used by scheduler)
+from .timeutil import utcnow_iso
+
+logger = logging.getLogger("lan-playlist")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+scheduler = AsyncIOScheduler()
+
+
+async def _run_watchdog() -> None:
+    from .spotify.client import SpotifyClient
+
+    factory = get_session_factory()
+    db = factory()
+    try:
+        await jobs.watchdog_tick(db, SpotifyClient())
+    except Exception:
+        logger.exception("watchdog tick failed")
+    finally:
+        db.close()
+
+
+async def _run_resets() -> None:
+    factory = get_session_factory()
+    db = factory()
+    try:
+        jobs.apply_due_resets(db)
+        event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        if event is not None:
+            await jobs.ensure_sunrise_times(db, event)
+            db.commit()
+    except Exception:
+        logger.exception("sunrise job failed")
+    finally:
+        db.close()
+
+
+def _run_event_window() -> None:
+    factory = get_session_factory()
+    db = factory()
+    try:
+        jobs.finish_elapsed_events(db)
+    except Exception:
+        logger.exception("event window job failed")
+    finally:
+        db.close()
+
+
+def seed_first_admin() -> None:
+    """ANF-130: on first start create the admin from env vars."""
+    settings = get_settings()
+    factory = get_session_factory()
+    db = factory()
+    try:
+        existing = db.execute(select(User)).first()
+        if existing:
+            return
+        if not settings.admin_username or not settings.admin_password:
+            raise RuntimeError(
+                "No users exist and ADMIN_USERNAME/ADMIN_PASSWORD are not set - cannot start (ANF-130)"
+            )
+        admin = User(
+            username=settings.admin_username,
+            role="admin",
+            password_hash=hash_password(settings.admin_password),
+            login_disabled=0,
+            created_at=utcnow_iso(),
+        )
+        db.add(admin)
+        db.commit()
+        logger.info("First admin account created from ADMIN_USERNAME (ANF-130)")
+    finally:
+        db.close()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    seed_first_admin()
+    settings = get_settings()
+    scheduler.add_job(_run_event_window, "interval", minutes=1, id="event_window", replace_existing=True)
+    scheduler.add_job(_run_resets, "interval", minutes=1, id="sunrise_reset", replace_existing=True)
+    scheduler.add_job(_run_watchdog, "interval", seconds=settings.watchdog_interval_sec, id="watchdog", replace_existing=True)
+    scheduler.start()
+    logger.info("Scheduler started (sunrise, watchdog, event window)")
+    yield
+    scheduler.shutdown(wait=False)
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="lan-playlist", version="0.1.0", lifespan=lifespan)
+
+    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_stats, device):
+        app.include_router(module.router)
+
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        # unified error schema: {"error": {"code": ..., "message": ...}} (section 19)
+        detail = exc.detail
+        if isinstance(detail, dict) and "error" in detail:
+            return JSONResponse(status_code=exc.status_code, content=detail)
+        return JSONResponse(status_code=exc.status_code, content={"error": {"code": "http_error", "message": str(detail)}})
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        logger.exception("unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"code": "internal", "message": "Interner Fehler"}},
+        )
+
+    static_dir = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+    if static_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def spa(full_path: str):
+            candidate = static_dir / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(static_dir / "index.html")
+
+    return app
+
+
+app = create_app()
