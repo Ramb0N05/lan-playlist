@@ -16,11 +16,13 @@ import { Button, Card, Input } from "./components/ui";
 type View = "public" | "user" | "admin";
 
 const ADMIN_TAB_KEY = "lan-playlist-admin-tab";
+const VIEW_KEY = "lan-playlist-view";
 
 export default function App() {
   const queryClient = useQueryClient();
   const me = useQuery<Me>({ queryKey: ["me"], queryFn: () => api.get("/api/auth/me"), retry: false });
-  const [view, setView] = useState<View>("public");
+  // persist the current page across reloads (all views, not only the admin tab)
+  const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) as View) || "public");
   const [showLogin, setShowLogin] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -30,6 +32,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(ADMIN_TAB_KEY, adminTab);
   }, [adminTab]);
+
+  useEffect(() => {
+    localStorage.setItem(VIEW_KEY, view);
+  }, [view]);
 
   const login = useMutation({
     mutationFn: (body: { username: string; password: string }) => api.post<Me>("/api/auth/login", body),

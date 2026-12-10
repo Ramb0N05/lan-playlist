@@ -12,6 +12,7 @@ from ..models import Event, EventConfig, SpotifyAccount, User
 from ..schemas import AuthorizeRequest, EventConfigUpdateRequest, EventCreateRequest, EventUpdateRequest
 from ..services import audit
 from ..spotify.auth import AuthState, build_authorize_url, parse_redirected_url
+from ..spotify.links import LinkParseError, parse_playlist_id
 from ..spotify.client import SpotifyClient
 from ..timeutil import parse_iso, utcnow_iso
 
@@ -40,6 +41,10 @@ def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), adm
         raise HTTPException(422, {"error": {"code": "missing_fields", "message": "Zeitzone und Koordinaten sind Pflicht (ANF-001)"}})
     if payload.bonus_min_min > payload.bonus_max_min:
         raise HTTPException(422, {"error": {"code": "bad_bonus_range", "message": "Bonus-Bereich ungültig (ANF-070)"}})
+    try:
+        playlist_id = parse_playlist_id(payload.active_playlist_id)
+    except LinkParseError:
+        raise HTTPException(422, {"error": {"code": "bad_playlist", "message": "Playlist-ID oder -Link ungültig (ANF-006)"}})
     # ANF-003: exactly one active event; creating a new one archives the previous
     previous = db.execute(select(Event).where(Event.status == "active")).scalars().all()
     for old in previous:
@@ -50,7 +55,7 @@ def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), adm
         start_ts=parse_iso(payload.start_ts).isoformat(),
         end_ts=parse_iso(payload.end_ts).isoformat(),
         latest_add_time=parse_iso(payload.latest_add_time).isoformat() if payload.latest_add_time else None,
-        active_playlist_id=payload.active_playlist_id,
+        active_playlist_id=playlist_id,
         status="active",
         location_lat=payload.location_lat,
         location_lng=payload.location_lng,
@@ -86,6 +91,11 @@ def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depen
     for field in ("name", "start_ts", "end_ts", "latest_add_time", "active_playlist_id", "timezone"):
         value = getattr(payload, field)
         if value is not None:
+            if field == "active_playlist_id":
+                try:
+                    value = parse_playlist_id(value)
+                except LinkParseError:
+                    raise HTTPException(422, {"error": {"code": "bad_playlist", "message": "Playlist-ID oder -Link ungültig (ANF-006)"}})
             setattr(event, field, parse_iso(value).isoformat() if field in ("start_ts", "end_ts", "latest_add_time") and value else value)
     if payload.location_lat is not None:
         event.location_lat = payload.location_lat

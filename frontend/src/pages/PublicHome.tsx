@@ -4,6 +4,7 @@ import { usePollingQuery } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { SpotifyAttribution, SunriseAttribution } from "../components/Attribution";
 import { Button, Card, formatDuration } from "../components/ui";
+import { copyText } from "../lib/clipboard";
 
 export function PublicHome({ onLogin }: { onLogin: () => void }) {
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status");
@@ -15,13 +16,9 @@ export function PublicHome({ onLogin }: { onLogin: () => void }) {
 
   const copyPlaylistLink = async () => {
     if (!s?.playlist_url) return;
-    try {
-      await navigator.clipboard.writeText(s.playlist_url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
+    const ok = await copyText(s.playlist_url);
+    setCopied(ok);
+    if (ok) setTimeout(() => setCopied(false), 2000);
   };
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="public-home">
@@ -63,7 +60,7 @@ export function PublicHome({ onLogin }: { onLogin: () => void }) {
                   Playlist auf Spotify öffnen
                 </a>
                 <Button variant="ghost" onClick={copyPlaylistLink} testId="copy-playlist-link">
-                  {copied ? "Kopiert!" : "Link kopieren"}
+                  {copied ? "Link kopiert!" : "Link kopieren"}
                 </Button>
               </div>
             )}

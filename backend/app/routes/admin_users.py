@@ -24,8 +24,20 @@ def _active_event(db: Session) -> Event | None:
 
 @router.get("/users")
 def list_users(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    import json
+
+    from ..models import AuditLog
+
     users = db.execute(select(User).order_by(User.id)).scalars().all()
-    return {"users": [{"id": u.id, "username": u.username, "role": u.role, "login_disabled": bool(u.login_disabled), "created_at": u.created_at} for u in users]}
+    gaming_counts: dict[int, int] = {}
+    for entry in db.execute(select(AuditLog).where(AuditLog.action == "gaming_session_confirmed")).scalars().all():
+        try:
+            payload = json.loads(entry.payload_json)
+        except Exception:
+            continue
+        for uid in payload.get("user_ids", []):
+            gaming_counts[uid] = gaming_counts.get(uid, 0) + 1
+    return {"users": [{"id": u.id, "username": u.username, "role": u.role, "login_disabled": bool(u.login_disabled), "created_at": u.created_at, "gaming_sessions": gaming_counts.get(u.id, 0)} for u in users]}
 
 
 @router.post("/users", status_code=201)

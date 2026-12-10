@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { MonitoringStatus } from "../../api/types";
 import { Button, Card, Select, formatDuration } from "../../components/ui";
+import { copyText } from "../../lib/clipboard";
 
 interface DeviceItem {
   id: number;
@@ -25,6 +26,7 @@ export function MonitoringAdmin() {
   const [message, setMessage] = useState<string | null>(null);
   const [newDeviceName, setNewDeviceName] = useState("");
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
 
   const run = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: unknown }) => api.post(path, body),
@@ -155,8 +157,16 @@ export function MonitoringAdmin() {
               <div className="text-xs text-amber-400">Neues Token – wird nur einmal angezeigt, jetzt kopieren (ANF-080):</div>
               <div className="flex items-center gap-2">
                 <code className="break-all rounded bg-neutral-950 px-2 py-1 text-xs" data-testid="new-token-value">{newToken}</code>
-                <Button variant="ghost" onClick={() => navigator.clipboard.writeText(newToken)} testId="copy-token">
-                  Kopieren
+                <Button
+                  variant="ghost"
+                  onClick={async () => {
+                    const ok = await copyText(newToken);
+                    setTokenCopied(ok);
+                    if (ok) setTimeout(() => setTokenCopied(false), 2000);
+                  }}
+                  testId="copy-token"
+                >
+                  {tokenCopied ? "Kopiert!" : "Kopieren"}
                 </Button>
               </div>
             </div>

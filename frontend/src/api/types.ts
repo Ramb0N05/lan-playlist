@@ -60,6 +60,7 @@ export interface AdminUser {
   role: string;
   login_disabled: boolean;
   created_at: string;
+  gaming_sessions: number;
 }
 
 export interface AuditEntry {

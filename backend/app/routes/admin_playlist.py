@@ -12,7 +12,7 @@ from ..models import Event, Song, User
 from ..schemas import AdminSongAddRequest, AssignRequest, ReorderRequest
 from ..services.playback import get_account_token
 from ..services.playlist import PlaylistError, add_song, assign_song, remove_song_async, reorder_song, resolve_track_id, unassign_song
-from ..spotify.client import SpotifyClient
+from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api/admin/playlist", tags=["admin-playlist"])
 
@@ -59,7 +59,10 @@ async def admin_add_song(payload: AdminSongAddRequest, db: Session = Depends(get
     from ..models import EventConfig
 
     config = db.get(EventConfig, event.id)
-    track_id = resolve_track_id(payload.spotify_track_id or payload.link or "")
+    try:
+        track_id = resolve_track_id(payload.spotify_track_id or payload.link or "")
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
     target_user = None
     if not payload.privileged and payload.added_by_user_id is not None:
         target_user = db.get(User, payload.added_by_user_id)
@@ -70,6 +73,8 @@ async def admin_add_song(payload: AdminSongAddRequest, db: Session = Depends(get
         )
     except PlaylistError as exc:
         raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
     return {"id": song.id, "title": song.title, "position": song.position_in_playlist}
 
 

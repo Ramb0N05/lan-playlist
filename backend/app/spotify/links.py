@@ -22,6 +22,24 @@ class LinkParseError(ValueError):
     """Raised when a link is not a valid Spotify track link."""
 
 
+PLAYLIST_URL_RE = re.compile(r"^https?://open\.spotify\.com/playlist/([A-Za-z0-9]+)/?$")
+PLAYLIST_URI_RE = re.compile(r"^spotify:playlist:([A-Za-z0-9]+)$")
+
+
+def parse_playlist_id(value: str) -> str:
+    """Accept a raw playlist ID, a playlist URL or a spotify:playlist URI (ANF-006)."""
+    text = (value or "").strip()
+    uri_match = PLAYLIST_URI_RE.match(text)
+    if uri_match:
+        return uri_match.group(1)
+    url_match = PLAYLIST_URL_RE.match(text.split("?")[0])
+    if url_match:
+        return url_match.group(1)
+    if re.fullmatch(r"[A-Za-z0-9]+", text):
+        return text
+    raise LinkParseError("not a Spotify playlist ID/URL/URI")
+
+
 def parse_track_link(link: str) -> str:
     """Return the Spotify track ID for a track link/URI.
 

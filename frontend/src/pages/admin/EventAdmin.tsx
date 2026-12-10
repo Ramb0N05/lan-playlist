@@ -18,6 +18,19 @@ interface EventItem {
   location_lng: number;
 }
 
+// all IANA zones known to the browser (fallback: common list)
+const TIMEZONES: string[] =
+  typeof Intl !== "undefined" && "supportedValuesOf" in Intl
+    ? (Intl as any).supportedValuesOf("timeZone")
+    : ["Europe/Berlin", "Europe/Zurich", "Europe/Vienna", "UTC"];
+
+// round to 4 decimal places (mathematical rounding)
+const round4 = (v: string): string => {
+  const n = Number(v);
+  if (Number.isNaN(n)) return v;
+  return String(Math.round(n * 10000) / 10000);
+};
+
 export function EventAdmin() {
   const queryClient = useQueryClient();
   const events = usePollingQuery<{ events: EventItem[] }>(["admin-events"], "/api/admin/events");
@@ -86,11 +99,11 @@ export function EventAdmin() {
           </label>
           <label className="space-y-1 text-sm">
             <span>Startdatum</span>
-            <Input type="date" placeholder="Startdatum" value={form.start_ts} onChange={(e) => setForm({ ...form, start_ts: e.target.value })} data-testid="event-start" />
+            <Input type="datetime-local" placeholder="Startdatum" value={form.start_ts} onChange={(e) => setForm({ ...form, start_ts: e.target.value })} data-testid="event-start" />
           </label>
           <label className="space-y-1 text-sm">
             <span>Enddatum</span>
-            <Input type="date" placeholder="Enddatum" value={form.end_ts} onChange={(e) => setForm({ ...form, end_ts: e.target.value })} data-testid="event-end" />
+            <Input type="datetime-local" placeholder="Enddatum" value={form.end_ts} onChange={(e) => setForm({ ...form, end_ts: e.target.value })} data-testid="event-end" />
           </label>
           <label className="space-y-1 text-sm">
             <span>Spätester Zugabetermin (optional)</span>
@@ -102,15 +115,31 @@ export function EventAdmin() {
           </label>
           <label className="space-y-1 text-sm">
             <span>Breitengrad</span>
-            <Input placeholder="Breitengrad" value={form.location_lat} onChange={(e) => setForm({ ...form, location_lat: e.target.value })} />
+            <Input
+              type="number"
+              step="0.0001"
+              placeholder="Breitengrad"
+              value={form.location_lat}
+              onChange={(e) => setForm({ ...form, location_lat: round4(e.target.value) })}
+            />
           </label>
           <label className="space-y-1 text-sm">
             <span>Längengrad</span>
-            <Input placeholder="Längengrad" value={form.location_lng} onChange={(e) => setForm({ ...form, location_lng: e.target.value })} />
+            <Input
+              type="number"
+              step="0.0001"
+              placeholder="Längengrad"
+              value={form.location_lng}
+              onChange={(e) => setForm({ ...form, location_lng: round4(e.target.value) })}
+            />
           </label>
           <label className="space-y-1 text-sm">
             <span>IANA-Zeitzone</span>
-            <Input placeholder="IANA-Zeitzone" value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
+            <Select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} data-testid="timezone-select">
+              {TIMEZONES.map((tz) => (
+                <option key={tz} value={tz}>{tz}</option>
+              ))}
+            </Select>
           </label>
           <label className="space-y-1 text-sm">
             <span>Budget Tag 1 (Min)</span>
@@ -132,15 +161,21 @@ export function EventAdmin() {
             <span>Bonus max (Min)</span>
             <Input type="number" placeholder="Bonus max (Min)" value={form.bonus_max_min} onChange={(e) => setForm({ ...form, bonus_max_min: Number(e.target.value) })} />
           </label>
-          <Select value={form.budget_reset_mode} onChange={(e) => setForm({ ...form, budget_reset_mode: e.target.value })} data-testid="reset-mode">
-            <option value="additive">additiv (Rest bleibt erhalten)</option>
-            <option value="hard_bonus_lost">hart, Bonus verfällt</option>
-            <option value="hard_bonus_kept">hart, Bonus bleibt</option>
-          </Select>
-          <Select value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source">
-            <option value="api">api (sunrise-sunset.org)</option>
-            <option value="local">lokal (astral)</option>
-          </Select>
+          <label className="space-y-1 text-sm">
+            <span>Budget-Reset-Modus</span>
+            <Select value={form.budget_reset_mode} onChange={(e) => setForm({ ...form, budget_reset_mode: e.target.value })} data-testid="reset-mode">
+              <option value="additive">additiv (Rest bleibt erhalten)</option>
+              <option value="hard_bonus_lost">hart, Bonus verfällt</option>
+              <option value="hard_bonus_kept">hart, Bonus bleibt</option>
+            </Select>
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Sonnenaufgangs-Quelle</span>
+            <Select value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source">
+              <option value="api">api (sunrise-sunset.org)</option>
+              <option value="local">lokal (astral)</option>
+            </Select>
+          </label>
           <Toggle checked={form.add_after_sunrise} onChange={(v) => setForm({ ...form, add_after_sunrise: v })} label="Zugaben erst nach Sonnenaufgang" testId="add-after-sunrise" />
           <Toggle checked={form.gaming_required} onChange={(v) => setForm({ ...form, gaming_required: v })} label="Gaming-Session erforderlich" testId="gaming-required" />
         </div>

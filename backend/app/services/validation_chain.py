@@ -81,7 +81,9 @@ def _check_latest_add_time(ctx: ChainContext) -> None:
 def _check_gaming_required(ctx: ChainContext) -> None:
     if not ctx.config.gaming_required:
         return
-    if ctx.state is None or not ctx.state.gaming_done:
+    if ctx.state is None:
+        return  # privileged songs carry no user state -> no gaming requirement
+    if not ctx.state.gaming_done:
         raise ChainViolation(
             "gaming_required", 403, "gaming_required",
             "Gaming-Session für heute bestätigen lassen, bevor Songs hinzugefügt werden (ANF-020)",

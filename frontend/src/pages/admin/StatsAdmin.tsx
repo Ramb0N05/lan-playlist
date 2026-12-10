@@ -34,7 +34,9 @@ export function StatsAdmin() {
                 <td>{b.username}</td>
                 <td>{s.per_user.find((u) => u.username === b.username)?.songs ?? 0}</td>
                 <td>–</td>
-                <td>{formatSec(b.budget_remaining_sec)}</td>
+                <td data-testid={`budget-${b.user_id}`}>
+                  {formatSec(b.budget_remaining_sec)} (davon {formatSec(b.bonus_sec)} Bonus)
+                </td>
               </tr>
             ))}
           </tbody>
