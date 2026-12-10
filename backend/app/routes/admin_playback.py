@@ -1,0 +1,76 @@
+"""Monitoring and playback control routes (ANF-076..081, ANF-109). Admin only."""
+
+from __future__ import annotations
+
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..auth.dependencies import require_admin
+from ..db import get_db
+from ..models import PlaybackDevice, User
+from ..services import audit
+from ..services.playback import daemon_action, get_monitoring_status, hash_token, remember_device_token, webapi_action
+from ..spotify.client import SpotifyClient, SpotifyError
+
+router = APIRouter(prefix="/api/admin", tags=["admin-playback"])
+
+
+@router.get("/playback/status")
+def playback_status(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    return get_monitoring_status(db)
+
+
+@router.post("/playback/webapi/{action}")
+async def webapi_control(action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    if action not in ("play", "pause", "volume", "start_playlist", "next"):
+        raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
+    try:
+        result = await webapi_action(db, action, SpotifyClient(), admin.id, payload.get("args") if payload else None)
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
+    return result
+
+
+@router.post("/playback/daemon/{device_id}/{action}")
+async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    if action not in ("play", "pause", "volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device"):
+        raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
+    result = await daemon_action(db, device_id, action, admin.id, payload.get("args") if payload else None)
+    return result
+
+
+@router.post("/devices", status_code=201)
+def register_device(payload: dict, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    from ..timeutil import utcnow_iso
+
+    device = PlaybackDevice(
+        name=payload.get("name") or "Wiedergabe-PC",
+        device_token_hash="pending",
+        restart_on_exit=1 if payload.get("restart_on_exit", True) else 0,
+        created_at=utcnow_iso(),
+    )
+    db.add(device)
+    db.commit()
+    return {"id": device.id, "name": device.name}
+
+
+@router.get("/devices")
+def list_devices(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    devices = db.execute(select(PlaybackDevice)).scalars().all()
+    return {"devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "spotify_process_status": d.spotify_process_status, "listener_address": d.listener_address, "restart_on_exit": bool(d.restart_on_exit)} for d in devices]}
+
+
+@router.put("/devices/{device_id}/token")
+def rotate_token(device_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    device = db.get(PlaybackDevice, device_id)
+    if device is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Gerät nicht gefunden"}})
+    plain = secrets.token_urlsafe(32)
+    device.device_token_hash = hash_token(plain)
+    remember_device_token(device_id, plain)  # runtime only, never persisted (ANF-080)
+    audit.log_action(db, "device_token_rotate", {"device_id": device_id}, actor_user_id=admin.id)
+    db.commit()
+    return {"ok": True, "device_token": plain}  # shown exactly once (ANF-080)

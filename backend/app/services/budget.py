@@ -105,14 +105,13 @@ def apply_reset(db: Session, event: Event, config: EventConfig, sunrise: Sunrise
 
 def next_sunrise_ts(db: Session, event_id: int, now: datetime | None = None) -> str | None:
     now = now or datetime.now(timezone.utc)
-    row = db.execute(
-        select(SunriseTime)
-        .where(SunriseTime.event_id == event_id, parse_iso(SunriseTime.sunrise_ts) > now)
-        .order_by(SunriseTime.sunrise_ts)
-    ).scalars().first()
-    if row is None:
-        return None
-    return row.sunrise_ts
+    rows = db.execute(
+        select(SunriseTime).where(SunriseTime.event_id == event_id).order_by(SunriseTime.sunrise_ts)
+    ).scalars().all()
+    for row in rows:
+        if parse_iso(row.sunrise_ts) > now:
+            return row.sunrise_ts
+    return None
 
 
 def add_budget(db: Session, state: UserEventState, delta_sec: int) -> None:

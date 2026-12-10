@@ -1,0 +1,182 @@
+"""Event management routes (ANF-001..007, ANF-070, ANF-071, ANF-150..152)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..auth.dependencies import require_admin
+from ..db import get_db
+from ..models import Event, EventConfig, SpotifyAccount, User
+from ..schemas import AuthorizeRequest, EventConfigUpdateRequest, EventCreateRequest, EventUpdateRequest
+from ..services import audit
+from ..spotify.auth import AuthState, build_authorize_url, parse_redirected_url
+from ..spotify.client import SpotifyClient
+from ..timeutil import parse_iso, utcnow_iso
+
+
+router = APIRouter(prefix="/api/admin", tags=["admin-events"])
+
+auth_states = AuthState(pending={})
+
+
+def _validate_event_times(start_ts: str, end_ts: str) -> None:
+    start, end = parse_iso(start_ts), parse_iso(end_ts)
+    if start >= end:
+        raise HTTPException(422, {"error": {"code": "invalid_window", "message": "start_ts muss vor end_ts liegen (ANF-070)"}})
+
+
+@router.get("/events")
+def list_events(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    events = db.execute(select(Event).order_by(Event.id.desc())).scalars().all()
+    return {"events": [{ "id": e.id, "name": e.name, "start_ts": e.start_ts, "end_ts": e.end_ts, "status": e.status, "active_playlist_id": e.active_playlist_id, "timezone": e.timezone, "latest_add_time": e.latest_add_time, "location_lat": e.location_lat, "location_lng": e.location_lng} for e in events]}
+
+
+@router.post("/events", status_code=201)
+def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    _validate_event_times(payload.start_ts, payload.end_ts)
+    if not payload.timezone or payload.location_lat is None or payload.location_lng is None:
+        raise HTTPException(422, {"error": {"code": "missing_fields", "message": "Zeitzone und Koordinaten sind Pflicht (ANF-001)"}})
+    if payload.bonus_min_min > payload.bonus_max_min:
+        raise HTTPException(422, {"error": {"code": "bad_bonus_range", "message": "Bonus-Bereich ungültig (ANF-070)"}})
+    # ANF-003: exactly one active event; creating a new one archives the previous
+    previous = db.execute(select(Event).where(Event.status == "active")).scalars().all()
+    for old in previous:
+        old.status = "archived"
+        audit.log_action(db, "event_status_change", {"event_id": old.id, "to": "archived"}, actor_user_id=admin.id)
+    event = Event(
+        name=payload.name,
+        start_ts=parse_iso(payload.start_ts).isoformat(),
+        end_ts=parse_iso(payload.end_ts).isoformat(),
+        latest_add_time=parse_iso(payload.latest_add_time).isoformat() if payload.latest_add_time else None,
+        active_playlist_id=payload.active_playlist_id,
+        status="active",
+        location_lat=payload.location_lat,
+        location_lng=payload.location_lng,
+        timezone=payload.timezone,
+        created_at=utcnow_iso(),
+    )
+    db.add(event)
+    db.flush()
+    config = EventConfig(
+        event_id=event.id,
+        budget_day1_min=payload.budget_day1_min,
+        budget_following_days_min=payload.budget_following_days_min,
+        max_song_min=payload.max_song_min,
+        bonus_min_min=payload.bonus_min_min,
+        bonus_max_min=payload.bonus_max_min,
+        bonus_per_day=payload.bonus_per_day,
+        add_after_sunrise=1 if payload.add_after_sunrise else 0,
+        gaming_required=1 if payload.gaming_required else 0,
+        budget_reset_mode=payload.budget_reset_mode,
+        sunrise_source=payload.sunrise_source,
+    )
+    db.add(config)
+    audit.log_action(db, "config_change", {"event_id": event.id, "created": True}, actor_user_id=admin.id)
+    db.commit()
+    return {"id": event.id, "status": event.status}
+
+
+@router.put("/events/{event_id}")
+def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    event = db.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
+    for field in ("name", "start_ts", "end_ts", "latest_add_time", "active_playlist_id", "timezone"):
+        value = getattr(payload, field)
+        if value is not None:
+            setattr(event, field, parse_iso(value).isoformat() if field in ("start_ts", "end_ts", "latest_add_time") and value else value)
+    if payload.location_lat is not None:
+        event.location_lat = payload.location_lat
+    if payload.location_lng is not None:
+        event.location_lng = payload.location_lng
+    if parse_iso(event.start_ts) >= parse_iso(event.end_ts):
+        raise HTTPException(422, {"error": {"code": "invalid_window", "message": "start_ts muss vor end_ts liegen"}})
+    audit.log_action(db, "config_change", {"event_id": event_id, "updated": True}, actor_user_id=admin.id)
+    db.commit()
+    return {"ok": True}
+
+
+@router.put("/events/{event_id}/config")
+def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    config = db.get(EventConfig, event_id)
+    if config is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Config nicht gefunden"}})
+    for field, value in payload.model_dump(exclude_none=True).items():
+        if field in ("add_after_sunrise", "gaming_required"):
+            setattr(config, field, 1 if value else 0)
+        else:
+            setattr(config, field, value)
+    audit.log_action(db, "config_change", {"event_id": event_id, "changes": payload.model_dump(exclude_none=True)}, actor_user_id=admin.id)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/events/{event_id}/finish")
+def finish_event(event_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    event = db.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
+    event.status = "finished"
+    audit.log_action(db, "event_status_change", {"event_id": event_id, "to": "finished"}, actor_user_id=admin.id)
+    db.commit()
+    return {"ok": True, "status": event.status}
+
+
+@router.get("/spotify/status")
+def spotify_status(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    from ..timeutil import utcnow_iso
+
+    result = {}
+    for acc in db.execute(select(SpotifyAccount)).scalars().all():
+        result[acc.account] = {
+            "authorized_at": acc.authorized_at,
+            "expires_at": acc.expires_at,
+            "has_tokens": bool(acc.access_token and acc.refresh_token),
+            "scopes": acc.scopes,
+            "refresh_expires_hint": "6 Monate nach Autorisierung (ANF-151)",
+        }
+    return {"accounts": result, "server_time": utcnow_iso()}
+
+
+@router.get("/spotify/authorize")
+def spotify_authorize(account: str, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    from ..config import get_settings
+
+    settings = get_settings()
+    state = auth_states.new_state(account)
+    url = build_authorize_url(settings.spotify_client_id, settings.spotify_redirect_uri, account, state)
+    return {"account": account, "state": state, "authorize_url": url}
+
+
+@router.post("/spotify/authorize")
+async def spotify_authorize_callback(payload: AuthorizeRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    from ..config import get_settings
+    from ..spotify.client import InvalidGrantError
+
+    settings = get_settings()
+    code, state = parse_redirected_url(payload.redirected_url)
+    expected = auth_states.pop(state)
+    if expected is None or expected != payload.account:
+        raise HTTPException(400, {"error": {"code": "bad_state", "message": "Ungültiger state (ANF-152)"}})
+    client = SpotifyClient()
+    try:
+        tokens = await client.exchange_code(code, settings.spotify_redirect_uri, settings.spotify_client_id, settings.spotify_client_secret)
+    except InvalidGrantError:
+        raise HTTPException(400, {"error": {"code": "invalid_grant", "message": "Code ungültig oder abgelaufen"}})
+    acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == payload.account)).scalar_one_or_none()
+    from ..spotify.auth import SCOPES
+    from ..timeutil import utcnow, utcnow_iso
+
+    if acc is None:
+        acc = SpotifyAccount(account=payload.account, authorized_at=utcnow_iso(), scopes=SCOPES[payload.account])
+        db.add(acc)
+    from datetime import datetime, timedelta, timezone
+
+    acc.access_token = tokens["access_token"]
+    acc.refresh_token = tokens.get("refresh_token", acc.refresh_token)
+    acc.expires_at = (datetime.now(timezone.utc) + timedelta(seconds=tokens.get("expires_in", 3600))).isoformat()
+    acc.authorized_at = utcnow_iso()
+    db.commit()
+    return {"ok": True, "account": payload.account}

@@ -1,0 +1,118 @@
+"""Playback control: Web API channel and Daemon channel (ANF-076..079, ANF-106, ANF-109)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import AppSetting, Event, PlaybackDevice, SpotifyAccount
+from ..timeutil import parse_iso, utcnow_iso
+from . import audit
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def get_account_token(db: Session, account: str) -> str | None:
+    acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == account)).scalar_one_or_none()
+    return acc.access_token if acc else None
+
+
+async def webapi_action(db: Session, action: str, spotify_client, actor_id: int | None, args: dict | None = None) -> dict:
+    """Web API control channel with the playback account token (ANF-109)."""
+    args = args or {}
+    token = get_account_token(db, "playback")
+    if not token:
+        return {"ok": False, "error": {"code": "no_token", "message": "Kein Playback-Token vorhanden"}}
+    event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    if action == "play":
+        await spotify_client.start_playback(token)
+    elif action == "pause":
+        await spotify_client.pause_playback(token)
+    elif action == "volume":
+        await spotify_client.set_volume(token, int(args.get("percent", 50)))
+    elif action == "start_playlist":
+        if event is None:
+            return {"ok": False, "error": {"code": "no_event", "message": "Kein aktives Event"}}
+        await spotify_client.start_playback(token, context_uri=f"spotify:playlist:{event.active_playlist_id}")
+    elif action == "next":
+        await spotify_client.next_track(token)
+    else:
+        return {"ok": False, "error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}}
+    audit.log_action(db, "playback_command", {"channel": "web_api", "action": action, "args": args}, actor_user_id=actor_id)
+    db.commit()
+    return {"ok": True}
+
+
+async def daemon_action(db: Session, device_id: int, action: str, actor_id: int | None, args: dict | None = None) -> dict:
+    """Forward a command to the daemon listener with the device token (ANF-106)."""
+    device = db.get(PlaybackDevice, device_id)
+    if device is None:
+        return {"ok": False, "error": {"code": "no_device", "message": "Gerät unbekannt"}}
+    if not device.listener_address:
+        return {"ok": False, "error": {"code": "daemon_unreachable", "message": "Daemon nicht erreichbar (kein Heartbeat)"}}
+    token_row = db.execute(select(PlaybackDevice).where(PlaybackDevice.id == device_id)).scalar_one()
+    # token is stored hashed only; the plain token must be provided via app settings cache is not possible,
+    # so the daemon token plaintext is kept in-memory at rotation time only. For forwarding we use the stored
+    # plaintext kept in a runtime-only dict (never persisted).
+    plain = _runtime_tokens.get(device_id)
+    if not plain:
+        return {"ok": False, "error": {"code": "no_token", "message": "Kein Klartext-Token im Speicher (nach Neustart neu rotieren)"}}
+    host, _, port = device.listener_address.partition(":")
+    url = f"http://{host}:{port}/command"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(url, json={"command": action, "args": args or {}}, headers={"X-Device-Token": plain})
+    audit.log_action(db, "playback_command", {"channel": "daemon", "device_id": device_id, "action": action, "args": args}, actor_user_id=actor_id)
+    db.commit()
+    try:
+        return response.json()
+    except Exception:
+        return {"ok": False, "error": {"code": "bad_response", "message": f"HTTP {response.status_code}"}}
+
+
+_runtime_tokens: dict[int, str] = {}
+
+
+def remember_device_token(device_id: int, plain: str) -> None:
+    _runtime_tokens[device_id] = plain
+
+
+def get_monitoring_status(db: Session, now=None) -> dict:
+    """Crossed watchdog signals for the monitoring view (ANF-076, ANF-110)."""
+    from datetime import datetime, timezone
+
+    now = now or datetime.now(timezone.utc)
+    watchdog_raw = db.get(AppSetting, "watchdog_last")
+    watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {"warnings": []}
+    devices = db.execute(select(PlaybackDevice)).scalars().all()
+    device_info = []
+    for d in devices:
+        report = json.loads(d.last_report_json) if d.last_report_json else {}
+        device_info.append({
+            "id": d.id,
+            "name": d.name,
+            "last_seen": d.last_seen,
+            "spotify_process_status": d.spotify_process_status,
+            "listener_address": d.listener_address,
+            "audio_devices": report.get("audio_devices", []),
+            "default_device": report.get("default_device"),
+        })
+    accounts = {}
+    for acc in db.execute(select(SpotifyAccount)).scalars().all():
+        accounts[acc.account] = {
+            "authorized_at": acc.authorized_at,
+            "expires_at": acc.expires_at,
+            "has_refresh_token": bool(acc.refresh_token),
+            "scopes": acc.scopes,
+        }
+    return {
+        "watchdog": watchdog,
+        "devices": device_info,
+        "spotify_accounts": accounts,
+        "server_time": utcnow_iso(),
+    }
