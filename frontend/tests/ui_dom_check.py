@@ -245,7 +245,7 @@ def main() -> int:
             assert "Daemon" in daemon
             assert has("volume-webapi") and has("volume-daemon")
             assert has("device-dropdown")
-            assert has("watchdog-warnings") or "Keine Abweichungen" in driver.page_source
+            assert "Keine Abweichungen" in driver.page_source or "watchdog-warnings" in driver.page_source
 
         check("admin-monitoring", c_monitoring)
 
