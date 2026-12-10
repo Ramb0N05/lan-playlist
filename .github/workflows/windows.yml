@@ -18,7 +18,7 @@ jobs:
       - name: Install daemon deps incl. Windows extras and PyInstaller
         working-directory: daemon
         run: |
-          python -m pip install -e ".[test,windows,dev]"
+          python -m pip install --root-user-action=ignore -e ".[test,windows,dev]"
       - name: Run daemon tests on Windows (platform modules mocked, ANF-100..105)
         working-directory: daemon
         run: python -m pytest tests -q

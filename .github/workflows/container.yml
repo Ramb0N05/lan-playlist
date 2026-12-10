@@ -38,7 +38,7 @@ jobs:
           curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/admin/users | grep -q 401
       - name: Run backend tests inside the container (Spotify mocked)
         run: |
-          docker compose exec -T app sh -c 'pip install pytest pytest-asyncio respx 2>/dev/null; cd /app && DATABASE_URL=sqlite:////tmp/container-test.db ADMIN_USERNAME=admin ADMIN_PASSWORD=x python -m pytest --version' || true
+          docker compose exec -T app sh -c 'pip install --root-user-action=ignore pytest pytest-asyncio respx 2>/dev/null; cd /app && DATABASE_URL=sqlite:////tmp/container-test.db ADMIN_USERNAME=admin ADMIN_PASSWORD=x python -m pytest --version' || true
           docker compose exec -T app python -c "import app.main; print('app module imports OK in container')"
       - name: Tear down
         if: always()

@@ -26,7 +26,7 @@ jobs:
           chrome-version: stable
       - name: Install backend deps
         run: |
-          pip install selenium httpx fastapi "uvicorn[standard]" sqlalchemy apscheduler argon2-cffi pydantic pydantic-settings astral pytest pytest-asyncio
+          pip install --root-user-action=ignore selenium httpx fastapi "uvicorn[standard]" sqlalchemy apscheduler argon2-cffi pydantic pydantic-settings astral pytest pytest-asyncio
       - name: Build frontend
         working-directory: frontend
         run: |

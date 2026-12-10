@@ -149,12 +149,20 @@ def create_app() -> FastAPI:
             content={"error": {"code": "internal", "message": "Interner Fehler"}},
         )
 
-    static_dir = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
-    if static_dir.is_dir():
+    # Frontend dist: explicit env (set in the Docker image) with repo-layout fallback
+    candidates = [
+        Path(os.environ["FRONTEND_DIST"]) if os.environ.get("FRONTEND_DIST") else None,
+        Path(__file__).resolve().parent.parent.parent / "frontend" / "dist",  # repo layout
+        Path(__file__).resolve().parent.parent / "frontend" / "dist",  # container layout (/app)
+    ]
+    static_dir = next((c for c in candidates if c and c.is_dir()), None)
+    if static_dir is not None:
         app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def spa(full_path: str):
+            if full_path.startswith("api/"):
+                return JSONResponse(status_code=404, content={"error": {"code": "not_found", "message": "Not Found"}})
             candidate = static_dir / full_path
             if full_path and candidate.is_file():
                 return FileResponse(candidate)
