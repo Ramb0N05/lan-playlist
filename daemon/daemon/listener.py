@@ -1,0 +1,85 @@
+"""Daemon command listener (ANF-106).
+
+Small HTTP server bound to the LAN interface on a configurable port; it
+never polls the app - all commands arrive here authenticated with the
+X-Device-Token header.
+
+Command protocol (JSON over HTTP, also documented in README):
+
+  POST /command  {"command": "play", "args": {...}}
+  -> {"ok": true, "state": {...}}  or  {"ok": false, "error": {...}}
+
+Commands: play, pause, volume (args {"percent": 0-100}),
+open_playlist (args {"playlist_uri": "spotify:playlist:{id}"}),
+client_start (args {"playlist_uri": ...}), client_restart,
+list_devices (response: device array with default marking),
+set_device (args {"device_id": "..."}).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import sys
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException, Request
+
+from . import supervisor
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_COMMANDS = {
+    "play", "pause", "volume", "open_playlist",
+    "client_start", "client_restart", "list_devices", "set_device",
+}
+
+
+def create_listener(config, control, devices) -> FastAPI:
+    """Build the listener app; control/devices are the platform modules."""
+    app = FastAPI(title="lan-playlist-daemon-listener")
+    token_hash = hashlib.sha256(config.device_token.encode()).hexdigest()
+
+    def _authorized(request: Request, x_device_token: str | None) -> None:
+        if not x_device_token or hashlib.sha256(x_device_token.encode()).hexdigest() != token_hash:
+            raise HTTPException(401, {"ok": False, "error": {"code": "unauthorized", "message": "invalid device token (ANF-106)"}})
+
+    @app.post("/command")
+    async def command(payload: dict, request: Request, x_device_token: str | None = Header(default=None)):
+        _authorized(request, x_device_token)
+        cmd = payload.get("command")
+        args: dict[str, Any] = payload.get("args") or {}
+        if cmd not in ALLOWED_COMMANDS:
+            return {"ok": False, "error": {"code": "unknown_command", "message": f"unknown command: {cmd}"}}
+        try:
+            if cmd == "play":
+                ok = control.play()
+            elif cmd == "pause":
+                ok = control.pause()
+            elif cmd == "volume":
+                ok = control.set_volume(int(args.get("percent", 50)))
+            elif cmd == "open_playlist":
+                ok = supervisor.start_client(config.spotify_executable_path, args.get("playlist_uri"))
+                if ok:
+                    control.play()  # ANF-102: :play suffix unreliable for playlists -> send play key after
+            elif cmd == "client_start":
+                ok = supervisor.start_client(config.spotify_executable_path, args.get("playlist_uri"))
+            elif cmd == "client_restart":
+                ok = supervisor.restart_client(config.spotify_executable_path, args.get("playlist_uri"))
+            elif cmd == "list_devices":
+                return {"ok": True, "state": {"devices": devices.list_devices()}}
+            elif cmd == "set_device":
+                ok = devices.set_default_device(str(args.get("device_id", "")))
+            else:
+                ok = False
+            state = control.get_state() if hasattr(control, "get_state") else {}
+            return {"ok": bool(ok), "state": state}
+        except Exception as exc:
+            logger.exception("command %s failed", cmd)
+            return {"ok": False, "error": {"code": "command_failed", "message": str(exc)}}
+
+    @app.get("/health")
+    async def health():
+        return {"ok": True, "platform": sys.platform}
+
+    return app
