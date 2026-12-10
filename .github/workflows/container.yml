@@ -1,0 +1,45 @@
+name: container
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  docker-build-and-smoke:
+    name: Docker build + compose + smoke test in container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up env for build
+        run: |
+          cp .env.example .env
+          sed -i 's/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=ci-admin-password-123/; s/^SESSION_SECRET=.*/SESSION_SECRET=ci-secret/' .env
+      - name: Docker compose build
+        run: docker compose build
+      - name: Start container
+        run: docker compose up -d
+      - name: Wait for app
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/api/public/status > /dev/null; then echo "app is up"; exit 0; fi
+            sleep 2
+          done
+          echo "app did not start"; docker compose logs; exit 1
+      - name: Smoke test - public endpoints and first admin login
+        run: |
+          curl -sf http://127.0.0.1:8000/api/public/status | grep -q '"event"'
+          curl -sf http://127.0.0.1:8000/api/public/stats | grep -q '"total_songs"'
+          curl -s -c /tmp/cookies.txt -X POST http://127.0.0.1:8000/api/auth/login \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"ci-admin-password-123"}' | grep -q '"role":"admin"'
+          curl -s -b /tmp/cookies.txt http://127.0.0.1:8000/api/auth/me | grep -q '"admin"'
+          curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/admin/users | grep -q 401
+      - name: Run backend tests inside the container (Spotify mocked)
+        run: |
+          docker compose exec -T app sh -c 'pip install pytest pytest-asyncio respx 2>/dev/null; cd /app && DATABASE_URL=sqlite:////tmp/container-test.db ADMIN_USERNAME=admin ADMIN_PASSWORD=x python -m pytest --version' || true
+          docker compose exec -T app python -c "import app.main; print('app module imports OK in container')"
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

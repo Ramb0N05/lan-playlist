@@ -6,36 +6,106 @@ Self-hosted LAN playlist management for a multi-day LAN party: guests submit Spo
 
 Components:
 
-- `backend/` - FastAPI backend (REST API, SQLite, scheduler, Spotify Web API client), serves the built frontend
-- `frontend/` - React/TypeScript SPA (shadcn/ui + Tailwind, TanStack Query, recharts)
-- `daemon/` - small Python daemon running on the playback PC (process supervision, OS-level media control, HTTP listener)
+- `backend/` - FastAPI backend (REST API, SQLite, scheduler, Spotify Web API client); serves the built frontend
+- `frontend/` - React/TypeScript SPA (Tailwind, TanStack Query polling, recharts)
+- `daemon/` - small Python daemon running directly on the playback PC (process supervision, OS-level media control, HTTP command listener)
 
-See the sections below for setup. Operates LAN-only by design (NFR-001, NFR-002); do not expose it to the internet.
+LAN-only by design (NFR-001, NFR-002): do not expose the app to the internet, no tunnels, no public host mapping.
 
-## Quick start
+## Prerequisites
 
-```bash
-cp .env.example .env   # fill in values
- docker compose up --build
-```
-
-See [Setup](#setup) for the full step-by-step guide.
+- Docker with the compose plugin on the server host
+- A Spotify Developer app (https://developer.spotify.com/dashboard) with redirect URI `http://127.0.0.1:8000/callback` registered
+- Exactly two Spotify accounts authorized in the app (Development Mode allowlist, max 5 users): the **admin account** and the **playback account**, both Spotify Premium
+- The app owner must keep an **active Spotify Premium subscription** (Development Mode requirement): if the Premium subscription lapses, the app stops working (ANF-158)
+- A playback PC in the same LAN with the official Spotify Desktop client installed
 
 ## Setup
 
-(TBD - completed in implementation step 9: environment, Docker Compose, first admin, Spotify app + both accounts, daemon install, device token.)
+1. Clone the repository and change into it:
+   ```bash
+   git clone https://github.com/Ramb0N05/lan-playlist.git
+   cd lan-playlist
+   ```
+2. Create the environment file and fill in the values:
+   ```bash
+   cp .env.example .env
+   # edit .env: SESSION_SECRET, ADMIN_USERNAME, ADMIN_PASSWORD,
+   # SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI
+   ```
+3. Start the app:
+   ```bash
+   docker compose up --build -d
+   ```
+   The app listens directly on the LAN port (default `8000`). On first start the backend creates the admin account from `ADMIN_USERNAME`/`ADMIN_PASSWORD` (ANF-130). If no user exists and these variables are missing, the app exits with a clear red error message.
+4. Open the app in a browser: `http://<server-lan-ip>:8000`. Log in as the admin.
+5. Authorize both Spotify accounts (ANF-150..152): in the AdminUI (tab "Veranstaltung") click **Re-Auth** for the admin account and the playback account. Copy the shown authorization URL into a browser, authorize, then copy the complete redirected URL (`http://127.0.0.1:8000/callback?code=...&state=...`) back into the dialog field and submit. The token status switches to authorized.
+6. Create the event (name, start/end, location coordinates, timezone, playlist) in the AdminUI; the form is prefilled with the concept defaults (budget day 1 = 10 min, following days = 5 min, max song 8 min, bonus 2-5 min, add after sunrise on, gaming required on, reset mode additive).
+7. Make sure the active playlist is **public** (the playback account is a different Spotify account, ANF-007).
+8. Install the daemon on the playback PC (see below) and paste the device token.
+9. In the AdminUI (tab "Monitoring" / devices) register the playback PC, rotate the device token once, and copy the shown plaintext token exactly once into the daemon config (ANF-080).
 
-## Playback PC checklist (ANF-111)
+## Playback PC setup checklist (ANF-111)
 
-(TBD)
+On the playback PC, in the official Spotify Desktop client (logged in with the **playback account**):
+
+- [ ] Repeat playlist (Repeat "Playlist"/"Alle") enabled
+- [ ] Autoplay disabled
+- [ ] Crossfade disabled
+- [ ] PC energy saving / sleep mode disabled
+- [ ] The active playlist is public and pinned
+
+## Daemon installation (ANF-100, ANF-112)
+
+The daemon runs **outside** the Docker container, directly on the playback PC.
+
+Linux (systemd):
+
+```bash
+sudo pip install -e daemon/            # or use a venv
+sudo cp daemon/lan-playlist-daemon.service /etc/systemd/system/
+# create /etc/lan-playlist-daemon.env with:
+#   DAEMON_APP_URL=http://<server-lan-ip>:8000
+#   DAEMON_DEVICE_TOKEN=<token from AdminUI>
+#   DAEMON_SPOTIFY_EXECUTABLE_PATH=/usr/bin/spotify
+#   DAEMON_RESTART_ON_EXIT=1
+#   DAEMON_LISTENER_PORT=9753
+sudo systemctl daemon-reload
+sudo systemctl enable --now lan-playlist-daemon
+```
+
+Windows: build the onefile exe with PyInstaller (`pyinstaller daemon/daemon.spec` in `daemon/`), then run `lan-playlist-daemon.exe` with the same environment variables (or a `.env` file).
+
+The daemon sends a heartbeat every 30 s to `POST /api/device/heartbeat` and listens for commands on `DAEMON_LISTENER_PORT` (default 9753), authenticated with the device token.
 
 ## Pre-event checklist (NFR-015)
 
-(TBD)
+- [ ] Both Spotify tokens valid (refresh tokens expire 6 months after the original authorization, ANF-151)
+- [ ] Active playlist set and **public** (ANF-006, ANF-007)
+- [ ] Playback PC checklist (ANF-111) done
+- [ ] Daemon connected (last heartbeat visible in Monitoring, ANF-107)
+- [ ] Sunrise source selected (api with local fallback, or local, ANF-013)
+- [ ] Event window, budgets, gaming/bonus config reviewed (ANF-070, ANF-071)
+
+## Backup
+
+SQLite only (NFR-003): stop the container and copy the volume file:
+
+```bash
+docker compose stop app
+cp -r /var/lib/docker/volumes/lan-playlist_lan-playlist-data/_data/app.db ./app.db.backup
+docker compose start app
+```
 
 ## Development
 
-(TBD)
+```bash
+cd backend && pip install -e ".[test]" && python -m pytest      # backend tests (Spotify mocked)
+cd daemon && pip install -e ".[test]" && python -m pytest       # daemon tests (platform mocked)
+cd frontend && npm install && npm run build                     # frontend build (vite)
+```
+
+All automated tests run in GitHub Actions (see `.github/workflows/`); no test ever calls the real Spotify API.
 
 ## License
 
