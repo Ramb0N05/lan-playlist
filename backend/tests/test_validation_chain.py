@@ -136,3 +136,28 @@ def test_event_window_not_overridable(db, event, user):
     ctx = _ctx(db, event, user, now=now)
     with pytest.raises(ChainViolation):
         run_chain(db, ctx, overrides={"event_window", "budget", "max_song_min"})
+
+
+def test_privileged_add_skips_gaming_and_budget(db, event, user):
+    # privileged songs carry no user state: gaming_required and budget must not fire (ANF-038)
+    cfg = db.get(EventConfig, event.id)
+    cfg.gaming_required = 1
+    cfg.max_song_min = 20
+    db.commit()
+    ctx = ChainContext(
+        event=event, config=cfg, state=None,
+        track_duration_ms=15 * 60_000, duplicate=False,
+    )
+    assert run_chain(db, ctx) == []
+
+
+def test_admin_override_of_gaming_and_budget(db, event, user):
+    cfg = db.get(EventConfig, event.id)
+    cfg.gaming_required = 1
+    cfg.max_song_min = 20
+    db.commit()
+    ctx = _ctx(db, event, user, duration_ms=(10 * 60 + 1) * 1000)
+    with pytest.raises(ChainViolation):
+        run_chain(db, ctx)
+    fired = run_chain(db, ctx, overrides={"gaming_required", "budget"})
+    assert sorted(fired) == ["budget", "gaming_required"]

@@ -62,20 +62,24 @@ The daemon runs **outside** the Docker container, directly on the playback PC.
 Linux (systemd):
 
 ```bash
-# installs the console entry point /usr/local/bin/lan-playlist-daemon
-# (declared as [project.scripts] in daemon/pyproject.toml - without it the
-#  systemd unit fails with status=203/EXEC because ExecStart is missing)
-sudo pip install ./daemon/             # or use a venv
-sudo cp daemon/lan-playlist-daemon.service /etc/systemd/system/
-# create /etc/lan-playlist-daemon.env with:
-#   DAEMON_APP_URL=http://<server-lan-ip>:8000
-#   DAEMON_DEVICE_TOKEN=<token from AdminUI>
-#   DAEMON_SPOTIFY_EXECUTABLE_PATH=/usr/bin/spotify
-#   DAEMON_RESTART_ON_EXIT=1
-#   DAEMON_LISTENER_PORT=9753
-sudo systemctl daemon-reload
-sudo systemctl enable --now lan-playlist-daemon
+# single command, no sudo pip: creates a user-owned venv and installs the daemon
+./daemon/install.sh
+# then the remaining manual steps:
+#   1. edit the config /etc/lan-playlist-daemon.env:
+#        DAEMON_APP_URL=http://<server-lan-ip>:8000
+#        DAEMON_DEVICE_TOKEN=<token from AdminUI>
+#        DAEMON_SPOTIFY_EXECUTABLE_PATH=/usr/bin/spotify
+#        DAEMON_RESTART_ON_EXIT=1
+#        DAEMON_LISTENER_PORT=9753
+#   2. install + enable the systemd unit (the script prints the exact commands):
+#        sudo systemctl daemon-reload
+#        sudo systemctl enable --now lan-playlist-daemon
 ```
+
+The install script installs the console entry point into the venv
+(`[project.scripts]` in `daemon/pyproject.toml`) and points the unit's
+`ExecStart` at it - without that entry point the unit fails with
+`status=203/EXEC`.
 
 Windows: build the onefile exe with PyInstaller (`pyinstaller daemon/daemon.spec` in `daemon/`), then run `lan-playlist-daemon.exe` with the same environment variables (or a `.env` file).
 

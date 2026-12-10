@@ -213,7 +213,8 @@ def main() -> int:
             assert has("reauth-playback")
             form_text = driver.find_element(By.CSS_SELECTOR, "[data-testid='event-form']").text
             assert "Startdatum" in form_text and "Enddatum" in form_text
-            assert has("event-start").get_attribute("type") == "date"
+            assert has("event-start").get_attribute("type") == "datetime-local"
+            assert has("timezone-select")
 
         check("admin-events", c_event_form)
 

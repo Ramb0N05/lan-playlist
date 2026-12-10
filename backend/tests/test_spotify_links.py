@@ -46,3 +46,28 @@ def test_non_spotify_link_rejected():
 def test_empty_rejected():
     with pytest.raises(LinkParseError):
         parse_track_link("")
+
+
+def test_parse_playlist_id_raw():
+    from app.spotify.links import parse_playlist_id
+
+    assert parse_playlist_id("37i9dQZF1DXcBWIGoYBM5M") == "37i9dQZF1DXcBWIGoYBM5M"
+
+
+def test_parse_playlist_id_url():
+    from app.spotify.links import parse_playlist_id
+
+    assert parse_playlist_id("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc") == "37i9dQZF1DXcBWIGoYBM5M"
+
+
+def test_parse_playlist_id_uri():
+    from app.spotify.links import parse_playlist_id
+
+    assert parse_playlist_id("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M") == "37i9dQZF1DXcBWIGoYBM5M"
+
+
+def test_parse_playlist_id_rejects_track_link():
+    from app.spotify.links import parse_playlist_id
+
+    with pytest.raises(LinkParseError):
+        parse_playlist_id("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC")

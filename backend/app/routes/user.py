@@ -11,8 +11,7 @@ from ..db import get_db
 from ..models import Event, EventConfig, Song, User
 from ..services import budget
 from ..services.playlist import PlaylistError, add_song, remove_song_async, resolve_track_id
-from ..services.validation_chain import duplicate_in_playlist
-from ..spotify.client import SpotifyClient
+from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api/me", tags=["me"])
 
@@ -84,8 +83,10 @@ async def submit_song(payload: dict, user: User = Depends(require_any_user), db:
     if event is None:
         raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
     config = db.get(EventConfig, event.id)
-    track_id = resolve_track_id(req.spotify_track_id or req.link or "")
-    admin_token = None
+    try:
+        track_id = resolve_track_id(req.spotify_track_id or req.link or "")
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
     from ..services.playback import get_account_token
 
     admin_token = get_account_token(db, "admin") or ""
@@ -96,6 +97,8 @@ async def submit_song(payload: dict, user: User = Depends(require_any_user), db:
         )
     except PlaylistError as exc:
         raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
     return {"id": song.id, "title": song.title, "position": song.position_in_playlist}
 
 

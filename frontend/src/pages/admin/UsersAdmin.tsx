@@ -95,8 +95,8 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
           {users.data?.users?.map((u) => (
             <li key={u.id} className="space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <span>
-                  {u.username} ({u.role}) {u.login_disabled ? "– Login deaktiviert" : ""}
+                <span data-testid={`user-row-${u.id}`}>
+                  {u.username} ({u.role}) {u.login_disabled ? "– Login deaktiviert" : ""} · Gaming-Sessions bestätigt: {u.gaming_sessions ?? 0}
                 </span>
                 {!staffOnly && (
                   <Button

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import AppSetting, Event, Song, User
 from ..services import budget, stats
-from ..services.playback import get_monitoring_status
+from ..spotify.links import LinkParseError, parse_playlist_id
 
 router = APIRouter(prefix="/api/public", tags=["public"])
 
@@ -52,13 +52,17 @@ def public_status(db: Session = Depends(get_db)):
         for s in songs
     ]
     next_reset = budget.next_sunrise_ts(db, event.id)
+    try:
+        playlist_id = parse_playlist_id(event.active_playlist_id)
+    except LinkParseError:
+        playlist_id = event.active_playlist_id
     return {
         "event": {"id": event.id, "name": event.name, "status": event.status, "timezone": event.timezone},
         "current": current,
         "queue": queue,
         "total_duration_ms": sum(s.duration_ms for s in songs),
         "next_reset_ts": next_reset,
-        "playlist_url": f"https://open.spotify.com/playlist/{event.active_playlist_id}",
+        "playlist_url": f"https://open.spotify.com/playlist/{playlist_id}",
     }
 
 

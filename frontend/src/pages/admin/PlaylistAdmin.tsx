@@ -15,6 +15,11 @@ export function PlaylistAdmin() {
   const [assignUser, setAssignUser] = useState<Record<number, string>>({});
   const [comment, setComment] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [lastError, setLastError] = useState<{ code: string; message: string } | null>(null);
+  const [overrideComment, setOverrideComment] = useState("");
+
+  // steps the admin/playlist_manager may override individually (ANF-034/036)
+  const OVERRIDABLE = new Set(["add_after_sunrise", "latest_add_time", "gaming_required", "duplicate", "max_song_min", "budget"]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-playlist"] });
 
@@ -23,8 +28,18 @@ export function PlaylistAdmin() {
     onSuccess: () => {
       refresh();
       setLink("");
+      setMessage(null);
+      setLastError(null);
+      setOverrideComment("");
     },
-    onError: (e: any) => setMessage(e.message),
+    onError: (e: any) => {
+      setMessage(e.message);
+      if (OVERRIDABLE.has(e.code)) {
+        setLastError({ code: e.code, message: e.message });
+      } else {
+        setLastError(null);
+      }
+    },
   });
   const removeSong = useMutation({
     mutationFn: (id: number) => api.del(`/api/admin/playlist/songs/${id}`),
@@ -63,13 +78,34 @@ export function PlaylistAdmin() {
           <Input placeholder="Track-Link oder ID" value={link} onChange={(e) => setLink(e.target.value)} data-testid="admin-link" />
           <label className="flex items-center gap-1 text-sm">
             <input type="checkbox" checked={privileged} onChange={(e) => setPrivileged(e.target.checked)} data-testid="privileged-toggle" />
-            privileged (kein Nutzerbudget)
+            privileged (kein Nutzerbudget, keine Gaming-Session nötig)
           </label>
           <Button onClick={() => addSong.mutate({ link, privileged })} disabled={!link} testId="admin-add">
             Hinzufügen
           </Button>
         </div>
-        {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
+        {message && <div className="mt-2 text-sm text-amber-400" data-testid="playlist-message">{message}</div>}
+        {lastError && (
+          <div className="mt-2 space-y-2 rounded border border-amber-600 p-2" data-testid="override-box">
+            <div className="text-sm text-amber-400">Grenzwert-Warnung: {lastError.message}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                placeholder="Kommentar (Pflicht für die Übersteuerung)"
+                value={overrideComment}
+                onChange={(e) => setOverrideComment(e.target.value)}
+                data-testid="add-override-comment"
+              />
+              <Button
+                variant="danger"
+                disabled={!overrideComment}
+                onClick={() => addSong.mutate({ link, privileged, overrides: [lastError.code], override_comment: overrideComment })}
+                testId="add-override"
+              >
+                Trotzdem hinzufügen (Admin-Übersteuerung)
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       <Card>
