@@ -55,7 +55,7 @@ def live_stats(db: Session, event_id: int) -> dict:
 def public_stats(db: Session, event: Event | None) -> dict:
     """General statistics without any user/budget details (ANF-051)."""
     if event is None:
-        return {"event": None}
+        return {"event": None, "total_songs": 0, "total_duration_ms": 0, "top_songs": []}
     songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
     counter = Counter(s.title for s in songs)
     return {
