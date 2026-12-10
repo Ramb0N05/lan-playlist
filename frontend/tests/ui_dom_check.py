@@ -188,7 +188,9 @@ def main() -> int:
 
         # --- login as admin -> AdminUI (ANF-070..084) ---
         driver.get(BACKEND_URL)
-        time.sleep(1)
+        driver.delete_all_cookies()
+        driver.get(BACKEND_URL)
+        time.sleep(1.5)
         has("login-button").click()
         time.sleep(0.5)
         driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
