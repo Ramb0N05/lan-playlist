@@ -4,6 +4,7 @@ export interface PublicStatus {
   queue: { position: number; title: string; artist: string; duration_ms: number; added_by: string | null }[];
   total_duration_ms: number;
   next_reset_ts: string | null;
+  playlist_url: string | null;
 }
 
 export interface PublicStats {

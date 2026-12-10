@@ -11,6 +11,11 @@ dependencies = [
     "psutil>=7.2",
 ]
 
+[project.scripts]
+# console entry point -> /usr/local/bin/lan-playlist-daemon after pip install
+# (systemd unit ExecStart relies on this path; without it: status=203/EXEC)
+lan-playlist-daemon = "daemon.main:main"
+
 [project.optional-dependencies]
 linux = [
     "pydbus>=0.6",

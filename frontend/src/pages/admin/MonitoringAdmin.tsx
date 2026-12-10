@@ -6,17 +6,48 @@ import { usePollingQuery } from "../../hooks/polling";
 import type { MonitoringStatus } from "../../api/types";
 import { Button, Card, Select, formatDuration } from "../../components/ui";
 
+interface DeviceItem {
+  id: number;
+  name: string;
+  last_seen: string | null;
+  spotify_process_status: string | null;
+  listener_address: string | null;
+  restart_on_exit: boolean;
+}
+
 export function MonitoringAdmin() {
   const queryClient = useQueryClient();
   const status = usePollingQuery<MonitoringStatus>(["monitoring"], "/api/admin/playback/status");
+  const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   const [webVolume, setWebVolume] = useState(50);
   const [daemonVolume, setDaemonVolume] = useState(50);
   const [selectedDevice, setSelectedDevice] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [newDeviceName, setNewDeviceName] = useState("");
+  const [newToken, setNewToken] = useState<string | null>(null);
 
   const run = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: unknown }) => api.post(path, body),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["monitoring"] }),
+    onError: (e: any) => setMessage(e.message),
+  });
+
+  const registerDevice = useMutation({
+    mutationFn: (body: { name: string }) => api.post("/api/admin/devices", body),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-devices"] });
+      setNewDeviceName("");
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+
+  const rotateToken = useMutation({
+    mutationFn: (deviceId: number) => api.put<{ device_token: string }>(`/api/admin/devices/${deviceId}/token`),
+    onSuccess: (data) => {
+      // plaintext token is shown exactly once (ANF-080)
+      setNewToken(data.device_token);
+      queryClient.invalidateQueries({ queryKey: ["admin-devices"] });
+    },
     onError: (e: any) => setMessage(e.message),
   });
 
@@ -90,6 +121,47 @@ export function MonitoringAdmin() {
           </div>
         </div>
         {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
+      </Card>
+
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Device-Tokens</h2>
+        <div className="space-y-2" data-testid="device-token-box">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              placeholder="Name des Wiedergabe-PCs"
+              value={newDeviceName}
+              onChange={(e) => setNewDeviceName(e.target.value)}
+              data-testid="new-device-name"
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100"
+            />
+            <Button onClick={() => registerDevice.mutate({ name: newDeviceName || "Wiedergabe-PC" })} testId="register-device">
+              Gerät registrieren
+            </Button>
+          </div>
+          <ul className="space-y-1 text-sm" data-testid="device-token-list">
+            {devices.data?.devices?.map((d) => (
+              <li key={d.id} className="flex items-center justify-between gap-2">
+                <span>
+                  {d.name} (ID {d.id}) – {d.last_seen ? `zuletzt gesehen ${new Date(d.last_seen).toLocaleString("de-DE")}` : "noch kein Heartbeat"}
+                </span>
+                <Button variant="ghost" onClick={() => rotateToken.mutate(d.id)} testId={`rotate-token-${d.id}`}>
+                  Token rotieren
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {newToken && (
+            <div className="space-y-1" data-testid="new-token">
+              <div className="text-xs text-amber-400">Neues Token – wird nur einmal angezeigt, jetzt kopieren (ANF-080):</div>
+              <div className="flex items-center gap-2">
+                <code className="break-all rounded bg-neutral-950 px-2 py-1 text-xs" data-testid="new-token-value">{newToken}</code>
+                <Button variant="ghost" onClick={() => navigator.clipboard.writeText(newToken)} testId="copy-token">
+                  Kopieren
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
       </Card>
 
       <Card>

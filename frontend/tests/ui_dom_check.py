@@ -157,6 +157,9 @@ def main() -> int:
             assert "Probelauf" in text_of("public-status")
             assert has("attribution-spotify")
             assert "sunrise-sunset.org" in driver.find_element(By.CSS_SELECTOR, "[data-testid='attribution-sunrise']").text
+            link = has("playlist-link")
+            assert "open.spotify.com/playlist/pl1" in link.get_attribute("href")
+            assert has("copy-playlist-link")
 
         check("public-home", c_public)
 
@@ -208,6 +211,9 @@ def main() -> int:
             assert has("token-status")
             assert has("reauth-admin")
             assert has("reauth-playback")
+            form_text = driver.find_element(By.CSS_SELECTOR, "[data-testid='event-form']").text
+            assert "Startdatum" in form_text and "Enddatum" in form_text
+            assert has("event-start").get_attribute("type") == "date"
 
         check("admin-events", c_event_form)
 
@@ -245,6 +251,7 @@ def main() -> int:
             assert "Daemon" in daemon
             assert has("volume-webapi") and has("volume-daemon")
             assert has("device-dropdown")
+            assert has("device-token-box") and has("register-device")
             assert "Keine Abweichungen" in driver.page_source or "watchdog-warnings" in driver.page_source
 
         check("admin-monitoring", c_monitoring)

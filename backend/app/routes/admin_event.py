@@ -126,15 +126,19 @@ def finish_event(event_id: int, db: Session = Depends(get_db), admin: User = Dep
 
 @router.get("/spotify/status")
 def spotify_status(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    from ..spotify.auth import SCOPES
     from ..timeutil import utcnow_iso
 
+    # Both accounts are always reported, even before the first authorization,
+    # so the AdminUI can always show the Re-Auth buttons (ANF-081).
     result = {}
-    for acc in db.execute(select(SpotifyAccount)).scalars().all():
-        result[acc.account] = {
-            "authorized_at": acc.authorized_at,
-            "expires_at": acc.expires_at,
-            "has_tokens": bool(acc.access_token and acc.refresh_token),
-            "scopes": acc.scopes,
+    for account in ("admin", "playback"):
+        acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == account)).scalar_one_or_none()
+        result[account] = {
+            "authorized_at": acc.authorized_at if acc else None,
+            "expires_at": acc.expires_at if acc else None,
+            "has_tokens": bool(acc and acc.access_token and acc.refresh_token),
+            "scopes": acc.scopes if acc else SCOPES[account],
             "refresh_expires_hint": "6 Monate nach Autorisierung (ANF-151)",
         }
     return {"accounts": result, "server_time": utcnow_iso()}

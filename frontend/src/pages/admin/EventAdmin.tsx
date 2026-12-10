@@ -80,19 +80,58 @@ export function EventAdmin() {
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Veranstaltung anlegen</h2>
         <div className="grid gap-2 md:grid-cols-2" data-testid="event-form">
-          <Input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <Input placeholder="Start (ISO-8601)" value={form.start_ts} onChange={(e) => setForm({ ...form, start_ts: e.target.value })} />
-          <Input placeholder="Ende (ISO-8601)" value={form.end_ts} onChange={(e) => setForm({ ...form, end_ts: e.target.value })} />
-          <Input placeholder="Spätester Zugabetermin (optional)" value={form.latest_add_time} onChange={(e) => setForm({ ...form, latest_add_time: e.target.value })} />
-          <Input placeholder="Spotify-Playlist-ID oder Link" value={form.active_playlist_id} onChange={(e) => setForm({ ...form, active_playlist_id: e.target.value })} />
-          <Input placeholder="Breitengrad" value={form.location_lat} onChange={(e) => setForm({ ...form, location_lat: e.target.value })} />
-          <Input placeholder="Längengrad" value={form.location_lng} onChange={(e) => setForm({ ...form, location_lng: e.target.value })} />
-          <Input placeholder="IANA-Zeitzone" value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
-          <Input type="number" placeholder="Budget Tag 1 (Min)" value={form.budget_day1_min} onChange={(e) => setForm({ ...form, budget_day1_min: Number(e.target.value) })} />
-          <Input type="number" placeholder="Budget Folgetage (Min)" value={form.budget_following_days_min} onChange={(e) => setForm({ ...form, budget_following_days_min: Number(e.target.value) })} />
-          <Input type="number" placeholder="Max. Songlänge (Min)" value={form.max_song_min} onChange={(e) => setForm({ ...form, max_song_min: Number(e.target.value) })} />
-          <Input type="number" placeholder="Bonus min (Min)" value={form.bonus_min_min} onChange={(e) => setForm({ ...form, bonus_min_min: Number(e.target.value) })} />
-          <Input type="number" placeholder="Bonus max (Min)" value={form.bonus_max_min} onChange={(e) => setForm({ ...form, bonus_max_min: Number(e.target.value) })} />
+          <label className="space-y-1 text-sm">
+            <span>Name</span>
+            <Input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Startdatum</span>
+            <Input type="date" placeholder="Startdatum" value={form.start_ts} onChange={(e) => setForm({ ...form, start_ts: e.target.value })} data-testid="event-start" />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Enddatum</span>
+            <Input type="date" placeholder="Enddatum" value={form.end_ts} onChange={(e) => setForm({ ...form, end_ts: e.target.value })} data-testid="event-end" />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Spätester Zugabetermin (optional)</span>
+            <Input placeholder="Spätester Zugabetermin (optional)" value={form.latest_add_time} onChange={(e) => setForm({ ...form, latest_add_time: e.target.value })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Spotify-Playlist-ID oder Link</span>
+            <Input placeholder="Spotify-Playlist-ID oder Link" value={form.active_playlist_id} onChange={(e) => setForm({ ...form, active_playlist_id: e.target.value })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Breitengrad</span>
+            <Input placeholder="Breitengrad" value={form.location_lat} onChange={(e) => setForm({ ...form, location_lat: e.target.value })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Längengrad</span>
+            <Input placeholder="Längengrad" value={form.location_lng} onChange={(e) => setForm({ ...form, location_lng: e.target.value })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>IANA-Zeitzone</span>
+            <Input placeholder="IANA-Zeitzone" value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Budget Tag 1 (Min)</span>
+            <Input type="number" placeholder="Budget Tag 1 (Min)" value={form.budget_day1_min} onChange={(e) => setForm({ ...form, budget_day1_min: Number(e.target.value) })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Budget Folgetage (Min)</span>
+            <Input type="number" placeholder="Budget Folgetage (Min)" value={form.budget_following_days_min} onChange={(e) => setForm({ ...form, budget_following_days_min: Number(e.target.value) })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Max. Songlänge (Min)</span>
+            <Input type="number" placeholder="Max. Songlänge (Min)" value={form.max_song_min} onChange={(e) => setForm({ ...form, max_song_min: Number(e.target.value) })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Bonus min (Min)</span>
+            <Input type="number" placeholder="Bonus min (Min)" value={form.bonus_min_min} onChange={(e) => setForm({ ...form, bonus_min_min: Number(e.target.value) })} />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Bonus max (Min)</span>
+            <Input type="number" placeholder="Bonus max (Min)" value={form.bonus_max_min} onChange={(e) => setForm({ ...form, bonus_max_min: Number(e.target.value) })} />
+          </label>
           <Select value={form.budget_reset_mode} onChange={(e) => setForm({ ...form, budget_reset_mode: e.target.value })} data-testid="reset-mode">
             <option value="additive">additiv (Rest bleibt erhalten)</option>
             <option value="hard_bonus_lost">hart, Bonus verfällt</option>
@@ -132,17 +171,21 @@ export function EventAdmin() {
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Spotify-Konten</h2>
         <div className="space-y-2 text-sm" data-testid="token-status">
-          {Object.entries(spotifyStatus.data?.accounts ?? {}).map(([account, info]: [string, any]) => (
-            <div key={account} className="flex items-center justify-between gap-2">
-              <span>
-                {account === "admin" ? "Admin-Konto" : "Wiedergabe-Konto"}:{" "}
-                {info.has_tokens ? `autorisiert am ${info.authorized_at}` : "nicht autorisiert"}
-              </span>
-              <Button onClick={() => startAuth.mutate(account)} testId={`reauth-${account}`}>
-                Re-Auth
-              </Button>
-            </div>
-          ))}
+          {/* both accounts are always rendered, even before first authorization */}
+          {(["admin", "playback"] as const).map((account) => {
+            const info: any = spotifyStatus.data?.accounts?.[account];
+            return (
+              <div key={account} className="flex items-center justify-between gap-2" data-testid={`account-${account}`}>
+                <span>
+                  {account === "admin" ? "Admin-Konto" : "Wiedergabe-Konto"}:{" "}
+                  {info?.has_tokens ? `autorisiert am ${info.authorized_at}` : "nicht autorisiert"}
+                </span>
+                <Button onClick={() => startAuth.mutate(account)} testId={`reauth-${account}`}>
+                  Re-Auth
+                </Button>
+              </div>
+            );
+          })}
         </div>
         {authUrl && (
           <div className="mt-2 space-y-2" data-testid="reauth-dialog">
