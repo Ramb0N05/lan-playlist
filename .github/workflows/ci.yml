@@ -18,7 +18,7 @@ jobs:
       - name: Install backend test deps
         working-directory: backend
         run: |
-          pip install -e ".[test]"
+          pip install --root-user-action=ignore -e ".[test]"
       - name: Run backend tests (no real Spotify API calls)
         working-directory: backend
         env:
@@ -38,7 +38,7 @@ jobs:
       - name: Install daemon test deps
         working-directory: daemon
         run: |
-          pip install -e ".[test]"
+          pip install --root-user-action=ignore -e ".[test]"
       - name: Run daemon tests (psutil/pactl/MPRIS mocked)
         working-directory: daemon
         run: python -m pytest tests -q
