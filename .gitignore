@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# PyInstaller build artifacts; spec files are build recipes and stay tracked (daemon/daemon.spec)
+build/
+dist/
+*.manifest
+
+# Node / frontend
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Environment and secrets; keep the example file
+.env
+.env.*
+!.env.example
+
+# Runtime data: SQLite database, Docker volumes, logs
+*.db
+*.db-wal
+*.db-shm
+data/
+logs/
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
