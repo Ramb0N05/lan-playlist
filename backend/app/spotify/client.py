@@ -1,0 +1,239 @@
+"""Spotify Web API client (ANF-155).
+
+Only the endpoints whitelisted in ANF-155 are implemented here; no other
+Spotify endpoint may be called from anywhere in the codebase:
+
+  GET    /v1/tracks/{id}
+  GET    /v1/search
+  POST   /v1/me/playlists
+  GET    /v1/playlists/{id}
+  POST   /v1/playlists/{id}/items
+  DELETE /v1/playlists/{id}/items
+  PUT    /v1/playlists/{id}/items
+  GET    /v1/me/player
+  GET    /v1/me/player/currently-playing
+  POST   /v1/me/player/play
+  PUT    /v1/me/player/pause
+  PUT    /v1/me/player/volume
+  POST   /v1/me/player/next
+
+All calls use a user token of the admin account (metadata/playlist) or the
+playback account (player control); client credentials are never used
+(ANF-154). Error handling is defensive per NFR-013: 429 with Retry-After
+triggers exactly one delayed retry, 403/invalid_grant/5xx raise typed
+errors that the UI can render.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+API_BASE = "https://api.spotify.com/v1"
+ACCOUNTS_BASE = "https://accounts.spotify.com"
+
+SEARCH_LIMIT_MAX = 10  # ANF-031: API maximum for track search
+
+
+class SpotifyError(Exception):
+    """Base class for typed Spotify errors (NFR-013)."""
+
+    def __init__(self, message: str, status: int | None = None, code: str = "spotify_error"):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+class RateLimitedError(SpotifyError):
+    def __init__(self, retry_after: float):
+        super().__init__(f"rate limited, retry after {retry_after}s", status=429, code="rate_limited")
+        self.retry_after = retry_after
+
+
+class ForbiddenError(SpotifyError):
+    def __init__(self, message: str = "forbidden by Spotify (403)"):
+        super().__init__(message, status=403, code="forbidden")
+
+
+class InvalidGrantError(SpotifyError):
+    """Refresh token invalid/expired -> account needs re-auth (ANF-151)."""
+
+    def __init__(self, message: str = "invalid_grant: re-authorization required"):
+        super().__init__(message, status=400, code="invalid_grant")
+
+
+class ServerError(SpotifyError):
+    def __init__(self, status: int):
+        super().__init__(f"Spotify server error ({status})", status=status, code="server_error")
+
+
+class SpotifyClient:
+    """Thin async wrapper around the whitelisted Web API endpoints."""
+
+    def __init__(self, http: httpx.AsyncClient | None = None, max_retries: int = 1):
+        self._http = http
+        self._owns_http = http is None
+        self._max_retries = max_retries
+
+    async def _client(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=30.0)
+        return self._http
+
+    async def close(self) -> None:
+        if self._http is not None and self._owns_http:
+            await self._http.aclose()
+            self._http = None
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+    ) -> Any:
+        """Perform a request with defensive 429/403/5xx handling (ANF-153, NFR-013)."""
+        client = await self._client()
+        url = f"{API_BASE}{path}"
+        headers = {"Authorization": f"Bearer {token}"}
+        attempt = 0
+        while True:
+            response = await client.request(method, url, headers=headers, params=params, json=json)
+            if response.status_code == 429:
+                retry_after = float(response.headers.get("Retry-After", "5"))
+                if attempt < self._max_retries:
+                    attempt += 1
+                    logger.warning("Spotify 429 on %s %s, retrying once after %.1fs", method, path, retry_after)
+                    await asyncio.sleep(retry_after)
+                    continue
+                raise RateLimitedError(retry_after)
+            if response.status_code == 403:
+                raise ForbiddenError()
+            if response.status_code in (400, 401) and response.text and "invalid_grant" in response.text:
+                raise InvalidGrantError()
+            if response.status_code >= 500:
+                raise ServerError(response.status_code)
+            if response.status_code == 204 or not response.content:
+                return None
+            if response.status_code >= 400:
+                raise SpotifyError(
+                    f"Spotify error {response.status_code}: {response.text[:200]}",
+                    status=response.status_code,
+                )
+            return response.json()
+
+    # --- Track metadata & search (admin account token) ---
+
+    async def get_track(self, track_id: str, token: str) -> dict[str, Any]:
+        return await self._request("GET", f"/tracks/{track_id}", token=token)
+
+    async def search_tracks(self, query: str, offset: int, token: str, limit: int = SEARCH_LIMIT_MAX) -> dict[str, Any]:
+        limit = max(1, min(limit, SEARCH_LIMIT_MAX))
+        return await self._request(
+            "GET", "/search",
+            token=token,
+            params={"q": query, "type": "track", "limit": limit, "offset": max(0, offset)},
+        )
+
+    # --- Playlist management (admin account token, ANF-045) ---
+
+    async def create_playlist(self, name: str, public: bool, token: str) -> dict[str, Any]:
+        return await self._request(
+            "POST", "/me/playlists",
+            token=token,
+            json={"name": name, "public": public},
+        )
+
+    async def get_playlist(self, playlist_id: str, token: str) -> dict[str, Any]:
+        return await self._request("GET", f"/playlists/{playlist_id}", token=token)
+
+    async def add_items(self, playlist_id: str, uris: list[str], token: str, position: int | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"uris": uris[:100]}
+        if position is not None:
+            body["position"] = position
+        return await self._request("POST", f"/playlists/{playlist_id}/items", token=token, json=body)
+
+    async def remove_items(self, playlist_id: str, uri: str, snapshot_id: str, token: str) -> dict[str, Any]:
+        # ANF-156: remove requests always carry uri AND snapshot_id (snapshot merge)
+        return await self._request(
+            "DELETE", f"/playlists/{playlist_id}/items",
+            token=token,
+            json={"tracks": [{"uri": uri, "snapshot_id": snapshot_id}]},
+        )
+
+    async def reorder_items(self, playlist_id: str, range_start: int, insert_before: int, token: str, snapshot_id: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"range_start": range_start, "insert_before": insert_before}
+        if snapshot_id:
+            body["snapshot_id"] = snapshot_id
+        return await self._request("PUT", f"/playlists/{playlist_id}/items", token=token, json=body)
+
+    # --- Playback control (playback account token, ANF-109) ---
+
+    async def get_playback_state(self, token: str) -> dict[str, Any] | None:
+        return await self._request("GET", "/me/player", token=token)
+
+    async def get_currently_playing(self, token: str) -> dict[str, Any] | None:
+        return await self._request("GET", "/me/player/currently-playing", token=token)
+
+    async def start_playback(self, token: str, context_uri: str | None = None, device_id: str | None = None) -> Any:
+        params = {"device_id": device_id} if device_id else None
+        body = {"context_uri": context_uri} if context_uri else {}
+        return await self._request("POST", "/me/player/play", token=token, params=params, json=body or None)
+
+    async def pause_playback(self, token: str, device_id: str | None = None) -> Any:
+        params = {"device_id": device_id} if device_id else None
+        return await self._request("PUT", "/me/player/pause", token=token, params=params)
+
+    async def set_volume(self, token: str, percent: int, device_id: str | None = None) -> Any:
+        params: dict[str, Any] = {"volume_percent": max(0, min(100, percent))}
+        if device_id:
+            params["device_id"] = device_id
+        return await self._request("PUT", "/me/player/volume", token=token, params=params)
+
+    async def next_track(self, token: str, device_id: str | None = None) -> Any:
+        params = {"device_id": device_id} if device_id else None
+        return await self._request("POST", "/me/player/next", token=token, params=params)
+
+    # --- Token endpoints (accounts.spotify.com) ---
+
+    async def exchange_code(self, code: str, redirect_uri: str, client_id: str, client_secret: str) -> dict[str, Any]:
+        client = await self._client()
+        response = await client.post(
+            f"{ACCOUNTS_BASE}/api/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+            },
+            auth=(client_id, client_secret),
+        )
+        if response.status_code == 400 and "invalid_grant" in response.text:
+            raise InvalidGrantError()
+        if response.status_code >= 400:
+            raise SpotifyError(f"token exchange failed ({response.status_code})", status=response.status_code)
+        return response.json()
+
+    async def refresh_token(self, refresh_token: str, client_id: str, client_secret: str) -> dict[str, Any]:
+        client = await self._client()
+        response = await client.post(
+            f"{ACCOUNTS_BASE}/api/token",
+            data={"grant_type": "refresh_token", "refresh_token": refresh_token},
+            auth=(client_id, client_secret),
+        )
+        if response.status_code == 400 and "invalid_grant" in response.text:
+            raise InvalidGrantError()
+        if response.status_code >= 400:
+            raise SpotifyError(f"token refresh failed ({response.status_code})", status=response.status_code)
+        return response.json()
+
+
+def now_epoch() -> int:
+    return int(time.time())
