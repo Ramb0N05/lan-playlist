@@ -24,7 +24,7 @@ def _active_event(db: Session) -> Event | None:
 def public_status(db: Session = Depends(get_db)):
     event = _active_event(db)
     if event is None:
-        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None}
+        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None}
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)
     ).scalars().all()
@@ -58,6 +58,7 @@ def public_status(db: Session = Depends(get_db)):
         "queue": queue,
         "total_duration_ms": sum(s.duration_ms for s in songs),
         "next_reset_ts": next_reset,
+        "playlist_url": f"https://open.spotify.com/playlist/{event.active_playlist_id}",
     }
 
 

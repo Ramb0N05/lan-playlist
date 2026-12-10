@@ -62,7 +62,10 @@ The daemon runs **outside** the Docker container, directly on the playback PC.
 Linux (systemd):
 
 ```bash
-sudo pip install -e daemon/            # or use a venv
+# installs the console entry point /usr/local/bin/lan-playlist-daemon
+# (declared as [project.scripts] in daemon/pyproject.toml - without it the
+#  systemd unit fails with status=203/EXEC because ExecStart is missing)
+sudo pip install ./daemon/             # or use a venv
 sudo cp daemon/lan-playlist-daemon.service /etc/systemd/system/
 # create /etc/lan-playlist-daemon.env with:
 #   DAEMON_APP_URL=http://<server-lan-ip>:8000

@@ -9,8 +9,20 @@ export function PublicHome({ onLogin }: { onLogin: () => void }) {
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status");
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const [showSunrise, setShowSunrise] = useState(true);
+  const [copied, setCopied] = useState(false);
 
   const s = status.data;
+
+  const copyPlaylistLink = async () => {
+    if (!s?.playlist_url) return;
+    try {
+      await navigator.clipboard.writeText(s.playlist_url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="public-home">
       <header className="flex items-center justify-between">
@@ -39,6 +51,22 @@ export function PublicHome({ onLogin }: { onLogin: () => void }) {
               {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
               {showSunrise && <SunriseAttribution />}
             </div>
+            {s.playlist_url && (
+              <div className="flex flex-wrap items-center gap-2" data-testid="playlist-link-box">
+                <a
+                  href={s.playlist_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-400 underline"
+                  data-testid="playlist-link"
+                >
+                  Playlist auf Spotify öffnen
+                </a>
+                <Button variant="ghost" onClick={copyPlaylistLink} testId="copy-playlist-link">
+                  {copied ? "Kopiert!" : "Link kopieren"}
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <div>Es ist aktuell keine Veranstaltung aktiv.</div>

@@ -6,7 +6,7 @@ import { usePollingQuery } from "../../hooks/polling";
 import type { AdminUser } from "../../api/types";
 import { Button, Card, Input, Select, Toggle, formatSec } from "../../components/ui";
 
-export function UsersAdmin() {
+export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
   const queryClient = useQueryClient();
   const users = usePollingQuery<{ users: AdminUser[] }>(["admin-users"], "/api/admin/users");
   const [newName, setNewName] = useState("");
@@ -53,6 +53,7 @@ export function UsersAdmin() {
 
   return (
     <div className="space-y-4" data-testid="users-admin">
+      {!staffOnly && (
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Nutzer anlegen</h2>
         <div className="flex flex-wrap gap-2" data-testid="user-create">
@@ -72,7 +73,9 @@ export function UsersAdmin() {
           </Button>
         </div>
       </Card>
+      )}
 
+      {!staffOnly && (
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Globaler Lockdown</h2>
         <div data-testid="lockdown-box">
@@ -84,6 +87,7 @@ export function UsersAdmin() {
           />
         </div>
       </Card>
+      )}
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Nutzer verwalten</h2>
@@ -94,16 +98,19 @@ export function UsersAdmin() {
                 <span>
                   {u.username} ({u.role}) {u.login_disabled ? "– Login deaktiviert" : ""}
                 </span>
-                <Button
-                  variant={u.login_disabled ? "primary" : "danger"}
-                  onClick={() => setDisabled.mutate({ id: u.id, disabled: !u.login_disabled })}
-                  testId={`disable-${u.id}`}
-                >
-                  {u.login_disabled ? "Login aktivieren" : "Login deaktivieren"}
-                </Button>
+                {!staffOnly && (
+                  <Button
+                    variant={u.login_disabled ? "primary" : "danger"}
+                    onClick={() => setDisabled.mutate({ id: u.id, disabled: !u.login_disabled })}
+                    testId={`disable-${u.id}`}
+                  >
+                    {u.login_disabled ? "Login aktivieren" : "Login deaktivieren"}
+                  </Button>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Input
+                  type="number"
                   placeholder="Korrektur in Sekunden (z. B. 60 oder -60)"
                   value={correction[u.id] ?? ""}
                   onChange={(e) => setCorrection({ ...correction, [u.id]: e.target.value })}
