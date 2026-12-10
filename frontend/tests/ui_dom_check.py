@@ -117,11 +117,15 @@ def main() -> int:
         from selenium.webdriver.common.by import By
 
         opts = Options()
+        opts.binary_location = os.environ.get("CHROME_BINARY", "/usr/bin/chromium")
         opts.add_argument("--headless=new")
         opts.add_argument("--no-sandbox")
         opts.add_argument("--disable-dev-shm-usage")
         opts.add_argument("--window-size=1280,2000")
-        driver = webdriver.Chrome(service=Service(), options=opts)
+        driver = webdriver.Chrome(
+            service=Service(executable_path=os.environ.get("CHROMEDRIVER", "/usr/bin/chromedriver")),
+            options=opts,
+        )
 
         def check(name: str, fn) -> None:
             try:
