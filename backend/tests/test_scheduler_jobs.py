@@ -1,0 +1,131 @@
+"""Scheduler job tests with a mocked clock (step 10 simulation: ANF-004, ANF-012, ANF-110, ANF-042)."""
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app.models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount
+from app.scheduler import jobs
+from app.services.sunrise import compute_sunrise_local
+from app.timeutil import to_iso
+
+
+async def test_ensure_sunrise_times_stores_rows_with_source(db, event):
+    now = datetime.now(timezone.utc)
+    rows = await jobs.ensure_sunrise_times(db, event, now=now)
+    assert len(rows) >= 1
+    day1 = next(r for r in rows if r.day_index == 1)
+    assert day1.source in ("local", "api", "local_fallback")
+    # idempotent: second run adds nothing new
+    again = await jobs.ensure_sunrise_times(db, event, now=now)
+    assert again == []
+
+
+def test_apply_due_resets_with_mocked_clock(db, event, user):
+    from app.models import EventConfig, SunriseTime, UserEventState
+    from app.services import budget
+
+    cfg = db.get(EventConfig, event.id)
+    past = datetime.now(timezone.utc) - timedelta(minutes=5)
+    day1 = budget.ensure_state(db, event, cfg, user.id, 1)
+    day1.budget_remaining_sec = 42
+    db.commit()
+    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="local"))
+    db.commit()
+    applied = jobs.apply_due_resets(db, now=datetime.now(timezone.utc))
+    assert applied == [2]
+    day2 = db.execute(select(UserEventState).where(UserEventState.day_index == 2, UserEventState.user_id == user.id)).scalar_one()
+    assert day2.budget_remaining_sec == 42 + 5 * 60  # additive mode
+    # a second reset for day 3 in the past applies as well
+    db.add(SunriseTime(event_id=event.id, day_index=3, sunrise_ts=to_iso(past), source="local"))
+    db.commit()
+    applied = jobs.apply_due_resets(db, now=datetime.now(timezone.utc))
+    assert applied == [3]
+
+
+def test_apply_due_resets_skips_future(db, event):
+    from app.models import SunriseTime
+
+    future = datetime.now(timezone.utc) + timedelta(days=1)
+    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(future), source="local"))
+    db.commit()
+    assert jobs.apply_due_resets(db, now=datetime.now(timezone.utc)) == []
+
+
+def test_finish_elapsed_events(db, event):
+    event.end_ts = to_iso(datetime.now(timezone.utc) - timedelta(minutes=1))
+    db.commit()
+    finished = jobs.finish_elapsed_events(db, now=datetime.now(timezone.utc))
+    assert finished == [event.id]
+    assert db.get(Event, event.id).status == "finished"
+    # audit entry written (ANF-004)
+    from app.models import AuditLog
+
+    entries = db.execute(select(AuditLog).where(AuditLog.action == "event_status_change")).scalars().all()
+    assert len(entries) == 1
+
+
+def test_watchdog_records_play_history(db, event):
+    song = Song(event_id=event.id, spotify_track_id="trk1", title="T", artist="A", duration_ms=1000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=0)
+    db.add(song)
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="user-read-playback-state")
+    db.add(acc)
+    db.commit()
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            return {
+                "is_playing": True,
+                "device": {"id": "dev1"},
+                "context": {"uri": f"spotify:playlist:{event.active_playlist_id}"},
+                "item": {"id": "trk1"},
+                "progress_ms": 1000,
+            }
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    assert result["playing"] is True
+    assert result["warnings"] == []
+    from app.models import PlayHistory
+
+    hist = db.execute(select(PlayHistory)).scalars().all()
+    assert len(hist) == 1 and hist[0].observed_via == "web_api"  # ANF-042
+
+
+def test_watchdog_warns_on_pause_and_wrong_context(db, event):
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    db.add(acc)
+    db.commit()
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            return {"is_playing": False, "device": {"id": "d"}, "context": {"uri": "spotify:playlist:other"}, "item": None, "progress_ms": 5}
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    codes = {w["code"] for w in result["warnings"]}
+    assert "paused" in codes
+    assert "wrong_context" in codes
+
+
+def test_watchdog_detects_silent_daemon(db, event):
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    dev = PlaybackDevice(name="pc", device_token_hash="h", last_seen=to_iso(datetime.now(timezone.utc) - timedelta(minutes=10)), spotify_process_status="running", last_report_json="{}", restart_on_exit=1, listener_address="192.168.1.5:9753", created_at=to_iso(datetime.now(timezone.utc)))
+    db.add(acc)
+    db.add(dev)
+    db.commit()
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            return {"is_playing": True, "device": {"id": "d"}, "context": {"uri": f"spotify:playlist:{event.active_playlist_id}"}, "item": None, "progress_ms": 0}
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    codes = {w["code"] for w in result["warnings"]}
+    assert "daemon_silent" in codes  # ANF-110

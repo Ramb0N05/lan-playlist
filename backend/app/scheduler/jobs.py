@@ -1,0 +1,193 @@
+"""Scheduler jobs (section 4): sunrise resets, event window, watchdog, session cleanup.
+
+All jobs are plain functions taking an explicit `now` so tests can run them
+with a mocked clock (step 10 simulation: scheduler resets with mocked time).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import (
+    AppSetting,
+    Event,
+    EventConfig,
+    PlayHistory,
+    PlaybackDevice,
+    Song,
+    SpotifyAccount,
+    SunriseTime,
+)
+from ..services import audit, budget
+from ..services.sunrise import sunrise_for_day
+from ..timeutil import parse_iso, to_iso, utcnow_iso
+
+logger = logging.getLogger(__name__)
+
+SUNRISE_HORIZON_DAYS = 14
+
+
+def _get_setting(db: Session, key: str) -> str | None:
+    row = db.get(AppSetting, key)
+    return row.value if row else None
+
+
+def _set_setting(db: Session, key: str, value: str) -> None:
+    row = db.get(AppSetting, key)
+    if row is None:
+        row = AppSetting(key=key, value=value)
+        db.add(row)
+    else:
+        row.value = value
+
+
+async def ensure_sunrise_times(db: Session, event: Event, now: datetime | None = None) -> list[SunriseTime]:
+    """Compute and store upcoming sunrises for the active event (ANF-012)."""
+    now = now or datetime.now(timezone.utc)
+    config = db.get(EventConfig, event.id)
+    created: list[SunriseTime] = []
+    start = parse_iso(event.start_ts)
+    for day_index in range(1, SUNRISE_HORIZON_DAYS + 1):
+        existing = db.execute(
+            select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == day_index)
+        ).scalar_one_or_none()
+        if existing is not None:
+            continue
+        date = start + timedelta(days=day_index - 1)
+        if date.date() > (now + timedelta(days=SUNRISE_HORIZON_DAYS)).date():
+            break
+        source = config.sunrise_source if config else "api"
+        sunrise_ts, source_used = await sunrise_for_day(event.location_lat, event.location_lng, date, source)
+        row = SunriseTime(event_id=event.id, day_index=day_index, sunrise_ts=to_iso(sunrise_ts), source=source_used)
+        db.add(row)
+        created.append(row)
+    db.flush()
+    return created
+
+
+def apply_due_resets(db: Session, now: datetime | None = None) -> list[int]:
+    """Apply sunrise resets whose time has passed (ANF-012, ANF-015). Returns applied day indexes."""
+    now = now or datetime.now(timezone.utc)
+    applied: list[int] = []
+    active = db.execute(select(Event).where(Event.status == "active")).scalars().all()
+    for event in active:
+        config = db.get(EventConfig, event.id)
+        last_applied = int(_get_setting(db, f"sunrise_applied_{event.id}") or 0)
+        due = db.execute(
+            select(SunriseTime)
+            .where(SunriseTime.event_id == event.id, SunriseTime.day_index > last_applied)
+            .order_by(SunriseTime.day_index)
+        ).scalars().all()
+        for row in due:
+            if parse_iso(row.sunrise_ts) <= now:
+                budget.apply_reset(db, event, config, row)
+                last_applied = row.day_index
+                applied.append(row.day_index)
+                audit.log_action(db, "config_change", {"reset_day_index": row.day_index, "source": row.source}, actor_user_id=None)
+        _set_setting(db, f"sunrise_applied_{event.id}", str(last_applied))
+    db.commit()
+    return applied
+
+
+def finish_elapsed_events(db: Session, now: datetime | None = None) -> list[int]:
+    """Move active events past end_ts to finished (ANF-004). Returns finished event ids."""
+    now = now or datetime.now(timezone.utc)
+    finished: list[int] = []
+    active = db.execute(select(Event).where(Event.status == "active")).scalars().all()
+    for event in active:
+        if parse_iso(event.end_ts) <= now:
+            event.status = "finished"
+            audit.log_action(db, "event_status_change", {"event_id": event.id, "to": "finished"}, actor_user_id=None)
+            finished.append(event.id)
+    db.commit()
+    return finished
+
+
+def record_play_observation(
+    db: Session,
+    event_id: int,
+    spotify_track_id: str,
+    observed_via: str,
+    started_at: str | None = None,
+) -> PlayHistory | None:
+    """Record a playback start for a song of the active event (ANF-042)."""
+    song = db.execute(
+        select(Song).where(Song.event_id == event_id, Song.spotify_track_id == spotify_track_id)
+    ).scalar_one_or_none()
+    if song is None:
+        return None
+    existing = db.execute(
+        select(PlayHistory).where(PlayHistory.song_id == song.id)
+    ).first()
+    if existing is not None:
+        return existing
+    entry = PlayHistory(
+        event_id=event_id,
+        song_id=song.id,
+        spotify_track_id=spotify_track_id,
+        started_at=started_at or utcnow_iso(),
+        observed_via=observed_via,
+    )
+    db.add(entry)
+    db.flush()
+    return entry
+
+
+async def watchdog_tick(
+    db: Session,
+    spotify_client,
+    now: datetime | None = None,
+) -> dict:
+    """Web-API watchdog poll (ANF-110, NFR-005): cross playback state with the daemon report."""
+    now = now or datetime.now(timezone.utc)
+    result: dict = {"ts": to_iso(now), "warnings": [], "playing": False}
+    event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    playback = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == "playback")).scalar_one_or_none()
+    if event is None or playback is None or not playback.access_token:
+        result["warnings"].append({"code": "no_active_event_or_token", "message": "Kein aktives Event oder kein Playback-Token"})
+        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
+        db.commit()
+        return result
+
+    try:
+        state = await spotify_client.get_playback_state(playback.access_token)
+    except Exception as exc:
+        result["warnings"].append({"code": "watchdog_error", "message": str(exc)})
+        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
+        db.commit()
+        return result
+
+    if state is None or not state.get("is_playing") and not state.get("device"):
+        result["warnings"].append({"code": "no_active_device", "message": "Kein aktives Wiedergabegerät (ANF-110)"})
+    if state is not None and not state.get("is_playing"):
+        result["warnings"].append({"code": "paused", "message": f"Pausiert seit {state.get('progress_ms', 0)} ms"})
+    context = (state or {}).get("context") or {}
+    if state is not None and context.get("uri") != f"spotify:playlist:{event.active_playlist_id}":
+        result["warnings"].append({"code": "wrong_context", "message": "Falscher Wiedergabe-Kontext (nicht die aktive Playlist)"})
+
+    device = db.execute(select(PlaybackDevice)).scalars().first()
+    if device is not None and device.last_seen:
+        age = (now - parse_iso(device.last_seen)).total_seconds()
+        if age > 90:
+            result["warnings"].append({"code": "daemon_silent", "message": f"Daemon seit {int(age)} s stumm"})
+
+    currently = state.get("item") if state else None
+    if currently and state.get("is_playing"):
+        result["playing"] = True
+        result["current_track"] = currently.get("id")
+        record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
+
+    _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
+    db.commit()
+    return result
+
+
+def cleanup_sessions(db, session_store, now: datetime | None = None, idle_timeout_sec: int = 3600) -> int:
+    """Drop expired sessions (scheduler-owned session cleanup)."""
+    now = now or datetime.now(timezone.utc)
+    return session_store.purge_expired(now, idle_timeout_sec)

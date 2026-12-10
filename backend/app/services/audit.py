@@ -1,0 +1,68 @@
+"""Audit log service (ANF-130..134).
+
+Every action type listed in ANF-130 is written as one row; the revertible
+subset is defined in REVERTIBLE_ACTIONS (ANF-131). Reverts never delete or
+overwrite rows: the original entry is marked reverted and the compensating
+action is logged as a new entry with revert_of_id set (ANF-132, ANF-134).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from ..models import AuditLog
+from ..timeutil import utcnow_iso
+
+# ANF-130: all action types
+ACTIONS = {
+    "song_add", "song_remove", "song_add_override", "song_remove_override",
+    "reorder", "song_assign", "song_unassign", "budget_correction",
+    "bonus_grant", "gaming_session_confirmed", "config_change",
+    "event_status_change", "login", "login_failed", "login_disabled_change",
+    "lockdown_change", "device_token_rotate", "playback_command", "revert",
+}
+
+# ANF-131: revertible subset (implemented as a constant in the backend)
+REVERTIBLE_ACTIONS = {
+    "song_add", "song_remove", "reorder",
+    "budget_correction", "bonus_grant", "song_assign", "song_unassign",
+}
+
+
+def log_action(
+    db: Session,
+    action: str,
+    payload: dict[str, Any],
+    *,
+    actor_user_id: int | None = None,
+    spotify_snapshot_id: str | None = None,
+    comment: str | None = None,
+    revert_of_id: int | None = None,
+) -> AuditLog:
+    if action not in ACTIONS and action != "revert":
+        raise ValueError(f"unknown audit action: {action}")
+    entry = AuditLog(
+        ts=utcnow_iso(),
+        actor_user_id=actor_user_id,
+        action=action,
+        payload_json=json.dumps(payload, ensure_ascii=False),
+        spotify_snapshot_id=spotify_snapshot_id,
+        comment=comment,
+        revert_of_id=revert_of_id,
+    )
+    db.add(entry)
+    db.flush()
+    return entry
+
+
+def is_revertible(entry: AuditLog) -> bool:
+    return entry.action in REVERTIBLE_ACTIONS and not entry.reverted
+
+
+def mark_reverted(db: Session, entry: AuditLog, by_user_id: int | None) -> None:
+    entry.reverted = 1
+    entry.reverted_by = by_user_id
+    db.flush()
