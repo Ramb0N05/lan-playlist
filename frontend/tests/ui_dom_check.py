@@ -117,13 +117,16 @@ def main() -> int:
         from selenium.webdriver.common.by import By
 
         opts = Options()
-        opts.binary_location = os.environ.get("CHROME_BINARY", "/usr/bin/chromium")
+        chrome_binary = os.environ.get("CHROME_BINARY")
+        if chrome_binary:
+            opts.binary_location = chrome_binary
         opts.add_argument("--headless=new")
         opts.add_argument("--no-sandbox")
         opts.add_argument("--disable-dev-shm-usage")
         opts.add_argument("--window-size=1280,2000")
+        chromedriver = os.environ.get("CHROMEDRIVER")
         driver = webdriver.Chrome(
-            service=Service(executable_path=os.environ.get("CHROMEDRIVER", "/usr/bin/chromedriver")),
+            service=Service(executable_path=chromedriver) if chromedriver else Service(),
             options=opts,
         )
 
