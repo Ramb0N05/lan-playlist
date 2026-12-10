@@ -1,0 +1,96 @@
+import type { ReactNode } from "react";
+
+export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={`rounded-lg border border-neutral-800 bg-neutral-900 p-4 ${className}`}>{children}</div>
+  );
+}
+
+export function Button({
+  children,
+  onClick,
+  disabled,
+  variant = "primary",
+  type = "button",
+  testId,
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  variant?: "primary" | "danger" | "ghost";
+  type?: "button" | "submit";
+  testId?: string;
+}) {
+  const styles = {
+    primary: "bg-emerald-600 hover:bg-emerald-500 text-white",
+    danger: "bg-red-700 hover:bg-red-600 text-white",
+    ghost: "bg-neutral-800 hover:bg-neutral-700 text-neutral-200",
+  }[variant];
+  return (
+    <button
+      type={type}
+      onClick={onClick}
+      disabled={disabled}
+      data-testid={testId}
+      className={`rounded px-3 py-1.5 text-sm font-medium disabled:opacity-40 ${styles}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      {...props}
+      className={`rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 ${props.className ?? ""}`}
+    />
+  );
+}
+
+export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      {...props}
+      className={`rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 ${props.className ?? ""}`}
+    />
+  );
+}
+
+export function Toggle({
+  checked,
+  onChange,
+  label,
+  testId,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  testId?: string;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      <input
+        type="checkbox"
+        checked={checked}
+        data-testid={testId}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 accent-emerald-500"
+      />
+      {label}
+    </label>
+  );
+}
+
+export function formatDuration(ms: number): string {
+  const totalSec = Math.round(ms / 1000);
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${String(sec).padStart(2, "0")}`;
+}
+
+export function formatSec(sec: number): string {
+  const min = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${min}:${String(s).padStart(2, "0")}`;
+}
