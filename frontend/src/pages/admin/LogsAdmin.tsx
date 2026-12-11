@@ -3,6 +3,12 @@ import { usePollingQuery } from "../../hooks/polling";
 import type { LogEntry } from "../../api/types";
 import { Card } from "../../components/ui";
 
+interface DeviceItem {
+  id: number;
+  name: string;
+  last_seen: string | null;
+}
+
 const LEVEL_CLASS: Record<string, string> = {
   ERROR: "text-red-400",
   WARNING: "text-amber-400",
@@ -14,11 +20,19 @@ function levelClass(level: string): string {
 
 export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
   const logs = usePollingQuery<{ entries: LogEntry[] }>(["admin-logs", source], `/api/admin/logs/${source}?limit=200`);
+  // MOD-362: last heartbeat of the (first) device shown under the Daemon-Log heading
+  const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   const title = source === "backend" ? "Backend-Log" : "Daemon-Log";
+  const lastSeen = source === "daemon" ? devices.data?.devices?.[0]?.last_seen ?? null : null;
   return (
     <div data-testid={`logs-admin-${source}`}>
       <Card>
         <h2 className="mb-2 text-lg font-semibold">{title}</h2>
+        {source === "daemon" && (
+          <div className="mb-2 text-sm" data-testid="daemon-last-heartbeat">
+            Letzter Heartbeat: {lastSeen ? new Date(lastSeen).toLocaleString("de-DE") : "-"}
+          </div>
+        )}
         <ul className="space-y-1 text-sm" data-testid={`log-list-${source}`}>
           {logs.data?.entries?.map((e, i) => (
             <li key={`${e.boot_id ?? ""}-${e.seq ?? i}`} className="flex flex-wrap items-baseline gap-x-2" data-testid={`log-entry-${source}`}>
