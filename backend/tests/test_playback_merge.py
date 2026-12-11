@@ -1,0 +1,271 @@
+"""Merge of daemon + watchdog playback sources, pause payload, keep-last-known heartbeat (PLA-020..025, PLA-041).
+
+Spotify is never called: a spy on the SpotifyClient records every call and the
+public status path must produce zero calls.
+"""
+
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+os.environ.setdefault("ADMIN_USERNAME", "admin")
+os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
+os.environ.setdefault("SESSION_SECRET", "test-secret")
+os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-merge.db"
+
+import pathlib as _pl
+
+for _suffix in ("", "-wal", "-shm"):
+    _p = _pl.Path(f"/tmp/lan-playlist-test-merge.db{_suffix}")
+    if _p.exists():
+        _p.unlink()
+
+from app.db import Base, get_db  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.models import AppSetting, Event, PlaybackDevice, Song, TrackCache  # noqa: E402
+from app.services import playback as playback_svc  # noqa: E402
+from app.services.playback import hash_token  # noqa: E402
+from app.timeutil import to_iso  # noqa: E402
+
+
+@pytest.fixture()
+def mdb():
+    for suffix in ("", "-wal", "-shm"):
+        p = _pl.Path(f"/tmp/lan-playlist-test-merge-fixture.db{suffix}")
+        if p.exists():
+            p.unlink()
+    engine = create_engine("sqlite:////tmp/lan-playlist-test-merge-fixture.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    session = factory()
+    from tests.conftest import seed_roles
+
+    seed_roles(session)
+    now = datetime.now(timezone.utc)
+    session.add(Event(
+        name="LAN", start_ts=to_iso(now - timedelta(hours=1)), end_ts=to_iso(now + timedelta(days=1)),
+        status="active", active_playlist_id="pl1", timezone="UTC", created_at=to_iso(now),
+        location_lat=52.5, location_lng=13.4,
+    ))
+    session.add(Song(event_id=1, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=1))
+    session.add(Song(event_id=1, spotify_track_id="t2", title="Testlied", artist="Künstler", duration_ms=180000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2))
+    session.add(Song(event_id=1, spotify_track_id="t3", title="Anderer", artist="Andere", duration_ms=100000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=3))
+    session.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/1", fetched_at=to_iso(now)))
+    session.commit()
+    yield session
+    session.close()
+
+
+@pytest.fixture()
+def client(mdb):
+    app = create_app()
+
+    def override_get_db():
+        yield mdb
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+def _add_device(mdb, report: dict, age_sec: float = 0.0):
+    now = datetime.now(timezone.utc)
+    dev = PlaybackDevice(
+        name="pc", device_token_hash=hash_token("tok"),
+        last_seen=to_iso(now - timedelta(seconds=age_sec)),
+        spotify_process_status="running", last_report_json=json.dumps(report, ensure_ascii=False),
+        restart_on_exit=1, listener_address="192.168.1.5:9753", created_at=to_iso(now),
+    )
+    mdb.add(dev)
+    mdb.commit()
+    return dev
+
+
+def _watchdog(mdb, **kw):
+    base = {"ts": to_iso(datetime.now(timezone.utc)), "warnings": [], "playing": True, "current_track": "t3", "progress_ms": 1234}
+    base.update(kw)
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps(base)))
+    mdb.commit()
+    return base
+
+
+# --- PLA-020: merge source selection ---
+
+
+def test_merge_fresh_daemon_report_is_primary(mdb):
+    _watchdog(mdb)
+    _add_device(mdb, {"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 42000}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["position_ms"] == 42000
+    assert state["is_playing"] is True
+    assert state["track_id"] == "t1"  # ambiguous title resolved via watchdog current_track? no -> lowest position
+    assert state["observed_at"] is not None
+    assert state["stale"] is False
+
+
+def test_merge_stale_daemon_falls_back_to_web_api(mdb):
+    _watchdog(mdb, playing=True, current_track="t3", progress_ms=777)
+    _add_device(mdb, {"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 42000}}, age_sec=600)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "web_api"
+    assert state["stale"] is True
+    assert state["position_ms"] == 777
+    assert state["track_id"] == "t3"
+    assert state["title"] == "Anderer"
+
+
+def test_merge_without_daemon_uses_web_api(mdb):
+    _watchdog(mdb, playing=False, paused=True, current_track="t1", progress_ms=999)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "web_api"
+    assert state["stale"] is False
+    assert state["is_playing"] is False
+    assert state["paused"] is True
+    assert state["position_ms"] == 999
+
+
+def test_merge_freshness_threshold_is_config_driven(mdb, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.delenv("HEARTBEAT_EXPECTED_INTERVAL_SEC", raising=False)
+    get_settings.cache_clear()
+    _watchdog(mdb)
+    _add_device(mdb, {"playback": {"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 5}}, age_sec=10)
+    # default expectation 1 s -> threshold max(3*1, 5) = 5 s -> 10 s old is stale
+    assert playback_svc.build_current_playback_state(mdb)["source"] == "web_api"
+    monkeypatch.setenv("HEARTBEAT_EXPECTED_INTERVAL_SEC", "30")
+    get_settings.cache_clear()
+    # threshold max(90, 5) = 90 s -> 10 s old is fresh
+    assert playback_svc.build_current_playback_state(mdb)["source"] == "daemon"
+    get_settings.cache_clear()
+
+
+# --- PLA-021: daemon track assignment (four cases) ---
+
+
+def test_match_daemon_track_unique(mdb):
+    song = playback_svc.match_daemon_track(mdb, 1, "anderer", "  ANDERE ", None)
+    assert song.spotify_track_id == "t3"
+
+
+def test_match_daemon_track_ambiguous_prefers_watchdog(mdb):
+    song = playback_svc.match_daemon_track(mdb, 1, "Testlied", "Künstler", watchdog_track_id="t2")
+    assert song.spotify_track_id == "t2"
+
+
+def test_match_daemon_track_ambiguous_without_watchdog_takes_lowest_position(mdb):
+    song = playback_svc.match_daemon_track(mdb, 1, "Testlied", "Künstler", watchdog_track_id="t3")
+    assert song.spotify_track_id == "t1"  # lowest position_in_playlist
+
+
+def test_match_daemon_track_no_match_returns_none(mdb):
+    assert playback_svc.match_daemon_track(mdb, 1, "Unbekannt", "Niemand", None) is None
+    _add_device(mdb, {"playback": {"playing": True, "title": "Unbekannt", "artist": "Niemand", "position_ms": 10}}, age_sec=0)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["track_id"] is None
+    assert state["title"] == "Unbekannt"
+
+
+# --- PLA-023: keep-last-known + 422 ---
+
+
+def test_heartbeat_light_beat_keeps_last_known_heavy_fields(client, mdb):
+    mdb.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), created_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    heavy = {"spotify_process_status": "running", "playback": {"playing": True, "title": "T", "artist": "A", "position_ms": 1},
+             "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}], "default_device": "d1", "listener_address": "10.0.0.1:9753"}
+    assert client.post("/api/device/heartbeat", json=heavy, headers={"X-Device-Token": "tok"}).status_code == 200
+    light = {"spotify_process_status": "running", "playback": {"playing": False, "title": "T", "artist": "A", "position_ms": 2}}
+    r = client.post("/api/device/heartbeat", json=light, headers={"X-Device-Token": "tok"})
+    assert r.status_code == 200  # keep-last-known: merged report still has audio_devices
+    dev = mdb.execute(select(PlaybackDevice)).scalars().first()
+    report = json.loads(dev.last_report_json)
+    assert report["audio_devices"] == [{"id": "d1", "name": "Spk", "is_default": True}]  # unchanged
+    assert report["playback"]["position_ms"] == 2  # light fields updated
+    assert dev.listener_address == "10.0.0.1:9753"  # unchanged
+
+
+def test_heartbeat_without_playback_rejected_422(client, mdb):
+    mdb.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), created_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    r = client.post("/api/device/heartbeat", json={"spotify_process_status": "running"}, headers={"X-Device-Token": "tok"})
+    assert r.status_code == 422
+
+
+# --- PLA-025 + PLA-041: public status payload, DB-only (no Spotify calls) ---
+
+
+def test_public_status_uses_fresh_daemon_and_has_new_fields(client, mdb, monkeypatch):
+    _watchdog(mdb)
+    _add_device(mdb, {"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 42000}}, age_sec=1)
+
+    calls = []
+
+    def _spy(self, *a, **kw):
+        calls.append(a)
+        raise AssertionError("Spotify API must not be called on the public status path")
+
+    from app.spotify import client as spotify_client_mod
+
+    for name in ("get_track", "get_playback_state", "refresh_token", "get_playlist_items", "search"):
+        monkeypatch.setattr(spotify_client_mod.SpotifyClient, name, _spy, raising=False)
+
+    r = client.get("/api/public/status")
+    assert r.status_code == 200
+    assert calls == []  # PLA-025/PLA-041: zero Spotify API calls
+    cur = r.json()["current"]
+    assert cur["title"] == "Testlied" and cur["artist"] == "Künstler"
+    assert cur["position_ms"] == 42000 and cur["progress_ms"] == 42000  # progress_ms kept identical
+    assert cur["is_playing"] is True and cur["paused"] is False
+    assert cur["source"] == "daemon" and cur["track_id"] == "t1"
+    assert cur["observed_at"] is not None
+    assert cur["duration_ms"] == 200000
+    assert cur["cover_url"] == "http://img/1"
+    assert r.json()["current_track_id"] == "t1"
+
+
+def test_public_status_paused_via_watchdog_shows_track(client, mdb, monkeypatch):
+    _watchdog(mdb, playing=False, paused=True, current_track="t1", progress_ms=65000)
+
+    from app.spotify import client as spotify_client_mod
+
+    monkeypatch.setattr(spotify_client_mod.SpotifyClient, "get_track", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no API")), raising=False)
+    r = client.get("/api/public/status")
+    cur = r.json()["current"]
+    assert cur["title"] == "Testlied"
+    assert cur["is_playing"] is False and cur["paused"] is True
+    assert cur["position_ms"] == 65000 and cur["source"] == "web_api"
+
+
+def test_public_status_no_spotify_calls_even_with_missing_cover(client, mdb, monkeypatch):
+    # track only known via TrackCache without cover -> must stay empty, no API call (PLA-041)
+    mdb.add(TrackCache(spotify_track_id="tx", title="Nur Cache", artist="C", duration_ms=1000, cover_url=None, fetched_at=to_iso(datetime.now(timezone.utc))))
+    _watchdog(mdb, playing=True, current_track="tx", progress_ms=10)
+    mdb.commit()
+
+    calls = []
+
+    def _spy(self, *a, **kw):
+        calls.append(a)
+        raise AssertionError("Spotify API must not be called")
+
+    from app.spotify import client as spotify_client_mod
+
+    monkeypatch.setattr(spotify_client_mod.SpotifyClient, "get_track", _spy, raising=False)
+    r = client.get("/api/public/status")
+    assert r.status_code == 200
+    assert calls == []
+    cur = r.json()["current"]
+    assert cur["cover_url"] is None
+    assert cur["title"] == "Nur Cache"

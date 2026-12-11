@@ -46,21 +46,28 @@ async def public_status(db: Session = Depends(get_db)):
     covers = {c.spotify_track_id: c.cover_url for c in db.execute(select(TrackCache)).scalars().all()}
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
-    # same resolver as the monitoring view: Song -> TrackCache -> Spotify API
-    from ..services.playback import resolve_current_track
+    # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
+    from ..services.playback import build_current_playback_state
 
-    resolved = await resolve_current_track(db, watchdog.get("current_track"))
+    playback_state = build_current_playback_state(db)
     current = None
-    if resolved:
+    if playback_state["title"]:
+        track_id = playback_state["track_id"]
         current = {
-            "title": resolved["title"],
-            "artist": resolved["artist"],
-            "spotify_track_id": resolved["spotify_track_id"],
-            "position": resolved["position"],
-            "duration_ms": resolved["duration_ms"],
-            "added_by": users.get(resolved["added_by_user_id"]) if resolved["added_by_user_id"] else None,
-            "progress_ms": watchdog.get("progress_ms", 0),
-            "cover_url": covers.get(resolved["spotify_track_id"]) or resolved["cover_url"],
+            "title": playback_state["title"],
+            "artist": playback_state["artist"],
+            "spotify_track_id": track_id,
+            "position": playback_state["position"],
+            "duration_ms": playback_state["duration_ms"] or 0,
+            "added_by": users.get(playback_state["added_by_user_id"]) if playback_state["added_by_user_id"] else None,
+            "progress_ms": playback_state["position_ms"] or 0,
+            "position_ms": playback_state["position_ms"],
+            "is_playing": playback_state["is_playing"],
+            "paused": playback_state["paused"],
+            "observed_at": playback_state["observed_at"],
+            "source": playback_state["source"],
+            "track_id": track_id,
+            "cover_url": (covers.get(track_id) if track_id else None) or playback_state["cover_url"],
         }
     queue = [
         {
@@ -91,7 +98,7 @@ async def public_status(db: Session = Depends(get_db)):
         "next_reset_ts": next_reset,
         "playlist_url": f"https://open.spotify.com/playlist/{playlist_id}",
         "default_role": default_role_name,
-        "current_track_id": watchdog.get("current_track"),
+        "current_track_id": playback_state["track_id"] if current else watchdog.get("current_track"),
         "volume_percent": watchdog.get("volume_percent"),
         "active_device_name": watchdog.get("active_device_name"),
         "foreign_context": bool(watchdog.get("foreign_context")),

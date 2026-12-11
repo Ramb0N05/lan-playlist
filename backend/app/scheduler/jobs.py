@@ -172,8 +172,11 @@ async def watchdog_tick(
 
     device = db.execute(select(PlaybackDevice)).scalars().first()
     if device is not None and device.last_seen:
+        from ..config import get_settings
+
+        silent_threshold = 5 * get_settings().heartbeat_expected_interval_sec
         age = (now - parse_iso(device.last_seen)).total_seconds()
-        if age > 90:
+        if age > silent_threshold:
             result["warnings"].append({"code": "daemon_silent", "message": f"Daemon seit {int(age)} s stumm"})
 
     currently = state.get("item") if state else None
@@ -183,11 +186,15 @@ async def watchdog_tick(
         result["active_device_name"] = (state.get("device") or {}).get("name")
         result["context_uri"] = context.get("uri") if state else None
         result["foreign_context"] = bool(state) and context.get("uri") != f"spotify:playlist:{event.active_playlist_id}"
-    if currently and state.get("is_playing"):
-        result["playing"] = True
+    if currently:
+        # pause fix: keep current_track/progress even while paused (paused = true);
+        # play history is still only recorded when actually playing (ANF-042)
+        result["playing"] = bool(state.get("is_playing"))
         result["current_track"] = currently.get("id")
         result["progress_ms"] = state.get("progress_ms", 0)
-        record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
+        result["paused"] = not state.get("is_playing")
+        if state.get("is_playing"):
+            record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
     # pick up external playlist changes (removals/reorders/new songs) every watchdog tick
     try:
         from ..services.playlist import sync_playlist_from_spotify

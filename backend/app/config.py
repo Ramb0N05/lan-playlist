@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     spotify_redirect_uris: str = ""
 
     watchdog_interval_sec: int = 60  # NFR-005 (clamped to >= 1s at scheduler setup)
-    heartbeat_expected_interval_sec: int = 30  # NFR-006
+    heartbeat_expected_interval_sec: int = 1  # NFR-006: daemon heartbeats every 1 s
 
     database_url: str = "sqlite:///./data/app.db"
 

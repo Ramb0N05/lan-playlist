@@ -129,3 +129,72 @@ def test_watchdog_detects_silent_daemon(db, event):
     result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
     codes = {w["code"] for w in result["warnings"]}
     assert "daemon_silent" in codes  # ANF-110
+
+
+def test_watchdog_pause_keeps_track_and_marks_paused(db, event):
+    """PLA-024: paused playback state still yields current_track/progress_ms, paused=true, no play_history."""
+    song = Song(event_id=event.id, spotify_track_id="trk1", title="T", artist="A", duration_ms=1000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=0)
+    db.add(song)
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    db.add(acc)
+    db.commit()
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            return {
+                "is_playing": False,
+                "device": {"id": "dev1"},
+                "context": {"uri": f"spotify:playlist:{event.active_playlist_id}"},
+                "item": {"id": "trk1"},
+                "progress_ms": 4321,
+            }
+
+    import asyncio
+
+    from app.models import PlayHistory
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    assert result["playing"] is False
+    assert result["paused"] is True
+    assert result["current_track"] == "trk1"
+    assert result["progress_ms"] == 4321
+    hist = db.execute(select(PlayHistory)).scalars().all()
+    assert hist == []  # ANF-042: only recorded on actual playback
+
+
+def test_watchdog_daemon_silent_threshold_follows_config(db, event, monkeypatch):
+    """PLA-022: daemon_silent warns after 5 * heartbeat_expected_interval_sec (default 1 -> 5 s)."""
+    from app.config import get_settings
+
+    monkeypatch.delenv("HEARTBEAT_EXPECTED_INTERVAL_SEC", raising=False)
+    get_settings.cache_clear()
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    dev = PlaybackDevice(name="pc", device_token_hash="h", last_seen=to_iso(datetime.now(timezone.utc) - timedelta(seconds=10)), spotify_process_status="running", last_report_json="{}", restart_on_exit=1, listener_address="192.168.1.5:9753", created_at=to_iso(datetime.now(timezone.utc)))
+    db.add(acc)
+    db.add(dev)
+    db.commit()
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            return {"is_playing": True, "device": {"id": "d"}, "context": {"uri": f"spotify:playlist:{event.active_playlist_id}"}, "item": None, "progress_ms": 0}
+
+    import asyncio
+
+    now = datetime.now(timezone.utc)
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=now))
+    codes = {w["code"] for w in result["warnings"]}
+    assert "daemon_silent" in codes  # 10 s silence > 5 * 1 s
+    # with a 30 s expectation the same 10 s old report is still fresh
+    monkeypatch.setenv("HEARTBEAT_EXPECTED_INTERVAL_SEC", "30")
+    get_settings.cache_clear()
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=now))
+    codes = {w["code"] for w in result["warnings"]}
+    assert "daemon_silent" not in codes
+    get_settings.cache_clear()
+
+
+def test_heartbeat_expected_interval_default_is_one_second():
+    from app.config import Settings
+
+    assert Settings().heartbeat_expected_interval_sec == 1  # PLA-022 / NFR-006
+    assert Settings().watchdog_interval_sec == 60  # PLA-040: unchanged (NFR-005)
