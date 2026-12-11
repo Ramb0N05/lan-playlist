@@ -53,12 +53,23 @@ async def public_status(db: Session = Depends(get_db)):
     current = None
     if playback_state["title"]:
         track_id = playback_state["track_id"]
+        duration_ms = playback_state["duration_ms"]
+        if duration_ms is None and track_id:
+            # MOD-353: last fallback of the duration chain - Song -> TrackCache are
+            # already tried inside build_current_playback_state; on a cache miss exactly
+            # one Spotify get_track happens here, then the value comes from the cache
+            # (NFR-005: the 5 s status poll never repeats the API call)
+            from ..services.playback import resolve_current_track
+
+            resolved = await resolve_current_track(db, track_id)
+            if resolved is not None:
+                duration_ms = resolved["duration_ms"]
         current = {
             "title": playback_state["title"],
             "artist": playback_state["artist"],
             "spotify_track_id": track_id,
             "position": playback_state["position"],
-            "duration_ms": playback_state["duration_ms"] or 0,
+            "duration_ms": duration_ms or 0,
             "added_by": users.get(playback_state["added_by_user_id"]) if playback_state["added_by_user_id"] else None,
             "progress_ms": playback_state["position_ms"] or 0,
             "position_ms": playback_state["position_ms"],

@@ -128,15 +128,25 @@ def get_state() -> dict:
         manager = SMTC.request_async().get()
         session = manager.get_current_session()
         if session is None:
-            return {"playing": False, "title": None, "artist": None}
+            return {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None}
         info = session.get_media_properties_async().get()
         timeline = session.get_timeline_properties_async().get()
+        duration_ms = None
+        try:
+            # MOD-353: total duration from the SMTC timeline end time when available
+            end = timeline.end_time
+            start = timeline.start_time
+            if end is not None and start is not None:
+                duration_ms = max(0, int((end - start).total_seconds() * 1000))
+        except Exception:
+            duration_ms = None
         return {
             "playing": session.get_playback_info().playback_status == 4,  # Playing
             "title": info.title,
             "artist": info.artist,
             "position_ms": int(timeline.position.total_seconds() * 1000),
+            "duration_ms": duration_ms,
         }
     except Exception as exc:
         logger.warning("SMTC read failed: %s", exc)
-        return {"playing": False, "title": None, "artist": None}
+        return {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None}

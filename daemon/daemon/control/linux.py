@@ -642,11 +642,14 @@ def get_state() -> dict:
         artist = metadata.get("xesam:artist")
         if isinstance(artist, list):
             artist = artist[0] if artist else None
+        length_us = metadata.get("mpris:length")
         return {
             "playing": status == "Playing",
             "title": str(title) if title else None,
             "artist": str(artist) if artist else None,
             "position_ms": read_position_ms(),
+            # MOD-353: total duration from mpris:length (microseconds) for the public status fallback chain
+            "duration_ms": int(length_us) // 1000 if isinstance(length_us, int) and length_us > 0 else None,
         }
 
-    return _safe(_do, {"playing": False, "title": None, "artist": None, "position_ms": None, "error": "unavailable"})
+    return _safe(_do, {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None, "error": "unavailable"})

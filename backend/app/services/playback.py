@@ -290,11 +290,19 @@ def build_current_playback_state(db: Session, now=None) -> dict:
         )
         track_id = song.spotify_track_id if song else None
         cache = db.get(TrackCache, track_id) if track_id else None
+        # MOD-353: duration fallback chain for the daemon source: Song row -> TrackCache
+        # -> daemon report (mpris:length via get_state duration_ms)
+        if song is not None:
+            duration_ms = song.duration_ms
+        elif cache is not None:
+            duration_ms = cache.duration_ms
+        else:
+            duration_ms = daemon_playback.get("duration_ms")
         return {
             "track_id": track_id,
             "title": daemon_playback.get("title"),
             "artist": daemon_playback.get("artist"),
-            "duration_ms": song.duration_ms if song else None,
+            "duration_ms": duration_ms,
             "position": song.position_in_playlist if song else 0,
             "added_by_user_id": song.added_by_user_id if song else None,
             "cover_url": cache.cover_url if cache else None,
