@@ -157,7 +157,7 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
         <ul className="divide-y divide-neutral-800 text-sm" data-testid="user-list">
           {users.data?.users?.map((u) => (
             <li key={u.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5" data-testid={`user-row-${u.id}`}>
-              <span className="flex items-center gap-1">
+              <span className="flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={selectedUsers.includes(u.id)}
@@ -180,7 +180,7 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
                   </span>
                 </span>
               </span>
-              <span className="flex items-center gap-1">
+              <span className="flex items-center gap-2">
                 <IconBtn testId={`edit-${u.id}`} title="Bearbeiten (Passwort zurücksetzen, Budget korrigieren, Anzeigename)" onClick={() => { setEditUser(u); setEditDisplay(u.display_name ?? ""); setEditPw(""); setEditPwRepeat(""); setEditDelta(""); setEditComment(""); }}>
                   ✎
                 </IconBtn>
