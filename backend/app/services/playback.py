@@ -395,13 +395,19 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             "has_refresh_token": bool(acc.refresh_token),
             "scopes": acc.scopes,
         }
-    resolved = await resolve_current_track(db, watchdog.get("current_track"))
+    # MOD-010: current song comes from the merged playback state (daemon primary,
+    # web_api fallback), not from the watchdog snapshot alone (DB-only, no Spotify API)
+    state = build_current_playback_state(db, now)
     return {
         "watchdog": watchdog,
         "current_track": {
-            "title": resolved["title"] if resolved else None,
-            "artist": resolved["artist"] if resolved else None,
-            "id": watchdog.get("current_track"),
+            "title": state["title"],
+            "artist": state["artist"],
+            "id": state["track_id"] or watchdog.get("current_track"),
+            "source": state["source"],
+            "observed_at": state["observed_at"],
+            "position_ms": state["position_ms"],
+            "is_playing": state["is_playing"],
         },
         "devices": device_info,
         "spotify_accounts": accounts,

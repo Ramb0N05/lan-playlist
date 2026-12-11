@@ -4,8 +4,8 @@ POST /api/device/heartbeat with Bearer device token. The payload is split:
 light beats carry only spotify_process_status and playback; the heavy fields
 (audio_devices, default_device, listener_address) are sent every 30th beat,
 on listener-address change, or when the backend answers HTTP 409 with code
-"heavy_payload_requested". State changes (playing/title) trigger an immediate
-extra beat, throttled to at most one beat per 250 ms.
+"heavy_payload_requested". State changes (playing/title/artist) trigger an
+immediate extra beat, throttled to at most one beat per 250 ms.
 """
 
 from __future__ import annotations
@@ -87,8 +87,8 @@ async def send_heartbeat(
 
 async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None) -> None:
     """Send a heartbeat every heartbeat_interval_sec; immediate (throttled) extra
-    beat on playing/title change. `send`, `sleep` and `monotonic` are injectable
-    for tests."""
+    beat on playing/title/artist change. `send`, `sleep` and `monotonic` are
+    injectable for tests."""
     send = send or send_heartbeat
     sleep = sleep or asyncio.sleep
     monotonic = monotonic or time.monotonic
@@ -103,7 +103,7 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         now = monotonic()
         status = get_status()
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
-        key = (bool(playback.get("playing")), playback.get("title"))
+        key = (bool(playback.get("playing")), playback.get("title"), playback.get("artist"))
         scheduled = (now - last_sent) >= interval
         immediate = key != last_key and (now - last_sent) >= MIN_IMMEDIATE_BEAT_GAP_SEC
         if scheduled or immediate:
