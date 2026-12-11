@@ -978,3 +978,150 @@ def test_start_gui_windows_branch_without_session(monkeypatch):
     monkeypatch.setattr(session, "start_in_active_session_windows", lambda args: started.append(args) or True)
     assert session.start_gui_in_active_session(["spotify.exe"]) is None
     assert started == [["spotify.exe"]]
+
+
+# --- MOD-100: CLI a{sv} Metadata parser (fixtures from real tool output) ---
+
+BUSCTL_METADATA = """a{sv} {
+        "mpris:length"          x 212172000;
+        "mpris:trackid"         o "/org/spotify/track/abc123";
+        "xesam:album"           s "Testalbum";
+        "xesam:artist"          as 2 "Kuenstler A" "Kuenstler B";
+        "xesam:title"           s "Testlied";
+        "xesam:url"             s "https://open.spotify.com/track/abc123";
+}
+"""
+
+GDBUS_METADATA = "({'mpris:length': <int64 212172000>, 'mpris:trackid': <objectpath '/org/spotify/track/abc123'>, 'xesam:album': <'Testalbum'>, 'xesam:artist': <['Kuenstler A', 'Kuenstler B']>, 'xesam:title': <'Testlied'>, 'xesam:url': <'https://open.spotify.com/track/abc123'>},)\n"
+
+DBUS_SEND_METADATA = """   variant       array [
+      variant          dict entry (
+            variant             string "mpris:length"
+            variant             variant int64 212172000
+      )
+      variant          dict entry (
+            variant             string "mpris:trackid"
+            variant             variant objectpath "/org/spotify/track/abc123"
+      )
+      variant          dict entry (
+            variant             string "xesam:album"
+            variant             variant string "Testalbum"
+      )
+      variant          dict entry (
+            variant             string "xesam:artist"
+            variant             variant array [
+                  variant                   string "Kuenstler A"
+                  variant                   string "Kuenstler B"
+            ]
+      )
+      variant          dict entry (
+            variant             string "xesam:title"
+            variant             variant string "Testlied"
+      )
+]
+"""
+
+
+def test_cli_metadata_busctl_fixture(monkeypatch):
+    from daemon.control import linux as control
+
+    meta = control._parse_cli_metadata(BUSCTL_METADATA, "busctl")
+    assert meta["xesam:title"] == "Testlied"
+    assert meta["xesam:artist"] == ["Kuenstler A", "Kuenstler B"]
+    assert meta["xesam:album"] == "Testalbum"
+    assert meta["mpris:length"] == 212172000
+    assert meta["mpris:trackid"] == "/org/spotify/track/abc123"
+
+
+def test_cli_metadata_gdbus_fixture(monkeypatch):
+    from daemon.control import linux as control
+
+    meta = control._parse_cli_metadata(GDBUS_METADATA, "gdbus")
+    assert meta["xesam:title"] == "Testlied"
+    assert meta["xesam:artist"] == ["Kuenstler A", "Kuenstler B"]
+    assert meta["xesam:album"] == "Testalbum"
+    assert meta["mpris:length"] == 212172000
+    assert meta["mpris:trackid"] == "/org/spotify/track/abc123"
+
+
+def test_cli_metadata_dbus_send_fixture(monkeypatch):
+    from daemon.control import linux as control
+
+    meta = control._parse_cli_metadata(DBUS_SEND_METADATA, "dbus-send")
+    assert meta["xesam:title"] == "Testlied"
+    assert meta["xesam:artist"] == ["Kuenstler A", "Kuenstler B"]
+    assert meta["xesam:album"] == "Testalbum"
+    assert meta["mpris:length"] == 212172000
+    assert meta["mpris:trackid"] == "/org/spotify/track/abc123"
+
+
+def test_cli_metadata_unparseable_fields_become_none():
+    from daemon.control import linux as control
+
+    meta = control._parse_cli_metadata('a{sv} { "xesam:title" s "Nur Titel"; }', "busctl")
+    assert meta is not None
+    assert meta["xesam:title"] == "Nur Titel"
+    assert meta["xesam:artist"] is None and meta["mpris:length"] is None  # no exception, per-field None
+    assert control._parse_cli_metadata("garbage, no dict at all", "busctl") is None
+    assert control._parse_cli_metadata("", "gdbus") is None
+
+
+def test_get_state_via_cli_metadata_full_playback(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool == "busctl" else None)
+
+    def fake_run(cmd, *a, **kw):
+        prop = cmd[-1]
+        if prop == "PlaybackStatus":
+            return FakeProc(0, '   s "Playing"\n')
+        if prop == "Metadata":
+            return FakeProc(0, BUSCTL_METADATA)
+        if prop == "Position":
+            return FakeProc(0, "   x 42424000\n")
+        raise AssertionError(prop)
+
+    monkeypatch.setattr(control.subprocess, "run", fake_run)
+    state = control.get_state()  # dbus_backend=cli path end to end
+    assert state["playing"] is True
+    assert state["title"] == "Testlied"
+    assert state["artist"] == "Kuenstler A"
+    assert state["position_ms"] == 42424
+
+
+def test_get_state_cli_metadata_unparseable_no_str_get_exception(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool in ("busctl", "gdbus", "dbus-send") else None)
+    _patch_run(monkeypatch, {"busctl": FakeProc(0, "unparseable"), "gdbus": FakeProc(0, "no dict"), "dbus-send": FakeProc(0, "")})
+    # PlaybackStatus parses, Metadata does not -> get_state must not raise
+    # "'str' object has no attribute 'get'" but return the safe fallback
+    state = control.get_state()
+    assert state["playing"] is False
+    assert state["title"] is None and state["artist"] is None
+    assert state["error"] == "unavailable"
+
+
+def test_cli_metadata_stage_fallback_busctl_fails_gdbus_works(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool in ("busctl", "gdbus") else None)
+    calls = []
+
+    def fake_run(cmd, *a, **kw):
+        calls.append(cmd[0])
+        return FakeProc(1, "service unknown") if cmd[0] == "busctl" else FakeProc(0, GDBUS_METADATA)
+
+    monkeypatch.setattr(control.subprocess, "run", fake_run)
+    meta = control._mpris_call("org.mpris.MediaPlayer2.Player.Metadata")
+    assert calls == ["busctl", "gdbus"]  # busctl exit code != 0 -> next stage (MOD-100)
+    assert meta["xesam:title"] == "Testlied"
