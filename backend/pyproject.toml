@@ -1,6 +1,6 @@
 [project]
 name = "lan-playlist-backend"
-version = "0.2.0"
+dynamic = ["version"]
 description = "FastAPI backend for the LAN playlist management app (windKanal)"
 requires-python = ">=3.11"
 license = "0BSD"
@@ -29,6 +29,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["app", "app.auth", "app.routes", "app.services", "app.spotify", "app.scheduler"]
+
+[tool.setuptools.dynamic]
+# single source of truth: backend/VERSION (V-01)
+version = {file = "VERSION"}
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

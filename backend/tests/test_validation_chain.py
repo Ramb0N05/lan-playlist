@@ -181,15 +181,14 @@ async def test_sync_playlist_picks_up_external_changes(db, event, user):
     db.commit()
 
     class FakeClient:
-        async def get_playlist(self, pid, token, offset=0, limit=100):
+        async def get_playlist_items(self, pid, token, offset=0, limit=100):
             return {
-                "tracks": {
-                    "total": 2,
-                    "items": [
-                        {"track": {"id": "new1", "name": "Neu", "artists": [{"name": "X"}], "duration_ms": 5000, "album": {"images": []}}},
-                        {"track": {"id": "moved", "name": "Um", "artists": [{"name": "B"}], "duration_ms": 1000, "album": {"images": []}}},
-                    ],
-                }
+                "total": 2,
+                "next": None,
+                "items": [
+                    {"track": {"id": "new1", "name": "Neu", "artists": [{"name": "X"}], "duration_ms": 5000, "album": {"images": []}}},
+                    {"track": {"id": "moved", "name": "Um", "artists": [{"name": "B"}], "duration_ms": 1000, "album": {"images": []}}},
+                ],
             }
 
     result = await sync_playlist_from_spotify(db, FakeClient(), event, "tok")
@@ -231,8 +230,8 @@ async def test_sync_empty_read_never_wipes_db(db, event, user):
     db.commit()
 
     class EmptyClient:
-        async def get_playlist(self, pid, token, offset=0, limit=100):
-            return {"tracks": {"total": 0, "items": []}}
+        async def get_playlist_items(self, pid, token, offset=0, limit=100):
+            return {"total": 0, "next": None, "items": []}
 
     result = await sync_playlist_from_spotify(db, EmptyClient(), event, "tok")
     assert result["total"] == 0 and result["removed"] == 0

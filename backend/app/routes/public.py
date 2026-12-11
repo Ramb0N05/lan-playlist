@@ -12,6 +12,7 @@ from ..db import get_db
 from ..models import AppSetting, Event, Role, Song, TrackCache, User, display_name_of
 from ..services import budget, stats
 from ..spotify.links import LinkParseError, parse_playlist_id
+from ..timeutil import utcnow_iso
 
 router = APIRouter(prefix="/api/public", tags=["public"])
 
@@ -21,10 +22,12 @@ def _active_event(db: Session) -> Event | None:
 
 
 @router.get("/status")
-def public_status(db: Session = Depends(get_db)):
+async def public_status(db: Session = Depends(get_db)):
     event = _active_event(db)
     if event is None:
-        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None}
+        from ..version import get_version
+
+        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "server_version": get_version()}
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
@@ -48,8 +51,29 @@ def public_status(db: Session = Depends(get_db)):
     if watchdog.get("current_track"):
         current_song = next((s for s in songs if s.spotify_track_id == watchdog["current_track"]), None)
         if current_song is None:
-            # fall back to the track cache so the current song is shown even before the sync ran
+            # fall back to the track cache; if still unknown, fetch metadata via the Spotify API
             cache = db.get(TrackCache, watchdog["current_track"])
+            if cache is None:
+                from ..services.playback import get_valid_token
+                from ..spotify.client import SpotifyClient
+
+                token = await get_valid_token(db, "admin")
+                if token:
+                    try:
+                        data = await SpotifyClient().get_track(watchdog["current_track"], token)
+                        images = (data.get("album") or {}).get("images") or []
+                        cache = TrackCache(
+                            spotify_track_id=watchdog["current_track"],
+                            title=data["name"],
+                            artist=", ".join(a["name"] for a in data.get("artists", [])),
+                            duration_ms=data["duration_ms"],
+                            cover_url=images[-1]["url"] if images else None,
+                            fetched_at=utcnow_iso(),
+                        )
+                        db.add(cache)
+                        db.commit()
+                    except Exception:
+                        pass
             if cache is not None:
                 current = {
                     "title": cache.title,
@@ -86,6 +110,8 @@ def public_status(db: Session = Depends(get_db)):
         }
         for s in songs
     ]
+    from ..version import get_version
+
     next_reset = budget.next_sunrise_ts(db, event.id)
     try:
         playlist_id = parse_playlist_id(event.active_playlist_id)
@@ -104,6 +130,7 @@ def public_status(db: Session = Depends(get_db)):
         "active_device_name": watchdog.get("active_device_name"),
         "foreign_context": bool(watchdog.get("foreign_context")),
         "sunrise_source": cfg.sunrise_source if cfg else "api",
+        "server_version": get_version(),
     }
 
 

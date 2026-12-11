@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import AppSetting, Event, PlaybackDevice, SpotifyAccount
+from ..models import AppSetting, Event, PlaybackDevice, SpotifyAccount, TrackCache
 from ..timeutil import parse_iso, utcnow_iso
 from . import audit
 
@@ -127,7 +127,7 @@ def remember_device_token(device_id: int, plain: str) -> None:
     _runtime_tokens[device_id] = plain
 
 
-def get_monitoring_status(db: Session, now=None) -> dict:
+async def get_monitoring_status(db: Session, now=None) -> dict:
     """Crossed watchdog signals for the monitoring view (ANF-076, ANF-110)."""
     from datetime import datetime, timezone
 
@@ -168,6 +168,28 @@ def get_monitoring_status(db: Session, now=None) -> dict:
             current_artist = song.artist
         else:
             cache = db.get(TrackCache, watchdog["current_track"])
+            if cache is None:
+                # no cache entry -> fetch the title via the Spotify API (ANF-032 cache upsert)
+                token = await get_valid_token(db, "admin")
+                if token:
+                    try:
+                        from ..spotify.client import SpotifyClient
+                        from ..timeutil import utcnow_iso
+
+                        data = await SpotifyClient().get_track(watchdog["current_track"], token)
+                        images = (data.get("album") or {}).get("images") or []
+                        cache = TrackCache(
+                            spotify_track_id=watchdog["current_track"],
+                            title=data["name"],
+                            artist=", ".join(a["name"] for a in data.get("artists", [])),
+                            duration_ms=data["duration_ms"],
+                            cover_url=images[-1]["url"] if images else None,
+                            fetched_at=utcnow_iso(),
+                        )
+                        db.add(cache)
+                        db.commit()
+                    except Exception:
+                        pass
             if cache is not None:
                 current_title = cache.title
                 current_artist = cache.artist

@@ -11,6 +11,7 @@ import logging
 import sys
 
 from .config import DaemonConfig
+from .version import get_version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("daemon")
@@ -46,7 +47,7 @@ async def run() -> None:
             supervisor.supervise_tick(config)
             await asyncio.sleep(10)
 
-    logger.info("daemon starting on port %s (platform=%s)", config.listener_port, sys.platform)
+    logger.info("daemon starting on port %s (platform=%s, version=%s)", config.listener_port, sys.platform, get_version())
     await asyncio.gather(
         server.serve(),
         supervision_loop(),

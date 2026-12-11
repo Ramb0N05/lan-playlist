@@ -1,7 +1,6 @@
 {
   "name": "lan-playlist-frontend",
   "private": true,
-  "version": "0.2.0",
   "license": "0BSD",
   "type": "module",
   "packageManager": "npm@12.2.3",

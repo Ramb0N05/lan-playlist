@@ -1,6 +1,6 @@
 [project]
 name = "lan-playlist-daemon"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Playback-PC daemon for the LAN playlist management app (windKanal)"
 requires-python = ">=3.11"
 license = "0BSD"
@@ -38,6 +38,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["daemon", "daemon.control", "daemon.devices"]
+
+[tool.setuptools.dynamic]
+# single source of truth: daemon/VERSION (V-01)
+version = {file = "VERSION"}
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

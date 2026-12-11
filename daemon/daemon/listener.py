@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Request
 
 from . import supervisor
+from .version import get_version
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ def _open_playlist(config, uri: str | None) -> bool:
 
 def create_listener(config, control, devices) -> FastAPI:
     """Build the listener app; control/devices are the platform modules."""
-    app = FastAPI(title="lan-playlist-daemon-listener")
+    app = FastAPI(title="lan-playlist-daemon-listener", version=get_version())
     token_hash = hashlib.sha256(config.device_token.encode()).hexdigest()
 
     def _authorized(request: Request, x_device_token: str | None) -> None:

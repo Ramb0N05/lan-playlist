@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
     "pydantic-settings>=2.16" \
     "astral>=3.2"
 COPY backend/app ./app
+COPY backend/VERSION ./VERSION
 COPY --from=frontend-build /frontend/dist ./frontend/dist
 RUN mkdir -p /app/data
 ENV DATABASE_URL="sqlite:////app/data/app.db" \
