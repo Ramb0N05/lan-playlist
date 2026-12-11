@@ -1726,3 +1726,28 @@ def test_mod230_env_uses_stage2_xauthority(monkeypatch):
     monkeypatch.setattr(session, "_xwayland_compositor_env_xauthority", lambda uid: "/run/user/1000/.mutter-Xwaylandauth.QQQ")
     env = session.active_graphical_session_env()
     assert env["XAUTHORITY"] == "/run/user/1000/.mutter-Xwaylandauth.QQQ"  # MOD-230 stage 2 hit
+
+
+# --- MOD-240: installer creates the venv with --system-site-packages; binding beats CLI ---
+
+
+def test_mod240_install_sh_venv_uses_system_site_packages():
+    from pathlib import Path
+
+    sh = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="utf-8")
+    # all three venv creation branches (root /opt, sudo -u desktop user, plain user)
+    assert sh.count("python3 -m venv --system-site-packages") == 3
+    assert 'python3 -m venv "$VENV_DIR"' not in sh  # no plain venv creation left
+
+
+def test_mod240_detect_dbus_backend_importable_binding_beats_cli(monkeypatch):
+    from daemon.control import linux as control
+
+    # system-site-packages venv: system dbus binding importable although CLI tools exist too
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", True)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    assert control.detect_dbus_backend() == "dbus-python"  # binding has priority over cli
+    monkeypatch.setattr(control, "_HAS_PYDBUS", True)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    assert control.detect_dbus_backend() == "pydbus"

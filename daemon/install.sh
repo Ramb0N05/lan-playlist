@@ -72,15 +72,17 @@ install() {
   echo "[install] creating venv at $VENV_DIR"
   if [ "$(id -u)" = "0" ] && [ "$DESKTOP_HOME" != "/root" ] && [ "${VENV_DIR#/opt}" != "$VENV_DIR" ]; then
     mkdir -p /opt/lan-playlist-daemon
-    python3 -m venv "$VENV_DIR"
+    # MOD-240: --system-site-packages so the system bindings python-dbus/python-gobject
+    # (python3-dbus/python3-gi on Debian) stay visible in the venv (no CLI fallback needed)
+    python3 -m venv --system-site-packages "$VENV_DIR"
     # service user must be able to traverse and execute
     chmod 755 /opt /opt/lan-playlist-daemon
     chmod -R a+rX "$VENV_DIR"
   else
     if [ "$(id -u)" = "0" ]; then
-      sudo -u "$DESKTOP_USER" python3 -m venv "$VENV_DIR"
+      sudo -u "$DESKTOP_USER" python3 -m venv --system-site-packages "$VENV_DIR"
     else
-      python3 -m venv "$VENV_DIR"
+      python3 -m venv --system-site-packages "$VENV_DIR"
     fi
   fi
 
