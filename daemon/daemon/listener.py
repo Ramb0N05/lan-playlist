@@ -14,6 +14,8 @@ pactl sink-input on Linux, per-app CoreAudio session on Windows),
 device_volume (args {"percent": 0-100}, default output device axis:
 pactl set-sink-volume of the default sink on Linux, IAudioEndpointVolume of
 the default render endpoint on Windows),
+get_volume / get_device_volume (read-only, no args; response
+{"ok": true, "state": {"percent": 0-100}} - MOD-350, never sets anything),
 open_playlist (args {"playlist_uri": "spotify:playlist:{id}"}),
 client_start (args {"playlist_uri": ...}), client_restart,
 list_devices (response: device array with default marking),
