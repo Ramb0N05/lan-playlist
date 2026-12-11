@@ -82,7 +82,7 @@ def seed() -> None:
     db.commit()
     db.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8, bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=1, gaming_required=1, budget_reset_mode="additive", sunrise_source="api"))
     db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(now + timedelta(hours=5)), source="api"))
-    db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=0))
+    db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=1))
     db.add(SpotifyAccount(account="admin", access_token=None, refresh_token="rt", expires_at=None, authorized_at=to_iso(now), scopes="playlist-modify-public playlist-modify-private"))
     db.add(SpotifyAccount(account="playback", access_token="at", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="user-read-playback-state user-modify-playback-state"))
     db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json='{"audio_devices":[{"id":"d1","name":"Lautsprecher","is_default":true}],"default_device":"d1"}', restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))

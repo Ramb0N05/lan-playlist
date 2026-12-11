@@ -125,6 +125,16 @@ export function EventAdmin() {
     onError: (e: any) => setMessage(e.message),
   });
 
+  const updateConfig = useMutation({
+    mutationFn: (body: unknown) => api.put(`/api/admin/events/${activeEvent?.id}/config`, body),
+    onSuccess: () => {
+      // refresh the events list so e.g. the gaming bonus dropdown picks up new min/max
+      queryClient.invalidateQueries({ queryKey: ["admin-events"] });
+      setMessage("Grenzwerte gespeichert.");
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+
   const deleteEvent = useMutation({
     mutationFn: (id: number) => api.del(`/api/admin/events/${id}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin-events"] }),

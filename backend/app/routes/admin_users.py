@@ -46,7 +46,10 @@ def list_users(db: Session = Depends(get_db), admin: User = Depends(require_perm
             continue
         for uid in payload.get("user_ids", []):
             gaming_counts[uid] = gaming_counts.get(uid, 0) + 1
-    return {"users": [{"id": u.id, "username": u.username, "display_name": u.display_name, "role": u.role, "login_disabled": bool(u.login_disabled), "created_at": u.created_at, "gaming_sessions": gaming_counts.get(u.id, 0)} for u in users]}
+    role_admin_flags = {}
+    for r in db.execute(select(Role)).scalars().all():
+        role_admin_flags[r.name] = bool(r.is_admin_role)
+    return {"users": [{"id": u.id, "username": u.username, "display_name": u.display_name, "role": u.role, "is_admin_role": role_admin_flags.get(u.role, u.role == "admin"), "login_disabled": bool(u.login_disabled), "created_at": u.created_at, "gaming_sessions": gaming_counts.get(u.id, 0)} for u in users]}
 
 
 @router.post("/users", status_code=201)

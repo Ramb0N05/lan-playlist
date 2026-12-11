@@ -188,7 +188,8 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
                   <>
                     <IconBtn
                       testId={`disable-${u.id}`}
-                      title={u.login_disabled ? "Login aktivieren" : "Login deaktivieren"}
+                      title={u.is_admin_role ? "Admin-Login kann nicht deaktiviert werden" : u.login_disabled ? "Login aktivieren" : "Login deaktivieren"}
+                      disabled={u.is_admin_role}
                       onClick={() => setDisabled.mutate({ id: u.id, disabled: !u.login_disabled })}
                     >
                       {u.login_disabled ? "🔓" : "🔒"}
@@ -205,7 +206,7 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
       </Card>
 
       {editUser && (
-        <div className="fixed inset-0 flex items-center justify-center bg-black/60" data-testid="user-edit-dialog">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" data-testid="user-edit-dialog">
           <Card className="w-96 space-y-2">
             <h2 className="text-lg font-semibold">Nutzer bearbeiten: {editUser.username}</h2>
             <Input placeholder="Anzeigename (optional)" value={editDisplay} onChange={(e) => setEditDisplay(e.target.value)} data-testid="edit-display-name" />

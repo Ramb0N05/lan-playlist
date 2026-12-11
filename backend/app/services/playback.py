@@ -47,12 +47,16 @@ async def get_valid_token(db: Session, account: str, spotify_client=None) -> str
         return acc.access_token
     client = spotify_client or SpotifyClient()
     settings = get_settings()
+    from ..spotify.client import SpotifyError
+
     try:
         tokens = await client.refresh_token(acc.refresh_token, settings.spotify_client_id, settings.spotify_client_secret)
     except InvalidGrantError:
         acc.access_token = None  # force re-auth (ANF-081/151)
         db.commit()
         return None
+    except SpotifyError:
+        return acc.access_token  # keep old token; next call may succeed
     from datetime import timedelta
 
     acc.access_token = tokens["access_token"]
@@ -70,23 +74,24 @@ async def webapi_action(db: Session, action: str, spotify_client, actor_id: int 
     if not token:
         return {"ok": False, "error": {"code": "no_token", "message": "Kein Playback-Token vorhanden"}}
     event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    device_id = args.get("device_id")
     if action == "play":
-        await spotify_client.start_playback(token)
+        await spotify_client.start_playback(token, device_id=device_id)
     elif action == "pause":
-        await spotify_client.pause_playback(token)
+        await spotify_client.pause_playback(token, device_id=device_id)
     elif action == "volume":
-        await spotify_client.set_volume(token, int(args.get("percent", 50)))
+        await spotify_client.set_volume(token, int(args.get("percent", 50)), device_id=device_id)
     elif action == "start_playlist":
         if event is None:
             return {"ok": False, "error": {"code": "no_event", "message": "Kein aktives Event"}}
-        await spotify_client.start_playback(token, context_uri=f"spotify:playlist:{event.active_playlist_id}")
+        await spotify_client.start_playback(token, context_uri=f"spotify:playlist:{event.active_playlist_id}", device_id=device_id)
     elif action == "next":
-        await spotify_client.next_track(token)
+        await spotify_client.next_track(token, device_id=device_id)
     else:
         return {"ok": False, "error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}}
     audit.log_action(db, "playback_command", {"channel": "web_api", "action": action, "args": args}, actor_user_id=actor_id)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "state": {"action": action, "device_id": device_id}}
 
 
 async def daemon_action(db: Session, device_id: int, action: str, actor_id: int | None, args: dict | None = None) -> dict:

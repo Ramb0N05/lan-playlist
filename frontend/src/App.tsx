@@ -98,7 +98,7 @@ export default function App() {
       </nav>
 
       {showLogin && (
-        <div className="fixed inset-0 flex items-center justify-center bg-black/60" data-testid="login-dialog">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" data-testid="login-dialog">
           <Card className="w-80 space-y-2">
             <h2 className="text-lg font-semibold">Anmelden</h2>
             <form

@@ -36,7 +36,10 @@ export function MonitoringAdmin() {
       }
       return result;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["monitoring"] }),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["monitoring"] });
+      setMessage(data?.state?.action ? `Aktion „${data.state.action}“ ausgeführt.` : "Aktion ausgeführt.");
+    },
     onError: (e: any) => setMessage(e.message),
   });
 
@@ -78,8 +81,16 @@ export function MonitoringAdmin() {
         <div className="space-y-1 text-sm" data-testid="monitoring-status">
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
           <div data-testid="monitoring-current-track">
-            Aktuell gespielt: {m?.current_track?.title ? `${m.current_track.title} – ${m.current_track.artist}` : "–"}
+            Aktuell gespielt: {m?.current_track?.title ? `${m.current_track.title} – ${m.current_track.artist}` : m?.watchdog?.current_track ?? "–"}
+            {(m?.watchdog as any)?.active_device_name && (
+              <span data-testid="monitoring-device-name"> · auf „{(m?.watchdog as any).active_device_name}“</span>
+            )}
           </div>
+          {(m?.watchdog as any)?.foreign_context && (
+            <div className="text-amber-400" data-testid="monitoring-foreign-context">
+              Hinweis: fremde Playlist aktiv (nicht die Veranstaltungs-Playlist).
+            </div>
+          )}
           <div>Spotify-Prozess: {device?.spotify_process_status ?? "unbekannt"}</div>
           <div>Wiedergabe läuft: {m?.watchdog?.playing ? "ja" : "nein"}</div>
           {m?.watchdog?.warnings?.length ? (
@@ -100,10 +111,10 @@ export function MonitoringAdmin() {
           <div data-testid="actions-webapi" className={webApiOnline ? "" : "opacity-40"}>
             <h3 className="mb-1 font-semibold">Web API</h3>
             <div className="flex flex-wrap gap-1">
-              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/play" })} disabled={!webApiOnline} testId="webapi-play">Play</Button>
-              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/pause" })} disabled={!webApiOnline} testId="webapi-pause">Pause</Button>
-              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/start_playlist" })} disabled={!webApiOnline} testId="webapi-start">Playlist starten</Button>
-              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/next" })} disabled={!webApiOnline} testId="webapi-next">Skip</Button>
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/play", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-play">Play</Button>
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/pause", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-pause">Pause</Button>
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/start_playlist", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-start">Playlist starten</Button>
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/next", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-next">Skip</Button>
             </div>
             <div className="mt-2">
               <label className="text-sm">Lautstärke (Web-API-Achse / Spotify-Connect): {webVolume} %</label>
@@ -111,7 +122,7 @@ export function MonitoringAdmin() {
                 type="range" min={0} max={100} value={webVolume}
                 data-testid="volume-webapi"
                 onChange={(e) => setWebVolume(Number(e.target.value))}
-                onMouseUp={() => run.mutate({ path: "/api/admin/playback/webapi/volume", body: { args: { percent: webVolume } } })}
+                onMouseUp={() => run.mutate({ path: "/api/admin/playback/webapi/volume", body: { args: { percent: webVolume, device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })}
                 className="w-full"
               />
             </div>
