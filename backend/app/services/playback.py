@@ -177,6 +177,13 @@ async def daemon_action(db: Session, device_id: int, action: str, actor_id: int 
         if event is None:
             return {"ok": False, "error": {"code": "no_event", "message": "Kein aktives Event"}}
         args["playlist_uri"] = f"spotify:playlist:{event.active_playlist_id}"
+        # MOD-370: first queue track with playlist context, so the daemon can start
+        # playback via MPRIS OpenUri without any Web API call (DB-only)
+        first = db.execute(
+            select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
+        ).scalars().first()
+        if first is not None:
+            args["context_track_uri"] = f"spotify:track:{first.spotify_track_id}?context=spotify:playlist:{event.active_playlist_id}"
     host, _, port = device.listener_address.partition(":")
     url = f"http://{host}:{port}/command"
     async with httpx.AsyncClient(timeout=10.0) as client:

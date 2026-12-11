@@ -150,7 +150,7 @@ def _mpris_call_dbuspython(method: str, *args) -> object:
     bus = dbus.SessionBus()
     obj = bus.get_object(MPRIS_NAME, MPRIS_PATH)
     short = method.split(".")[-1]
-    if method.startswith("org.mpris.MediaPlayer2.Player.") and short not in ("Play", "Pause", "PlayPause", "Next", "Previous", "Stop"):
+    if method.startswith("org.mpris.MediaPlayer2.Player.") and short not in ("Play", "Pause", "PlayPause", "Next", "Previous", "Stop", "OpenUri"):
         props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
         return props.Get(MPRIS_IFACE, short)
     iface = dbus.Interface(obj, MPRIS_IFACE)
@@ -319,9 +319,33 @@ def _parse_cli_property(stdout: str, tool: str):
     return None
 
 
+def _cli_open_uri_stages(uri: str):
+    """MOD-370: OpenUri(Uri) argument signature per CLI tool (string 's')."""
+    return (
+        ("busctl", ("busctl", "--user", "call", MPRIS_NAME, MPRIS_PATH, MPRIS_IFACE, "OpenUri", "s", uri)),
+        ("gdbus", ("gdbus", "call", "--session", "--dest", MPRIS_NAME, "--object-path", MPRIS_PATH, "--method", f"{MPRIS_IFACE}.OpenUri", uri)),
+        ("dbus-send", ("dbus-send", "--session", "--print-reply", f"--dest={MPRIS_NAME}", MPRIS_PATH, f"{MPRIS_IFACE}.OpenUri", f"string:{uri}")),
+    )
+
+
 def _mpris_call_cli(method: str, *args):
     """MOD-030: last fallback - drive MPRIS via busctl -> gdbus -> dbus-send."""
     short = method.split(".")[-1]
+    if short == "OpenUri":
+        uri = args[0] if args else ""
+        for tool, cmd in _cli_open_uri_stages(uri):
+            if not shutil.which(tool):
+                _log_stage_skip(tool, "tool not installed")
+                continue
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            except Exception as exc:
+                _log_stage_skip(tool, f"{type(exc).__name__}: {exc}")
+                continue
+            if proc.returncode == 0:
+                return True
+            _log_stage_skip(tool, f"exit code {proc.returncode}")
+        raise RuntimeError(_no_binding_message())
     if short in _CONTROL_METHODS:
         stages = _cli_control_stages(short)
         for tool, cmd in stages:
@@ -418,6 +442,18 @@ def pause() -> bool:
 
 def toggle() -> bool:
     return _safe(lambda: _mpris_call("PlayPause") or True, False)
+
+
+def open_uri(uri: str) -> bool:
+    """MOD-370: MPRIS org.mpris.MediaPlayer2.Player.OpenUri - the only documented
+    local-client mechanism to load a URI without the Web API (pydbus -> dbus-python
+    -> busctl/gdbus/dbus-send). A track URI with ?context= starts playback inside
+    that context; a bare playlist URI only opens the view (client-version dependent).
+    Sources: MPRIS spec https://specifications.freedesktop.org/mpris-spec/latest/Player_Interface.html
+    ; community reports community.spotify.com threads 1208249 / 1233569."""
+    if not uri:
+        return False
+    return _safe(lambda: bool(_mpris_call("org.mpris.MediaPlayer2.Player.OpenUri", uri)), False)
 
 
 def _session_env() -> dict | None:

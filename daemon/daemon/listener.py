@@ -16,7 +16,8 @@ pactl set-sink-volume of the default sink on Linux, IAudioEndpointVolume of
 the default render endpoint on Windows),
 get_volume / get_device_volume (read-only, no args; response
 {"ok": true, "state": {"percent": 0-100}} - MOD-350, never sets anything),
-open_playlist (args {"playlist_uri": "spotify:playlist:{id}"}),
+open_playlist (args {"playlist_uri": "spotify:playlist:{id}",
+"context_track_uri": "spotify:track:{first}?context=spotify:playlist:{id}"} - MOD-370: no Web API),
 client_start (args {"playlist_uri": ...}), client_restart,
 list_devices (response: device array with default marking),
 set_device (args {"device_id": "..."}).
@@ -27,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import sys
+import time
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -42,27 +44,52 @@ ALLOWED_COMMANDS = {
 }
 
 
-def _open_playlist(config, uri: str | None) -> bool:
-    """Open the playlist in the running Spotify client (URI is handled by the
-    existing process), or start the client with the URI if it is not running."""
+def _open_playlist(config, control, uri: str | None, context_track_uri: str | None = None) -> tuple[bool, str | None]:
+    """MOD-370: start the playlist on the local client without any Web API call.
+
+    Linux fallback chain (research-backed, see spec delta D-065):
+      1. MPRIS OpenUri with the playlist's first track as
+         `spotify:track:{id}?context=spotify:playlist:{id}` - the client loads the
+         track inside the playlist context and playback starts there
+         (community.spotify.com 1233569, playerctl issue #29/#278; a bare playlist
+         URI in OpenUri only opens the view on many client versions, 1208249).
+      2. MPRIS OpenUri with the plain playlist URI, then MPRIS Play.
+      3. Cold start: client not running -> start it with the playlist URI as
+         argument (existing behavior).
+    Windows (best effort): hand the URI to the running client process.
+    Returns (ok, error_code); error codes: no_uri, open_uri_failed,
+    no_active_session / start_failed (from the start path).
+    """
     import subprocess
 
     if not uri:
-        return False
-    if supervisor.spotify_running():
-        exe = config.spotify_executable_path or "spotify"
-        # MOD-050: the URI handler must reach the session bus of the active session
-        env = None
+        return False, "no_uri"
+    if supervisor.spotify_running(config.spotify_executable_path):
         if sys.platform != "win32":
-            from . import session
-
-            env = session.active_graphical_session_env()
+            target = context_track_uri or uri
+            if control.open_uri(target):
+                time.sleep(2)  # give the client time to switch the playback context
+                state = control.get_state() if hasattr(control, "get_state") else {}
+                if not state.get("playing"):
+                    control.play()  # context is now the playlist -> Play starts it
+                logger.info("open_playlist: MPRIS OpenUri succeeded with %s", target)
+                return True, None
+            logger.warning("open_playlist: MPRIS OpenUri failed for %s (MOD-370)", target)
+            if context_track_uri and context_track_uri != uri and control.open_uri(uri):
+                time.sleep(2)
+                control.play()
+                return True, None
+            return False, "open_uri_failed"
+        exe = config.spotify_executable_path or "spotify"
         try:
-            subprocess.Popen([exe, uri], close_fds=True, env=env)
-            return True
+            subprocess.Popen([exe, uri], close_fds=True)
+            return True, None
         except OSError:
-            return False
-    return supervisor.start_client(config.spotify_executable_path, uri)
+            return False, "open_uri_failed"
+    ok = supervisor.start_client(config.spotify_executable_path, uri)
+    if not ok:
+        return False, supervisor.last_start_error or "start_failed"
+    return True, None
 
 
 def _session_error() -> dict | None:
@@ -104,15 +131,17 @@ def create_listener(config, control, devices) -> FastAPI:
                 else:
                     ok = bool(result)
             elif cmd == "open_playlist":
-                uri = args.get("playlist_uri")
-                ok = _open_playlist(config, uri)
-                if not ok and supervisor.last_start_error:
-                    return _session_error() or {"ok": False, "error": {"code": "command_failed", "message": "open_playlist failed"}}
-                if ok:
-                    import time as _time
-
-                    _time.sleep(2)  # give the client time to load the playlist view
-                    control.play()  # ANF-102: :play suffix unreliable for playlists -> MPRIS/Media-Key Play after
+                # MOD-370: context_track_uri (first playlist track + ?context=) enables the
+                # OpenUri track-context start; the frontend still never sends any URI
+                ok, err = _open_playlist(config, control, args.get("playlist_uri"), args.get("context_track_uri"))
+                if not ok:
+                    if err == "no_active_session":
+                        return _session_error() or {"ok": False, "error": {"code": "no_active_session", "message": "Keine aktive grafische Sitzung - Client wird nicht gestartet"}}
+                    messages = {
+                        "no_uri": "Keine Playlist-URI übergeben",
+                        "open_uri_failed": "Playlist konnte nicht am Client gestartet werden (MPRIS OpenUri fehlgeschlagen)",
+                    }
+                    return {"ok": False, "error": {"code": err or "command_failed", "message": messages.get(err or "", "open_playlist fehlgeschlagen")}}
             elif cmd == "client_start":
                 ok = supervisor.start_client(config.spotify_executable_path, args.get("playlist_uri"))
                 if not ok and supervisor.last_start_error:
