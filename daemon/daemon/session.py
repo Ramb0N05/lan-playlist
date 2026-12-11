@@ -18,10 +18,6 @@ MOD-110 sources:
 - The session leader's real environment (WAYLAND_DISPLAY, XAUTHORITY, DISPLAY)
   is read from /proc/<Leader>/environ (proc(5)) instead of guessing
   "wayland-0". https://man7.org/linux/man-pages/man5/proc.5.html
-- XAUTHORITY: X11 clients need the cookie file of the user who owns the X
-  server; under Wayland the compositor starts XWayland and sets XAUTHORITY
-  (commonly $XDG_RUNTIME_DIR/Xauthority for GDM, ~/.Xauthority otherwise).
-  https://wiki.archlinux.org/title/Privilege_elevation_for_graphical_applications
 - Wayland socket: $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, conventional name
   wayland-0; WAYLAND_DISPLAY may also be an absolute path (wayland-book,
   libwayland wl_display_connect). https://wayland-book.com/wayland-display/creation.html
@@ -29,6 +25,31 @@ MOD-110 sources:
   under a Wayland session by default, so DISPLAY + a valid XAUTHORITY are
   required even on Wayland.
   https://community.spotify.com/t5/Desktop-Linux/Wayland-support/td-p/5231525
+
+MOD-230 sources (where display managers keep the Xauthority cookie file):
+- GDM: XAUTHORITY=$XDG_RUNTIME_DIR/gdm/Xauthority for X11 sessions; under
+  Wayland mutter starts Xwayland with -auth $XDG_RUNTIME_DIR/.mutter-Xwaylandauth.XXXXXX
+  and exports that path as XAUTHORITY in the session environment.
+  https://wiki.archlinux.org/title/GDM
+  https://wiki.archlinux.org/title/X11vnc#GDM
+- SDDM: X11 sessions write the cookie into a random temp file /tmp/xauth_XXXXXX
+  (sddm(1)) or /run/sddm/<uuid> (ArchWiki SDDM); the session environment of the
+  compositor/XWayland carries the matching XAUTHORITY.
+  https://man.archlinux.org/man/sddm.1.en
+  https://wiki.archlinux.org/title/SDDM
+- LightDM: default user authority file is ~/.Xauthority (UserAuthFile).
+  https://wiki.archlinux.org/title/LightDM
+- Plain X11/startx and the X default: ~/.Xauthority.
+  https://wiki.archlinux.org/title/Privilege_elevation_for_graphical_applications
+- XWayland under Wayland only authorizes clients that present the cookie of
+  the file the compositor passed via -auth; without a valid XAUTHORITY an X11
+  client dies with "Authorization required, but no authorization protocol
+  specified". https://wiki.archlinux.org/title/Wayland
+Therefore XAUTHORITY is resolved by the documented chain in resolve_xauthority():
+1) the session leader's environment, 2) the environment of the session's
+XWayland/compositor process (PID via psutil, /proc/<pid>/environ),
+3) the documented convention paths, only when the file exists and is readable.
+DISPLAY and WAYLAND_DISPLAY always come from the real session, never guessed.
 
 Windows: services run in Session 0 (Session 0 isolation) and cannot show UI
 in the interactive session. The documented way is
@@ -114,24 +135,84 @@ def _session_user_home(uid: int | None) -> str | None:
         return None
 
 
-def _xauthority_path(session: dict, leader_env: dict) -> str | None:
-    """MOD-110: XAUTHORITY of the session user - from the session leader's
-    environment when set (compositor/Xwayland set it there), else the
-    conventional cookie file locations, but only when the file exists."""
+# MOD-230: XWayland and the common Wayland compositors that own the X cookie
+_XWAYLAND_COMPOSITOR_NAMES = {
+    "xwayland", "mutter", "gnome-shell", "kwin_wayland", "plasmashell",
+    "sway", "hyprland", "weston", "cage", "river", "wayfire",
+}
+
+
+def _xwayland_compositor_env_xauthority(uid: int | None) -> str | None:
+    """MOD-230, stage 2: XAUTHORITY from the environment of the session's
+    XWayland/compositor process (PID found via psutil, environment read from
+    /proc/<pid>/environ). The compositor starts XWayland with -auth <file> and
+    exports that file as XAUTHORITY, so this is the authoritative source under
+    Wayland (GDM/mutter, SDDM, KDE, ...)."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        for proc in psutil.process_iter(["name", "pid"]):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                if name not in _XWAYLAND_COMPOSITOR_NAMES:
+                    continue
+                if uid is not None:
+                    try:
+                        if proc.uids().real != uid:
+                            continue
+                    except Exception:
+                        pass  # uid unknown -> do not filter by owner
+                env = _read_proc_environ(proc.info["pid"])
+                xa = env.get("XAUTHORITY")
+                if xa:
+                    return xa
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
+
+
+def _xauthority_candidates(session: dict, uid: int | None) -> list[str]:
+    """MOD-230, stage 3: documented display-manager convention paths for the
+    cookie file (GDM X11: $XDG_RUNTIME_DIR/Xauthority and
+    $XDG_RUNTIME_DIR/gdm/Xauthority; mutter under Wayland:
+    $XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*; LightDM/startx/X11 default:
+    ~/.Xauthority). SDDM's random /tmp/xauth_XXXXXX or /run/sddm/<uuid> files
+    are only reachable via the session environment (stage 1/2), not by path."""
+    import glob
+
+    runtime = session.get("RuntimePath", "")
+    home = _session_user_home(uid)
+    candidates: list[str] = []
+    if runtime:
+        candidates.append(os.path.join(runtime, "Xauthority"))  # GDM X11 convention
+        candidates.append(os.path.join(runtime, "gdm", "Xauthority"))  # GDM per-user dir
+        try:
+            candidates.extend(sorted(glob.glob(os.path.join(runtime, ".mutter-Xwaylandauth.*"))))
+        except Exception:
+            pass
+    if home:
+        candidates.append(os.path.join(home, ".Xauthority"))  # LightDM / startx / X11 default
+    return candidates
+
+
+def resolve_xauthority(session: dict, leader_env: dict, uid: int | None) -> tuple[str | None, str]:
+    """MOD-230: documented detection chain for the Xauthority cookie file.
+    Returns (path, stage) with stage one of "leader-env",
+    "xwayland-compositor-env", "convention-path:<path>" or "none"."""
     xa = leader_env.get("XAUTHORITY")
     if xa:
-        return xa
-    candidates: list[str] = []
-    runtime = session.get("RuntimePath", "")
-    if runtime:
-        candidates.append(os.path.join(runtime, "Xauthority"))  # GDM convention
-    home = _session_user_home(_session_uid(session))
-    if home:
-        candidates.append(os.path.join(home, ".Xauthority"))
-    for candidate in candidates:
-        if os.path.exists(candidate):
-            return candidate
-    return None
+        return xa, "leader-env"  # stage 1: the real session environment is authoritative
+    xa = _xwayland_compositor_env_xauthority(uid)
+    if xa:
+        return xa, "xwayland-compositor-env"  # stage 2: compositor/XWayland set it
+    for candidate in _xauthority_candidates(session, uid):
+        if os.path.exists(candidate) and os.access(candidate, os.R_OK):
+            return candidate, f"convention-path:{candidate}"  # stage 3: only existing, readable files
+    return None, "none"
 
 
 def _wayland_display(session: dict, leader_env: dict) -> str | None:
@@ -184,18 +265,36 @@ def active_graphical_session_env() -> dict | None:
     display = session.get("Display", "") or leader_env.get("DISPLAY", "")
     if display:
         env["DISPLAY"] = display
-    xauthority = _xauthority_path(session, leader_env)
+    uid = _session_uid(session)
+    xauthority, xa_stage = resolve_xauthority(session, leader_env, uid)
     if xauthority:
         env["XAUTHORITY"] = xauthority
+    else:
+        logger.error(
+            "MOD-230: no XAUTHORITY resolved for the active graphical session "
+            "(chain: leader-env -> xwayland/compositor env -> convention paths %s); "
+            "an X11 client (Spotify via XWayland) would die with 'Authorization required'",
+            _xauthority_candidates(session, uid),
+        )
     if session.get("Type") == "wayland":
         wayland_display = _wayland_display(session, leader_env)
         if wayland_display:
             env["WAYLAND_DISPLAY"] = wayland_display
-    uid = _session_uid(session)
     home = _session_user_home(uid)
     if home:
         env["HOME"] = home
     return env
+
+
+def _log_launch_env(args: list[str], env: dict, uid: int | None) -> None:
+    """MOD-230: log the assembled child environment before every start - key
+    names in full, values only for display/runtime keys, never tokens/secrets."""
+    safe_value_keys = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "HOME")
+    shown = {k: env[k] for k in safe_value_keys if k in env}
+    logger.info(
+        "starting %s in the active graphical session as uid=%s: env keys=%s values=%s",
+        args, uid, sorted(env.keys()), shown,
+    )
 
 
 def active_session_id() -> int | None:
@@ -306,6 +405,13 @@ def start_gui_in_active_session(args: list[str]) -> str | None:
     if env is None:
         return "no_active_session"
     uid = active_session_uid()
+    if "XAUTHORITY" not in env:
+        # MOD-230: no cookie file resolved anywhere in the chain -> a defined
+        # error with diagnosis (logged above) instead of a start that dies with
+        # "Authorization required, but no authorization protocol specified"
+        logger.error("not starting %s: no XAUTHORITY resolved for the active session (see diagnosis above)", args)
+        return "no_xauthority"
+    _log_launch_env(args, env, uid)
     try:
         kwargs: dict = {"close_fds": True, "env": env, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
         if uid is not None:

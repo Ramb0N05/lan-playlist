@@ -220,7 +220,7 @@ def test_open_playlist_routes_uri_to_running_client(monkeypatch):
     from daemon import listener, session, supervisor
 
     monkeypatch.setattr(session.sys, "platform", "linux")
-    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0"})  # no real loginctl
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/Xauthority"})  # no real loginctl
     monkeypatch.setattr(supervisor, "spotify_running", lambda: True)
     calls = []
 
@@ -241,7 +241,7 @@ def test_open_playlist_starts_client_when_not_running(monkeypatch):
     from daemon import listener, session, supervisor
 
     monkeypatch.setattr(session.sys, "platform", "linux")
-    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0"})
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/Xauthority"})
     monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
     started = {}
 
@@ -927,8 +927,10 @@ def test_session_env_xauthority_fallback_runtime_file(monkeypatch):
 
     monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
     monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})  # leader env without XAUTHORITY
+    monkeypatch.setattr(session, "_xwayland_compositor_env_xauthority", lambda uid: None)  # MOD-230: stage 2 empty -> stage 3
     gdm_xauth = session.os.path.join("/run/user/1000", "Xauthority")  # join is platform-dependent (Windows CI)
     monkeypatch.setattr(session.os.path, "exists", lambda p: p == gdm_xauth)  # GDM convention
+    monkeypatch.setattr(session.os, "access", lambda p, mode: p == gdm_xauth)  # readable for the session user
     env = session.active_graphical_session_env()
     assert env["XAUTHORITY"] == gdm_xauth  # MOD-110
 
@@ -938,6 +940,7 @@ def test_session_env_wayland_display_from_existing_socket_not_guessed(monkeypatc
 
     monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
     monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})  # no WAYLAND_DISPLAY in leader env
+    monkeypatch.setattr(session, "_xwayland_compositor_env_xauthority", lambda uid: None)  # MOD-230: stage 2 empty
     monkeypatch.setattr(session.os, "listdir", lambda p: ["wayland-1", "bus", "pulse"] if p == "/run/user/1000" else [])
     env = session.active_graphical_session_env()
     assert env["WAYLAND_DISPLAY"] == "wayland-1"  # MOD-110: from the session, not the "wayland-0" guess
@@ -948,6 +951,7 @@ def test_session_env_wayland_display_unset_when_no_socket(monkeypatch):
 
     monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
     monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})
+    monkeypatch.setattr(session, "_xwayland_compositor_env_xauthority", lambda uid: None)  # MOD-230: stage 2 empty
     monkeypatch.setattr(session.os, "listdir", lambda p: ["bus"])
     env = session.active_graphical_session_env()
     assert "WAYLAND_DISPLAY" not in env  # MOD-110: never guessed
@@ -1037,7 +1041,7 @@ def test_start_client_uses_active_session_env(monkeypatch):
     from daemon import session, supervisor
 
     monkeypatch.setattr(session.sys, "platform", "linux")  # force the Linux branch on any CI runner
-    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/run/user/1000"})
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/Xauthority", "XDG_RUNTIME_DIR": "/run/user/1000"})
     monkeypatch.setattr(session, "active_session_uid", lambda: None)  # MOD-110: no real loginctl in this test
     popped = []
 
@@ -1610,3 +1614,115 @@ def test_mod220_start_gui_pipes_child_output(monkeypatch):
     finally:
         root.removeHandler(buf)
         root.setLevel(old_level)
+
+
+# --- MOD-230: documented XAUTHORITY detection chain (leader env -> XWayland/compositor env -> convention paths) ---
+
+
+def _mod230_session():
+    return {"Id": "42", "Type": "wayland", "Display": ":1", "RuntimePath": "/run/user/1000", "UID": "1000", "Leader": "1234"}
+
+
+def test_mod230_chain_stage1_leader_env(monkeypatch):
+    from daemon import session
+
+    sess = _mod230_session()
+    path, stage = session.resolve_xauthority(sess, {"XAUTHORITY": "/run/user/1000/.mutter-Xwaylandauth.ABC123"}, 1000)
+    assert path == "/run/user/1000/.mutter-Xwaylandauth.ABC123" and stage == "leader-env"
+
+
+def test_mod230_chain_stage2_xwayland_compositor_env(monkeypatch):
+    from daemon import session
+
+    # stage 1 empty; stage 2 finds the XWayland process via psutil + /proc/<pid>/environ
+    monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {"XAUTHORITY": "/run/user/1000/.mutter-Xwaylandauth.XYZ"} if pid == 555 else {})
+
+    class FakeProc:
+        def __init__(self, name, pid, uid):
+            self.info = {"name": name, "pid": pid}
+            self._uid = uid
+
+        def uids(self):
+            class U:
+                real = self._uid
+            return U()
+
+    import psutil
+
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs: [FakeProc("Xwayland", 555, 1000), FakeProc("bash", 1234, 1000)])
+    sess = _mod230_session()
+    path, stage = session.resolve_xauthority(sess, {}, 1000)
+    assert path == "/run/user/1000/.mutter-Xwaylandauth.XYZ" and stage == "xwayland-compositor-env"
+    # another user's XWayland is ignored
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs: [FakeProc("Xwayland", 555, 0)])
+    path, stage = session.resolve_xauthority(sess, {}, 1000)
+    assert (path, stage) == (None, "none") or stage.startswith("convention-path")
+
+
+def test_mod230_chain_stage3_convention_paths(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session, "_xwayland_compositor_env_xauthority", lambda uid: None)
+    gdm = session.os.path.join("/run/user/1000", "gdm", "Xauthority")
+    monkeypatch.setattr(session.os.path, "exists", lambda p: p == gdm)
+    monkeypatch.setattr(session.os, "access", lambda p, mode: p == gdm)
+    sess = _mod230_session()
+    path, stage = session.resolve_xauthority(sess, {}, 1000)
+    assert path == gdm and stage == f"convention-path:{gdm}"
+
+
+def test_mod230_chain_no_hit_returns_none(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session, "_xwayland_compositor_env_xauthority", lambda uid: None)
+    monkeypatch.setattr(session.os.path, "exists", lambda p: False)
+    monkeypatch.setattr(session.os, "access", lambda p, mode: False)
+    sess = _mod230_session()
+    monkeypatch.setattr(session, "_session_user_home", lambda uid: "/home/user")
+    path, stage = session.resolve_xauthority(sess, {}, 1000)
+    assert path is None and stage == "none"
+
+
+def test_mod230_no_xauthority_means_defined_error_no_start(monkeypatch, caplog):
+    from daemon import session
+
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":1", "XDG_RUNTIME_DIR": "/run/user/1000"})  # no XAUTHORITY
+    monkeypatch.setattr(session, "active_session_uid", lambda: 1000)
+
+    class BoomPopen:
+        def __init__(self, *a, **kw):
+            raise AssertionError("Popen must not be called without a resolved XAUTHORITY")
+
+    monkeypatch.setattr(subprocess, "Popen", BoomPopen)
+    with caplog.at_level("ERROR", logger="daemon.session"):
+        err = session.start_gui_in_active_session(["/usr/bin/spotify"])
+    assert err == "no_xauthority"  # MOD-230: defined error with diagnosis instead of a start
+    assert any("no XAUTHORITY resolved" in r.message for r in caplog.records)
+
+
+def test_mod230_launch_env_logged_without_secrets(monkeypatch, caplog):
+    from daemon import session
+
+    env = {
+        "DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-1", "XAUTHORITY": "/run/user/1000/Xauthority",
+        "XDG_RUNTIME_DIR": "/run/user/1000", "HOME": "/home/user",
+        "DEVICE_TOKEN": "super-secret-token-value", "PATH": "/usr/bin",
+    }
+    with caplog.at_level("INFO", logger="daemon.session"):
+        session._log_launch_env(["/usr/bin/spotify"], env, 1000)
+    text = "\n".join(r.message for r in caplog.records)
+    assert "super-secret-token-value" not in text  # secret value never logged
+    assert "DEVICE_TOKEN" in text  # key names are logged in full
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "HOME"):
+        assert env[key] in text  # safe values logged
+
+
+def test_mod230_env_uses_stage2_xauthority(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
+    monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})  # leader env empty
+    monkeypatch.setattr(session, "_xwayland_compositor_env_xauthority", lambda uid: "/run/user/1000/.mutter-Xwaylandauth.QQQ")
+    env = session.active_graphical_session_env()
+    assert env["XAUTHORITY"] == "/run/user/1000/.mutter-Xwaylandauth.QQQ"  # MOD-230 stage 2 hit
