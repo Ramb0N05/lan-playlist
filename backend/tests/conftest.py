@@ -18,6 +18,16 @@ from app.timeutil import to_iso  # noqa: E402
 import json as _json  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _stub_immediate_watchdog_trigger(monkeypatch):
+    """S-03: the heartbeat-triggered immediate watchdog tick (MOD-357) must never
+    run a real background tick (and thus a real Spotify call) during tests; tests
+    that exercise the trigger re-enable it via jobs._watchdog_trigger_enabled."""
+    from app.scheduler import jobs
+
+    monkeypatch.setattr(jobs, "_watchdog_trigger_enabled", False)
+
+
 def seed_roles(session):
     session.add(Role(name="admin", display_name="Admin", permissions=_json.dumps(ALL_PERMISSIONS), is_default=0, is_admin_role=1))
     session.add(Role(name="playlist_manager", display_name="Playlist-Manager", permissions=_json.dumps({p: True for p in ["playlist.edit", "budget.correct", "gaming.confirm"]}), is_default=0, is_admin_role=0))
