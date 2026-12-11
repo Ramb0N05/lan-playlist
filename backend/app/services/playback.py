@@ -150,8 +150,20 @@ def get_monitoring_status(db: Session, now=None) -> dict:
             "has_refresh_token": bool(acc.refresh_token),
             "scopes": acc.scopes,
         }
+    current_title = None
+    current_artist = None
+    if watchdog.get("current_track"):
+        from ..models import Song as _Song
+
+        song = db.execute(
+            __import__("sqlalchemy").select(_Song).where(_Song.spotify_track_id == watchdog["current_track"])
+        ).scalars().first()
+        if song is not None:
+            current_title = song.title
+            current_artist = song.artist
     return {
         "watchdog": watchdog,
+        "current_track": {"title": current_title, "artist": current_artist, "id": watchdog.get("current_track")},
         "devices": device_info,
         "spotify_accounts": accounts,
         "server_time": utcnow_iso(),

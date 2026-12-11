@@ -1,10 +1,32 @@
 export interface PublicStatus {
   event: { id: number; name: string; status: string; timezone: string } | null;
-  current: { title: string; artist: string; added_by: string | null; progress_ms: number } | null;
-  queue: { position: number; title: string; artist: string; duration_ms: number; added_by: string | null }[];
+  current: {
+    title: string;
+    artist: string;
+    spotify_track_id: string;
+    position: number;
+    duration_ms: number;
+    added_by: string | null;
+    progress_ms: number;
+    cover_url: string | null;
+  } | null;
+  queue: {
+    position: number;
+    title: string;
+    artist: string;
+    duration_ms: number;
+    spotify_track_id: string;
+    added_by: string | null;
+    added_by_role: string | null;
+    privileged: boolean;
+    cover_url: string | null;
+  }[];
   total_duration_ms: number;
   next_reset_ts: string | null;
   playlist_url: string | null;
+  default_role: string;
+  current_track_id: string | null;
+  volume_percent: number | null;
 }
 
 export interface PublicStats {
@@ -47,6 +69,8 @@ export interface AdminSong {
   position: number;
   added_at: string;
   added_by: string | null;
+  added_by_role: string | null;
+  default_role: string;
   privileged: boolean;
 }
 
@@ -80,7 +104,8 @@ export interface AuditEntry {
 }
 
 export interface MonitoringStatus {
-  watchdog: { ts?: string; warnings: { code: string; message: string }[]; playing?: boolean; current_track?: string | null };
+  watchdog: { ts?: string; warnings: { code: string; message: string }[]; playing?: boolean; current_track?: string | null; volume_percent?: number | null; progress_ms?: number };
+  current_track: { title: string | null; artist: string | null; id: string | null };
   devices: {
     id: number;
     name: string;

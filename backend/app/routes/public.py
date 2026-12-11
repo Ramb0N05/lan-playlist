@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import AppSetting, Event, Song, User, display_name_of
+from ..models import AppSetting, Event, Role, Song, TrackCache, User, display_name_of
 from ..services import budget, stats
 from ..spotify.links import LinkParseError, parse_playlist_id
 
@@ -26,9 +26,13 @@ def public_status(db: Session = Depends(get_db)):
     if event is None:
         return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None}
     songs = db.execute(
-        select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)
+        select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
+    roles_map = {u.id: u.role for u in db.execute(select(User)).scalars().all()}
+    default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
+    default_role_name = default_role.name if default_role else "user"
+    covers = {c.spotify_track_id: c.cover_url for c in db.execute(select(TrackCache)).scalars().all()}
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
     current = None
@@ -38,8 +42,12 @@ def public_status(db: Session = Depends(get_db)):
             current = {
                 "title": current_song.title,
                 "artist": current_song.artist,
+                "spotify_track_id": current_song.spotify_track_id,
+                "position": current_song.position_in_playlist,
+                "duration_ms": current_song.duration_ms,
                 "added_by": users.get(current_song.added_by_user_id) if current_song.added_by_user_id else None,
                 "progress_ms": watchdog.get("progress_ms", 0),
+                "cover_url": covers.get(current_song.spotify_track_id),
             }
     queue = [
         {
@@ -47,7 +55,11 @@ def public_status(db: Session = Depends(get_db)):
             "title": s.title,
             "artist": s.artist,
             "duration_ms": s.duration_ms,
+            "spotify_track_id": s.spotify_track_id,
             "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
+            "added_by_role": roles_map.get(s.added_by_user_id) if s.added_by_user_id else None,
+            "privileged": s.added_by_user_id is None,
+            "cover_url": covers.get(s.spotify_track_id),
         }
         for s in songs
     ]
@@ -63,9 +75,43 @@ def public_status(db: Session = Depends(get_db)):
         "total_duration_ms": sum(s.duration_ms for s in songs),
         "next_reset_ts": next_reset,
         "playlist_url": f"https://open.spotify.com/playlist/{playlist_id}",
+        "default_role": default_role_name,
+        "current_track_id": watchdog.get("current_track"),
+        "volume_percent": watchdog.get("volume_percent"),
     }
 
 
 @router.get("/stats")
 def public_stats(db: Session = Depends(get_db)):
     return stats.public_stats(db, _active_event(db))
+
+
+@router.get("/stats/charts")
+def public_stats_charts(db: Session = Depends(get_db)):
+    """Aggregate chart data for the public page: songs per user (no budgets) and adds per day."""
+    from collections import Counter
+
+    event = _active_event(db)
+    if event is None:
+        return {"per_user": [], "adds_per_day": []}
+    songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
+    users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
+    per_user = Counter()
+    minutes = {}
+    for s in songs:
+        if s.added_by_user_id is None:
+            continue
+        name = users.get(s.added_by_user_id, "?")
+        per_user[name] += 1
+        minutes[name] = minutes.get(name, 0) + s.duration_ms // 60000
+    from ..models import AuditLog
+
+    adds = Counter()
+    for a in db.execute(select(AuditLog).where(AuditLog.action.in_(["song_add", "song_add_override"]))).scalars().all():
+        payload = json.loads(a.payload_json)
+        if payload.get("event_id") == event.id:
+            adds[a.ts[:10]] += 1
+    return {
+        "per_user": [{"name": n, "songs": c, "minutes": minutes.get(n, 0)} for n, c in per_user.most_common()],
+        "adds_per_day": [{"day": d, "count": c} for d, c in sorted(adds.items())],
+    }

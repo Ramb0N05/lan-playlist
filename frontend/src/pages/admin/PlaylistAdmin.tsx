@@ -138,13 +138,26 @@ export function PlaylistAdmin() {
           </thead>
           <tbody>
             {p?.songs?.map((s, idx) => (
-              <tr key={s.id} data-testid={`song-row-${s.id}`}>
+              <tr key={s.id} data-testid={`song-row-${s.id}`} className="border-b border-neutral-800 last:border-0">
                 <td>{s.position}</td>
                 <td>{s.title}</td>
                 <td>{s.artist}</td>
                 <td>{formatDuration(s.duration_ms)}</td>
-                <td>{s.added_by ?? "privileged"}</td>
-                <td className="flex flex-wrap gap-1">
+                <td>
+                  {s.privileged ? (
+                    "privileged"
+                  ) : (
+                    <>
+                      {s.added_by}
+                      {s.added_by_role && s.added_by_role !== (p?.songs?.[0]?.default_role ?? "user") && (
+                        <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-song-${s.id}`}>
+                          {s.added_by_role}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </td>
+                <td className="flex flex-wrap gap-1 py-2">
                   <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(1, s.position - 1) })} testId={`up-${s.id}`}>
                     ↑
                   </Button>

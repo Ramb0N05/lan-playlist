@@ -1,14 +1,22 @@
-// ANF-050..053: public start page - status, queue, stats, login button, attributions.
+// ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
+// Polling on this page is max 1 s (current song progress bar).
 import { useState } from "react";
 import { usePollingQuery } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { SpotifyAttribution, SunriseAttribution } from "../components/Attribution";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
+import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
+interface ChartData {
+  per_user: { name: string; songs: number; minutes: number }[];
+  adds_per_day: { day: string; count: number }[];
+}
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
-  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status");
+  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: 1000 });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
+  const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
   const [showSunrise, setShowSunrise] = useState(true);
   const [copied, setCopied] = useState(false);
 
@@ -20,6 +28,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     setCopied(ok);
     if (ok) setTimeout(() => setCopied(false), 2000);
   };
+
+  const progressPct =
+    s?.current && s.current.duration_ms > 0 ? Math.min(100, (s.current.progress_ms / s.current.duration_ms) * 100) : 0;
+
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="public-home">
       <header className="flex items-center justify-between">
@@ -40,6 +52,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               <div data-testid="current-song">
                 Läuft gerade: {s.current.title} – {s.current.artist}
                 {s.current.added_by ? ` (von ${s.current.added_by})` : ""}
+                {" · "}
+                <span data-testid="current-progress">
+                  {formatDuration(s.current.progress_ms)} von {formatDuration(s.current.duration_ms)}
+                </span>
               </div>
             ) : (
               <div>Zurzeit läuft kein Song.</div>
@@ -76,12 +92,58 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
         <h2 className="mb-2 text-lg font-semibold">Warteschlange</h2>
         <ul className="space-y-1 text-sm" data-testid="queue">
           {s?.queue?.length ? (
-            s.queue.map((q) => (
-              <li key={q.position}>
-                {q.position}. {q.title} – {q.artist} ({formatDuration(q.duration_ms)})
-                {q.added_by ? ` – ${q.added_by}` : ""}
-              </li>
-            ))
+            s.queue.map((q) => {
+              const isCurrent = s.current_track_id === q.spotify_track_id && !!s.current;
+              const qProgress =
+                isCurrent && s.current && s.current.duration_ms > 0
+                  ? Math.min(100, (s.current.progress_ms / s.current.duration_ms) * 100)
+                  : 0;
+              return (
+                <li
+                  key={q.position}
+                  data-testid={`queue-item-${q.position}`}
+                  className={`relative flex items-center gap-2 overflow-hidden rounded px-2 py-1 ${
+                    isCurrent ? "font-semibold text-emerald-300" : ""
+                  }`}
+                >
+                  {isCurrent && (
+                    <span
+                      className="absolute inset-y-0 left-0 bg-emerald-800/40"
+                      style={{ width: `${qProgress}%` }}
+                      data-testid="progress-bar"
+                    />
+                  )}
+                  {q.cover_url && (
+                    <img src={q.cover_url} alt="" className="h-8 w-8 rounded object-cover" data-testid={`cover-${q.position}`} />
+                  )}
+                  <span className="relative">
+                    {q.position}. {q.title} – {q.artist} ({formatDuration(q.duration_ms)})
+                    {q.privileged ? (
+                      <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
+                        Privileged
+                      </span>
+                    ) : (
+                      q.added_by && (
+                        <>
+                          {" – "}
+                          {q.added_by}
+                          {q.added_by_role && q.added_by_role !== s.default_role && (
+                            <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
+                              {q.added_by_role}
+                            </span>
+                          )}
+                        </>
+                      )
+                    )}
+                    {isCurrent && (
+                      <span className="ml-1" data-testid={`queue-progress-${q.position}`}>
+                        ({formatDuration(s.current!.progress_ms)} von {formatDuration(s.current!.duration_ms)})
+                      </span>
+                    )}
+                  </span>
+                </li>
+              );
+            })
           ) : (
             <li>Die Warteschlange ist leer.</li>
           )}
@@ -96,6 +158,30 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
           {stats.data?.top_songs?.length ? (
             <div>Top-Songs: {stats.data.top_songs.map((t) => `${t.title} (${t.count}×)`).join(", ")}</div>
           ) : null}
+        </div>
+        <div className="mt-3 grid gap-4 md:grid-cols-2">
+          <div className="h-40" data-testid="chart-public-users">
+            <h3 className="mb-1 text-sm font-semibold">Songs je Nutzer</h3>
+            <ResponsiveContainer>
+              <BarChart data={(charts.data?.per_user ?? []).map((u) => ({ name: u.name, Songs: u.songs }))}>
+                <XAxis dataKey="name" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Bar dataKey="Songs" fill="#10b981" />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="h-40" data-testid="chart-public-days">
+            <h3 className="mb-1 text-sm font-semibold">Zugaben je Tag</h3>
+            <ResponsiveContainer>
+              <BarChart data={(charts.data?.adds_per_day ?? []).map((d) => ({ Tag: d.day, Zugaben: d.count }))}>
+                <XAxis dataKey="Tag" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Bar dataKey="Zugaben" fill="#6366f1" />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </div>
       </Card>
 

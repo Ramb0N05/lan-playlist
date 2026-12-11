@@ -257,7 +257,10 @@ def test_roles_crud_and_protection(client, seeded):
     assert all(admin_role["permissions"].values())
     # role in use cannot be deleted
     assert client.delete("/api/admin/roles/user").status_code == 409
-    # delete works for unused role
+    # default role cannot be deleted either
+    assert client.delete("/api/admin/roles/dj").status_code == 409
+    # set default back to user, then delete dj works
+    assert client.put("/api/admin/roles/user", json={"is_default": True}).status_code == 200
     assert client.delete("/api/admin/roles/dj").status_code == 200
 
 

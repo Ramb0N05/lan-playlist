@@ -14,7 +14,17 @@ logger = logging.getLogger(__name__)
 MPRIS_NAME = "org.mpris.MediaPlayer2.spotify"
 
 
+try:
+    import pydbus  # noqa: F401
+
+    _HAS_PYDBUS = True
+except ImportError:
+    _HAS_PYDBUS = False
+
+
 def _mpris_call(method: str, *args) -> object:
+    if not _HAS_PYDBUS:
+        raise RuntimeError("pydbus not installed (install daemon[linux])")
     from pydbus import SessionBus
 
     bus = SessionBus()
@@ -22,11 +32,19 @@ def _mpris_call(method: str, *args) -> object:
     return getattr(proxy, method)(*args)
 
 
+_warned_missing = set()
+
+
 def _safe(fn, fallback):
     try:
         return fn()
     except Exception as exc:
-        logger.warning("%s failed: %s", getattr(fn, "__name__", "call"), exc)
+        if isinstance(exc, (ImportError, RuntimeError)) and "pydbus" in str(exc):
+            if "pydbus" not in _warned_missing:
+                _warned_missing.add("pydbus")
+                logger.info("pydbus not available - MPRIS control disabled (install daemon[linux])")
+        else:
+            logger.warning("%s failed: %s", getattr(fn, "__name__", "call"), exc)
         return fallback
 
 

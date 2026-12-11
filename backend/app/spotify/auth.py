@@ -94,3 +94,7 @@ async def refresh_access_token(
 ) -> dict:
     """Refresh an access token; raises InvalidGrantError on invalid_grant (ANF-151)."""
     return await client.refresh_token(refresh_token, client_id, client_secret)
+
+
+# shared pending-state store, used by the admin routes and the app-level /callback
+auth_states = AuthState(pending={})

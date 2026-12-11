@@ -84,7 +84,13 @@ export function RolesAdmin() {
                   {r.is_admin_role && <span className="rounded bg-indigo-800 px-1 text-xs">Admin-Rolle (alle Rechte, nicht löschbar)</span>}
                 </span>
                 {!r.is_admin_role && (
-                  <Button variant="danger" onClick={() => deleteRole.mutate(r.name)} disabled={r.user_count > 0} testId={`role-delete-${r.name}`}>
+                  <Button
+                    variant="danger"
+                    onClick={() => deleteRole.mutate(r.name)}
+                    disabled={r.user_count > 0 || r.is_default}
+                    title={r.is_default ? "Standardrolle kann nicht gelöscht werden" : "Rolle löschen"}
+                    testId={`role-delete-${r.name}`}
+                  >
                     Löschen
                   </Button>
                 )}

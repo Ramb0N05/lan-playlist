@@ -124,4 +124,6 @@ async def remove_my_song(song_id: int, user: User = Depends(require_any_user), d
         await remove_song_async(db, _spotify_client(), event, song, await get_valid_token(db, "admin") or "", actor=user, via_user=True)
     except PlaylistError as exc:
         raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
     return {"ok": True}

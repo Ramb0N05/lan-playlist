@@ -1,9 +1,11 @@
-# systemd unit for the LAN-playlist daemon on Linux playback PCs (ANF-100).
-# Install: copy to /etc/systemd/system/lan-playlist-daemon.service, then
-#   systemctl daemon-reload && systemctl enable --now lan-playlist-daemon
+# systemd unit template for the LAN-playlist daemon on Linux playback PCs (ANF-100).
+# install.sh rewrites User= and ExecStart= for the local machine - do not install
+# this template unchanged. Manual alternative:
+#   sudo cp lan-playlist-daemon.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now lan-playlist-daemon
 [Unit]
 Description=LAN-Playlist playback daemon
-After=network.target
+After=network.target sound.target
 
 [Service]
 Type=simple

@@ -94,6 +94,8 @@ def delete_role(name: str, db: Session = Depends(get_db), admin: User = Depends(
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Rolle nicht gefunden"}})
     if role.is_admin_role:
         raise HTTPException(409, {"error": {"code": "protected", "message": "Die Admin-Rolle kann nicht gelöscht werden"}})
+    if role.is_default:
+        raise HTTPException(409, {"error": {"code": "default_role", "message": "Die Standardrolle kann nicht gelöscht werden – zuerst eine andere Rolle als Standard setzen"}})
     users_with_role = db.execute(select(User).where(User.role == name)).first()
     if users_with_role:
         raise HTTPException(409, {"error": {"code": "in_use", "message": "Rolle wird noch von Nutzern verwendet"}})

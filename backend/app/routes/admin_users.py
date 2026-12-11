@@ -71,16 +71,23 @@ def update_user(user_id: int, payload: UserUpdateRequest, db: Session = Depends(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Nutzer nicht gefunden"}})
+    changes: dict = {}
     if payload.password:
         user.password_hash = hash_password(payload.password)
+        changes["password"] = "geändert"  # never log the password itself
     if payload.role is not None:
         role_row = db.get(Role, payload.role)
         if role_row is None:
             raise HTTPException(422, {"error": {"code": "bad_role", "message": "Unbekannte Rolle"}})
+        if user.role != payload.role:
+            changes["role"] = f"{user.role} -> {payload.role}"
         user.role = payload.role
     if payload.display_name is not None:
-        user.display_name = payload.display_name.strip() or None
-    audit.log_action(db, "login_disabled_change", {"updated_user": user.username}, actor_user_id=admin.id)
+        new_dn = payload.display_name.strip() or None
+        if user.display_name != new_dn:
+            changes["display_name"] = new_dn or "(leer)"
+        user.display_name = new_dn
+    audit.log_action(db, "login_disabled_change", {"updated_user": user.username, "changes": changes}, actor_user_id=admin.id)
     db.commit()
     return {"ok": True}
 
