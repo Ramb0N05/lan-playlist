@@ -9,7 +9,10 @@ Command protocol (JSON over HTTP, also documented in README):
   POST /command  {"command": "play", "args": {...}}
   -> {"ok": true, "state": {...}}  or  {"ok": false, "error": {...}}
 
-Commands: play, pause, volume (args {"percent": 0-100}),
+Commands: play, pause, volume (args {"percent": 0-100}, OS mixer axis),
+spotify_volume (args {"percent": 0-100}, client-internal Spotify volume;
+on platforms without a supported mechanism the answer is
+{"ok": false, "error": {"code": "unsupported_platform"}}),
 open_playlist (args {"playlist_uri": "spotify:playlist:{id}"}),
 client_start (args {"playlist_uri": ...}), client_restart,
 list_devices (response: device array with default marking),
@@ -31,7 +34,7 @@ from .version import get_version
 logger = logging.getLogger(__name__)
 
 ALLOWED_COMMANDS = {
-    "play", "pause", "volume", "open_playlist",
+    "play", "pause", "volume", "spotify_volume", "open_playlist",
     "client_start", "client_restart", "list_devices", "set_device",
 }
 
@@ -76,6 +79,10 @@ def create_listener(config, control, devices) -> FastAPI:
                 ok = control.pause()
             elif cmd == "volume":
                 ok = control.set_volume(int(args.get("percent", 50)))
+            elif cmd == "spotify_volume":
+                if not getattr(control, "SPOTIFY_VOLUME_SUPPORTED", False):
+                    return {"ok": False, "error": {"code": "unsupported_platform", "message": "client-internal Spotify volume is not supported on this platform"}}
+                ok = control.set_spotify_volume(int(args.get("percent", 50)))
             elif cmd == "open_playlist":
                 uri = args.get("playlist_uri")
                 ok = _open_playlist(config, uri)

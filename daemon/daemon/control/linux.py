@@ -1,7 +1,9 @@
-"""Linux playback control (ANF-103, ANF-104): MPRIS via pydbus, volume via pactl sink-input (ANF-104).
+"""Linux playback control (ANF-103, ANF-104): MPRIS via pydbus/dbus-python/CLI, volume via pactl sink-input (ANF-104).
 
 MPRIS volume is broken in the Spotify Linux client and must NOT be used;
-the OS mixer axis is pactl.
+the OS mixer axis is pactl. There is no reliable documented mechanism for a
+client-internal Spotify volume distinct from the stream volume on Linux, so
+MOD-020 reports "unsupported_platform" here (see listener).
 """
 
 from __future__ import annotations
@@ -13,6 +15,11 @@ import subprocess
 logger = logging.getLogger(__name__)
 
 MPRIS_NAME = "org.mpris.MediaPlayer2.spotify"
+
+# MOD-020: MPRIS Volume is broken in the Spotify Linux client (documented in
+# the Spotify community and ArchWiki MPRIS page), and no other reliable
+# mechanism for the client-internal volume exists on Linux -> unsupported
+SPOTIFY_VOLUME_SUPPORTED = False
 
 
 try:
@@ -168,6 +175,14 @@ def set_volume(percent: int) -> bool:
         return False
 
     return _safe(_do, False)
+
+
+def set_spotify_volume(percent: int) -> bool:
+    """MOD-020: client-internal Spotify volume. Not supported on Linux - MPRIS
+    Volume is broken in the Spotify client; the audible client level is the
+    pactl sink-input (covered by set_volume)."""
+    logger.info("spotify_volume unsupported on Linux (MPRIS Volume broken in the Spotify client)")
+    return False
 
 
 def get_state() -> dict:

@@ -168,3 +168,56 @@ def test_monitoring_current_track_source_web_api_on_stale_report(client, mdb):
     ct = body["current_track"]
     assert ct["source"] == "web_api"  # MOD-010
     assert ct["id"] == "t9" and ct["title"] == "Anderer" and ct["position_ms"] == 777
+
+
+# --- MOD-020: daemon route forwards spotify_volume to the listener ---
+
+
+def test_daemon_route_forwards_spotify_volume(client, mdb, monkeypatch):
+    device = PlaybackDevice(
+        name="pc", device_token_hash=playback_svc.hash_token("tok"),
+        last_seen=to_iso(datetime.now(timezone.utc)), listener_address="10.0.0.9:9753",
+        spotify_process_status="running", restart_on_exit=1, created_at=to_iso(datetime.now(timezone.utc)),
+    )
+    mdb.add(device)
+    mdb.commit()
+    playback_svc.remember_device_token(device.id, "tok")
+
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "state": {"action": "spotify_volume"}}
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["json"] = json
+            return FakeResponse()
+
+    import app.services.playback as pb
+
+    monkeypatch.setattr(pb.httpx, "AsyncClient", FakeClient)
+    _login_admin(client)
+    r = client.post(f"/api/admin/playback/daemon/{device.id}/spotify_volume", json={"args": {"percent": 65}})
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert captured["url"] == "http://10.0.0.9:9753/command"
+    assert captured["json"] == {"command": "spotify_volume", "args": {"percent": 65}}  # MOD-020
+
+
+def test_daemon_route_rejects_unknown_action(client, mdb):
+    _login_admin(client)
+    r = client.post("/api/admin/playback/daemon/1/not_a_command", json={})
+    assert r.status_code == 422

@@ -36,7 +36,7 @@ async def webapi_control(action: str, payload: dict | None = None, db: Session =
 
 @router.post("/playback/daemon/{device_id}/{action}")
 async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
-    if action not in ("play", "pause", "volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device"):
+    if action not in ("play", "pause", "volume", "spotify_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device"):
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
     result = await daemon_action(db, device_id, action, admin.id, payload.get("args") if payload else None)
     return result

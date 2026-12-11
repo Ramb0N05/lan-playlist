@@ -22,6 +22,7 @@ export function MonitoringAdmin() {
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   const [webVolume, setWebVolume] = useState(50);
   const [daemonVolume, setDaemonVolume] = useState(50);
+  const [volumeChannel, setVolumeChannel] = useState<"webapi" | "daemon_os" | "daemon_spotify">("webapi");
   const [selectedDevice, setSelectedDevice] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [newDeviceName, setNewDeviceName] = useState("");
@@ -117,12 +118,32 @@ export function MonitoringAdmin() {
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/next", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-next">Skip</Button>
             </div>
             <div className="mt-2">
-              <label className="text-sm">Lautstärke (Web-API-Achse / Spotify-Connect): {webVolume} %</label>
+              <label className="text-sm" htmlFor="volume-channel">Lautstärke-Kanal:</label>
+              <Select
+                id="volume-channel"
+                value={volumeChannel}
+                onChange={(e) => setVolumeChannel(e.target.value as typeof volumeChannel)}
+                data-testid="volume-channel"
+              >
+                <option value="webapi">Web API (Spotify-Connect)</option>
+                <option value="daemon_os">Daemon – OS-Lautstärke</option>
+                <option value="daemon_spotify">Daemon – Spotify-intern</option>
+              </Select>
+            </div>
+            <div className="mt-2">
+              <label className="text-sm">Lautstärke ({volumeChannel === "webapi" ? "Web-API-Achse / Spotify-Connect" : volumeChannel === "daemon_os" ? "Daemon-Achse / OS-Mixer" : "Daemon-Achse / Spotify-intern"}): {volumeChannel === "webapi" ? webVolume : daemonVolume} %</label>
               <input
-                type="range" min={0} max={100} value={webVolume}
+                type="range" min={0} max={100} value={volumeChannel === "webapi" ? webVolume : daemonVolume}
                 data-testid="volume-webapi"
-                onChange={(e) => setWebVolume(Number(e.target.value))}
-                onMouseUp={() => run.mutate({ path: "/api/admin/playback/webapi/volume", body: { args: { percent: webVolume, device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })}
+                onChange={(e) => (volumeChannel === "webapi" ? setWebVolume : setDaemonVolume)(Number(e.target.value))}
+                onMouseUp={() => {
+                  if (volumeChannel === "webapi") {
+                    run.mutate({ path: "/api/admin/playback/webapi/volume", body: { args: { percent: webVolume, device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } });
+                  } else {
+                    run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/${volumeChannel === "daemon_os" ? "volume" : "spotify_volume"}`, body: { args: { percent: daemonVolume } } });
+                  }
+                }}
+                disabled={volumeChannel !== "webapi" && !daemonOnline}
                 className="w-full"
               />
             </div>
@@ -137,12 +158,11 @@ export function MonitoringAdmin() {
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_restart` })} disabled={!daemonOnline} testId="daemon-client-restart">Client neu starten</Button>
             </div>
             <div className="mt-2">
-              <label className="text-sm">Lautstärke (Daemon-Achse / OS-Mixer): {daemonVolume} %</label>
               <input
                 type="range" min={0} max={100} value={daemonVolume}
                 data-testid="volume-daemon"
                 onChange={(e) => setDaemonVolume(Number(e.target.value))}
-                onMouseUp={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/volume`, body: { args: { percent: daemonVolume } } })}
+                onMouseUp={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/${volumeChannel === "daemon_spotify" ? "spotify_volume" : "volume"}`, body: { args: { percent: daemonVolume } } })}
                 disabled={!daemonOnline}
                 className="w-full"
               />

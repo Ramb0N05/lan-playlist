@@ -339,6 +339,10 @@ def main() -> int:
             assert "Web API" in web and "Play" in web and "Pause" in web
             assert "Daemon" in daemon
             assert has("volume-webapi") and has("volume-daemon")
+            assert has("volume-channel")  # MOD-020: volume channel selection
+            channel = driver.find_element(By.CSS_SELECTOR, "[data-testid='volume-channel']")
+            labels = [o.text for o in channel.find_elements(By.TAG_NAME, "option")]
+            assert any("Web API" in l for l in labels) and any("OS-Lautst" in l for l in labels) and any("Spotify-intern" in l for l in labels)
             assert has("device-dropdown")
             assert has("device-token-box") and has("register-device")
             assert "Keine Abweichungen" in driver.page_source or "watchdog-warnings" in driver.page_source
