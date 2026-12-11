@@ -200,7 +200,15 @@ def test_device_heartbeat_auth(client, api_db, seeded):
     api_db.commit()
     r = client.post("/api/device/heartbeat", json={}, headers={"X-Device-Token": "wrong"})
     assert r.status_code == 401
+    # light beat without playback field is rejected (PLA-023)
     r = client.post("/api/device/heartbeat", json={"spotify_process_status": "running", "listener_address": "192.168.1.5:9753"}, headers={"X-Device-Token": "secret-token"})
+    assert r.status_code == 422
+    # light beat with playback but without heavy fields asks for the heavy payload via 409
+    r = client.post("/api/device/heartbeat", json={"spotify_process_status": "running", "playback": {"playing": True, "title": "T", "artist": "A", "position_ms": 5}, "listener_address": "192.168.1.5:9753"}, headers={"X-Device-Token": "secret-token"})
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "heavy_payload_requested"
+    # full beat accepted
+    r = client.post("/api/device/heartbeat", json={"spotify_process_status": "running", "playback": {"playing": True, "title": "T", "artist": "A", "position_ms": 5}, "listener_address": "192.168.1.5:9753", "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}], "default_device": "d1"}, headers={"X-Device-Token": "secret-token"})
     assert r.status_code == 200
     dev = api_db.execute(select(PlaybackDevice)).scalars().first()
     assert dev.listener_address == "192.168.1.5:9753"

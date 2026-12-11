@@ -24,10 +24,23 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     device = db.execute(select(PlaybackDevice).where(PlaybackDevice.device_token_hash == token_hash)).scalar_one_or_none()
     if device is None:
         raise HTTPException(401, {"error": {"code": "bad_token", "message": "Device-Token ungültig (ANF-080)"}})
+    if "playback" not in payload:
+        raise HTTPException(422, {"error": {"code": "missing_playback", "message": "Heartbeat ohne playback-Feld (leichtes Payload muss playback enthalten)"}})
     device.last_seen = utcnow_iso()
     device.spotify_process_status = payload.get("spotify_process_status")
-    device.last_report_json = json.dumps(payload, ensure_ascii=False)
+    # keep-last-known: heavy fields missing from a light beat keep their last values
+    previous: dict = {}
+    if device.last_report_json:
+        try:
+            previous = json.loads(device.last_report_json)
+        except Exception:
+            previous = {}
+    merged = {**previous, **payload}
+    device.last_report_json = json.dumps(merged, ensure_ascii=False)
     if payload.get("listener_address"):
         device.listener_address = payload["listener_address"]
     db.commit()
+    if "audio_devices" not in merged:
+        # ask the daemon for the heavy payload on its next beat
+        raise HTTPException(409, {"error": {"code": "heavy_payload_requested", "message": "Schweres Payload (audio_devices) anfordern"}})
     return {"ok": True, "server_time": utcnow_iso()}

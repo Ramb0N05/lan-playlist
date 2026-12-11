@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import AppSetting, Event, PlaybackDevice, SpotifyAccount, TrackCache
+from ..models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount, TrackCache
 from ..timeutil import parse_iso, utcnow_iso
 from . import audit
 
@@ -183,6 +183,134 @@ _runtime_tokens: dict[int, str] = {}
 
 def remember_device_token(device_id: int, plain: str) -> None:
     _runtime_tokens[device_id] = plain
+
+
+def daemon_freshness_threshold_sec() -> float:
+    """Daemon report counts as fresh within max(3 * heartbeat_expected_interval_sec, 5 s)."""
+    from ..config import get_settings
+
+    expected = get_settings().heartbeat_expected_interval_sec
+    return max(3 * expected, 5.0)
+
+
+def _norm_text(value) -> str:
+    return " ".join(str(value or "").lower().split())
+
+
+def match_daemon_track(db: Session, event_id: int | None, title, artist, watchdog_track_id: str | None = None) -> Song | None:
+    """Assign a daemon report (title/artist, no Spotify id) to a song of the active event.
+
+    Exactly one normalized match -> that song; multiple matches -> prefer the one whose
+    spotify_track_id equals watchdog_last.current_track, else the lowest playlist
+    position; no match -> None (no queue entry highlighted).
+    """
+    if event_id is None:
+        return None
+    songs = db.execute(select(Song).where(Song.event_id == event_id)).scalars().all()
+    matches = [s for s in songs if _norm_text(s.title) == _norm_text(title) and _norm_text(s.artist) == _norm_text(artist)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        for s in matches:
+            if watchdog_track_id and s.spotify_track_id == watchdog_track_id:
+                return s
+        return min(matches, key=lambda s: (s.position_in_playlist, s.id))
+    return None
+
+
+def resolve_track_db(db: Session, track_id: str | None) -> dict | None:
+    """DB-only track resolution (Song -> TrackCache); never calls the Spotify API."""
+    if not track_id:
+        return None
+    song = db.execute(select(Song).where(Song.spotify_track_id == track_id)).scalars().first()
+    if song is not None:
+        return {
+            "title": song.title,
+            "artist": song.artist,
+            "spotify_track_id": song.spotify_track_id,
+            "duration_ms": song.duration_ms,
+            "position": song.position_in_playlist,
+            "added_by_user_id": song.added_by_user_id,
+            "cover_url": None,
+        }
+    cache = db.get(TrackCache, track_id)
+    if cache is None:
+        return None
+    return {
+        "title": cache.title,
+        "artist": cache.artist,
+        "spotify_track_id": cache.spotify_track_id,
+        "duration_ms": cache.duration_ms,
+        "position": 0,
+        "added_by_user_id": None,
+        "cover_url": cache.cover_url,
+    }
+
+
+def build_current_playback_state(db: Session, now=None) -> dict:
+    """Merge the two playback sources (PLA-020): a fresh daemon report wins, otherwise
+    the watchdog snapshot (web API) is the fallback. Never calls the Spotify API."""
+    from datetime import datetime, timezone
+
+    now = now or datetime.now(timezone.utc)
+    event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    watchdog_raw = db.get(AppSetting, "watchdog_last")
+    watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
+    device = db.execute(select(PlaybackDevice)).scalars().first()
+    threshold = daemon_freshness_threshold_sec()
+    daemon_playback = None
+    daemon_stale = False
+    observed_at = None
+    if device is not None and device.last_seen and device.last_report_json:
+        try:
+            report = json.loads(device.last_report_json)
+        except Exception:
+            report = {}
+        playback = report.get("playback") or {}
+        age = (now - parse_iso(device.last_seen)).total_seconds()
+        if playback.get("title") and age <= threshold:
+            daemon_playback = playback
+            observed_at = device.last_seen
+        elif playback.get("title"):
+            daemon_stale = True
+    if daemon_playback is not None:
+        song = match_daemon_track(
+            db, event.id if event else None, daemon_playback.get("title"), daemon_playback.get("artist"), watchdog.get("current_track")
+        )
+        track_id = song.spotify_track_id if song else None
+        cache = db.get(TrackCache, track_id) if track_id else None
+        return {
+            "track_id": track_id,
+            "title": daemon_playback.get("title"),
+            "artist": daemon_playback.get("artist"),
+            "duration_ms": song.duration_ms if song else None,
+            "position": song.position_in_playlist if song else 0,
+            "added_by_user_id": song.added_by_user_id if song else None,
+            "cover_url": cache.cover_url if cache else None,
+            "position_ms": daemon_playback.get("position_ms"),
+            "is_playing": bool(daemon_playback.get("playing")),
+            "paused": not daemon_playback.get("playing"),
+            "observed_at": observed_at,
+            "source": "daemon",
+            "stale": False,
+        }
+    track_id = watchdog.get("current_track")
+    resolved = resolve_track_db(db, track_id)
+    return {
+        "track_id": track_id if resolved else None,
+        "title": resolved["title"] if resolved else None,
+        "artist": resolved["artist"] if resolved else None,
+        "duration_ms": resolved["duration_ms"] if resolved else None,
+        "position": resolved["position"] if resolved else 0,
+        "added_by_user_id": resolved["added_by_user_id"] if resolved else None,
+        "cover_url": resolved["cover_url"] if resolved else None,
+        "position_ms": watchdog.get("progress_ms", 0),
+        "is_playing": bool(watchdog.get("playing")),
+        "paused": bool(watchdog.get("paused")),
+        "observed_at": watchdog.get("ts"),
+        "source": "web_api",
+        "stale": daemon_stale,
+    }
 
 
 async def resolve_current_track(db: Session, track_id: str | None) -> dict | None:
