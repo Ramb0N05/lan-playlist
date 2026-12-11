@@ -11,13 +11,14 @@ export function PlaylistAdmin() {
   const view = usePollingQuery<PlaylistView>(["admin-playlist"], "/api/admin/playlist");
   const users = usePollingQuery<{ users: AdminUser[] }>(["admin-users"], "/api/admin/users");
   const [link, setLink] = useState("");
-  const [privileged, setPrivileged] = useState(false);
+  // MOD-367: single select, always visible; "privileged" is one option among the users
+  const [assignedUser, setAssignedUser] = useState("");
+  const privileged = assignedUser === "privileged";
   const [assignUser, setAssignUser] = useState<Record<number, string>>({});
   const [comment, setComment] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [lastError, setLastError] = useState<{ code: string; message: string } | null>(null);
   const [overrideComment, setOverrideComment] = useState("");
-  const [assignedUser, setAssignedUser] = useState("");
 
   // steps the admin/playlist_manager may override individually (ANF-034/036)
   const OVERRIDABLE = new Set(["add_after_sunrise", "latest_add_time", "gaming_required", "duplicate", "max_song_min", "budget"]);
@@ -77,23 +78,19 @@ export function PlaylistAdmin() {
         )}
         <div className="flex flex-wrap items-center gap-2">
           <Input placeholder="Track-Link oder ID" value={link} onChange={(e) => setLink(e.target.value)} data-testid="admin-link" />
-          <label className="flex items-center gap-1 text-sm">
-            <input type="checkbox" checked={privileged} onChange={(e) => setPrivileged(e.target.checked)} data-testid="privileged-toggle" />
-            privileged (kein Nutzerbudget, keine Gaming-Session nötig)
-          </label>
-          {!privileged && (
-            <Select value={assignedUser} onChange={(e) => setAssignedUser(e.target.value)} data-testid="add-user-select">
-              <option value="">Nutzer wählen…</option>
-              {users.data?.users?.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.display_name || u.username}
-                </option>
-              ))}
-            </Select>
-          )}
+          {/* MOD-367: exactly one select, always visible; the privileged option replaces the old checkbox */}
+          <Select value={assignedUser} onChange={(e) => setAssignedUser(e.target.value)} data-testid="add-user-select">
+            <option value="">Nutzer wählen…</option>
+            {users.data?.users?.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.display_name || u.username}
+              </option>
+            ))}
+            <option value="privileged">privileged (kein Nutzerbudget, keine Gaming-Session nötig)</option>
+          </Select>
           <Button
             onClick={() => addSong.mutate({ link, privileged, added_by_user_id: privileged ? null : Number(assignedUser) })}
-            disabled={!link || (!privileged && !assignedUser)}
+            disabled={!link || !assignedUser}
             testId="admin-add"
           >
             Hinzufügen
@@ -157,7 +154,7 @@ export function PlaylistAdmin() {
                     </>
                   )}
                 </td>
-                <td className="flex flex-wrap gap-1 py-2">
+                <td className="flex flex-wrap gap-2 py-2">
                   <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(1, s.position - 1) })} testId={`up-${s.id}`}>
                     ↑
                   </Button>

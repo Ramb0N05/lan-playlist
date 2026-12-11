@@ -180,92 +180,101 @@ export function EventAdmin() {
         <h2 className="mb-2 text-lg font-semibold" data-testid="event-card-title">
           {activeEvent ? "Veranstaltung bearbeiten" : "Veranstaltung anlegen"}
         </h2>
-        <div className="grid gap-2 md:grid-cols-2" data-testid="event-form">
-          <label className="space-y-1 text-sm">
-            <span>Name</span>
-            <Input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Startdatum</span>
-            <Input type="datetime-local" placeholder="Startdatum" value={form.start_ts} onChange={(e) => setForm({ ...form, start_ts: e.target.value })} data-testid="event-start" />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Enddatum</span>
-            <Input type="datetime-local" placeholder="Enddatum" value={form.end_ts} onChange={(e) => setForm({ ...form, end_ts: e.target.value })} data-testid="event-end" />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Spätester Zugabetermin (optional)</span>
-            <Input placeholder="Spätester Zugabetermin (optional)" value={form.latest_add_time} onChange={(e) => setForm({ ...form, latest_add_time: e.target.value })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Spotify-Playlist-ID oder Link</span>
-            <Input placeholder="Spotify-Playlist-ID oder Link" value={form.active_playlist_id} onChange={(e) => setForm({ ...form, active_playlist_id: e.target.value })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Breitengrad</span>
+        {/* MOD-368: two-column grid - labels in a max-content column, fields aligned in column 2;
+            mobile stays single-column (label above field via contents); toggles span both columns */}
+        <div className="grid gap-2 md:grid-cols-[max-content_1fr]" data-testid="event-form">
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-name">Name</label>
+            <Input id="event-name" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-start">Startdatum</label>
+            <Input id="event-start" type="datetime-local" placeholder="Startdatum" value={form.start_ts} onChange={(e) => setForm({ ...form, start_ts: e.target.value })} data-testid="event-start" />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-end">Enddatum</label>
+            <Input id="event-end" type="datetime-local" placeholder="Enddatum" value={form.end_ts} onChange={(e) => setForm({ ...form, end_ts: e.target.value })} data-testid="event-end" />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-latest-add">Spätester Zugabetermin (optional)</label>
+            <Input id="event-latest-add" placeholder="Spätester Zugabetermin (optional)" value={form.latest_add_time} onChange={(e) => setForm({ ...form, latest_add_time: e.target.value })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-playlist">Spotify-Playlist-ID oder Link</label>
+            <Input id="event-playlist" placeholder="Spotify-Playlist-ID oder Link" value={form.active_playlist_id} onChange={(e) => setForm({ ...form, active_playlist_id: e.target.value })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-lat">Breitengrad</label>
             <Input
+              id="event-lat"
               type="number"
               step="0.0001"
               placeholder="Breitengrad"
               value={form.location_lat}
               onChange={(e) => setForm({ ...form, location_lat: round4(e.target.value) })}
             />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Längengrad</span>
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-lng">Längengrad</label>
             <Input
+              id="event-lng"
               type="number"
               step="0.0001"
               placeholder="Längengrad"
               value={form.location_lng}
               onChange={(e) => setForm({ ...form, location_lng: round4(e.target.value) })}
             />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>IANA-Zeitzone</span>
-            <Select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} data-testid="timezone-select">
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="timezone-select">IANA-Zeitzone</label>
+            <Select id="timezone-select" value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} data-testid="timezone-select">
               {TIMEZONES.map((tz) => (
                 <option key={tz} value={tz}>{tz}</option>
               ))}
             </Select>
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Budget Tag 1 (Min)</span>
-            <Input type="number" placeholder="Budget Tag 1 (Min)" value={form.budget_day1_min} onChange={(e) => setForm({ ...form, budget_day1_min: Number(e.target.value) })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Budget Folgetage (Min)</span>
-            <Input type="number" placeholder="Budget Folgetage (Min)" value={form.budget_following_days_min} onChange={(e) => setForm({ ...form, budget_following_days_min: Number(e.target.value) })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Max. Songlänge (Min)</span>
-            <Input type="number" placeholder="Max. Songlänge (Min)" value={form.max_song_min} onChange={(e) => setForm({ ...form, max_song_min: Number(e.target.value) })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Bonus min (Min)</span>
-            <Input type="number" placeholder="Bonus min (Min)" value={form.bonus_min_min} onChange={(e) => setForm({ ...form, bonus_min_min: Number(e.target.value) })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Bonus max (Min)</span>
-            <Input type="number" placeholder="Bonus max (Min)" value={form.bonus_max_min} onChange={(e) => setForm({ ...form, bonus_max_min: Number(e.target.value) })} />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Budget-Reset-Modus</span>
-            <Select value={form.budget_reset_mode} onChange={(e) => setForm({ ...form, budget_reset_mode: e.target.value })} data-testid="reset-mode">
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-budget-day1">Budget Tag 1 (Min)</label>
+            <Input id="event-budget-day1" type="number" placeholder="Budget Tag 1 (Min)" value={form.budget_day1_min} onChange={(e) => setForm({ ...form, budget_day1_min: Number(e.target.value) })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-budget-following">Budget Folgetage (Min)</label>
+            <Input id="event-budget-following" type="number" placeholder="Budget Folgetage (Min)" value={form.budget_following_days_min} onChange={(e) => setForm({ ...form, budget_following_days_min: Number(e.target.value) })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-max-song">Max. Songlänge (Min)</label>
+            <Input id="event-max-song" type="number" placeholder="Max. Songlänge (Min)" value={form.max_song_min} onChange={(e) => setForm({ ...form, max_song_min: Number(e.target.value) })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-bonus-min">Bonus min (Min)</label>
+            <Input id="event-bonus-min" type="number" placeholder="Bonus min (Min)" value={form.bonus_min_min} onChange={(e) => setForm({ ...form, bonus_min_min: Number(e.target.value) })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="event-bonus-max">Bonus max (Min)</label>
+            <Input id="event-bonus-max" type="number" placeholder="Bonus max (Min)" value={form.bonus_max_min} onChange={(e) => setForm({ ...form, bonus_max_min: Number(e.target.value) })} />
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="reset-mode">Budget-Reset-Modus</label>
+            <Select id="reset-mode" value={form.budget_reset_mode} onChange={(e) => setForm({ ...form, budget_reset_mode: e.target.value })} data-testid="reset-mode">
               <option value="additive">additiv (Rest bleibt erhalten)</option>
               <option value="hard_bonus_lost">hart, Bonus verfällt</option>
               <option value="hard_bonus_kept">hart, Bonus bleibt</option>
             </Select>
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Sonnenaufgangs-Quelle</span>
-            <Select value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source">
+          </div>
+          <div className="contents">
+            <label className="text-sm" htmlFor="sunrise-source">Sonnenaufgangs-Quelle</label>
+            <Select id="sunrise-source" value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source">
               <option value="api">api (sunrise-sunset.org)</option>
               <option value="local">lokal (astral)</option>
             </Select>
-          </label>
-          <Toggle checked={form.add_after_sunrise} onChange={(v) => setForm({ ...form, add_after_sunrise: v })} label="Zugaben erst nach Sonnenaufgang" testId="add-after-sunrise" />
-          <Toggle checked={form.gaming_required} onChange={(v) => setForm({ ...form, gaming_required: v })} label="Gaming-Session erforderlich" testId="gaming-required" />
+          </div>
+          {/* MOD-368: each toggle gets its own full-width row */}
+          <div className="md:col-span-2">
+            <Toggle checked={form.add_after_sunrise} onChange={(v) => setForm({ ...form, add_after_sunrise: v })} label="Zugaben erst nach Sonnenaufgang" testId="add-after-sunrise" />
+          </div>
+          <div className="md:col-span-2">
+            <Toggle checked={form.gaming_required} onChange={(v) => setForm({ ...form, gaming_required: v })} label="Gaming-Session erforderlich" testId="gaming-required" />
+          </div>
         </div>
         <div className="mt-2">
           <Button
@@ -294,7 +303,17 @@ export function EventAdmin() {
             <li key={e.id} className="flex items-center justify-between gap-2">
               <span>
                 {/* MOD-356: playlist name (cached server-side), id only as fallback; link opens Spotify in a new tab */}
-                {e.name} ({e.status}) – Playlist{" "}
+                {e.name}{" "}
+                {/* MOD-369: status as colored badge instead of parenthesized plain text */}
+                <span
+                  data-testid={`event-status-badge-${e.id}`}
+                  className={`rounded px-1 text-xs ${
+                    e.status === "active" ? "bg-emerald-800" : e.status === "finished" ? "bg-amber-800" : e.status === "archived" ? "bg-indigo-800" : "bg-neutral-800"
+                  }`}
+                >
+                  {e.status}
+                </span>{" "}
+                – Playlist{" "}
                 <a
                   href={`https://open.spotify.com/playlist/${e.active_playlist_id}`}
                   target="_blank"
@@ -305,7 +324,7 @@ export function EventAdmin() {
                   {e.active_playlist_name || e.active_playlist_id}
                 </a>
               </span>
-              <span className="flex gap-1">
+              <span className="flex gap-2">
                 {e.status === "active" && (
                   <Button variant="ghost" onClick={() => finish.mutate(e.id)} testId={`finish-${e.id}`}>
                     Abschließen
@@ -352,7 +371,7 @@ export function EventAdmin() {
                     ? `autorisiert (${info.spotify_display_name || info.spotify_user_id || "unbekannt"}${info.spotify_email ? `, ${info.spotify_email}` : ""}) am ${info.authorized_at}`
                     : "nicht autorisiert"}
                 </span>
-                <span className="flex gap-1">
+                <span className="flex gap-2">
                   <Button onClick={() => startAuth.mutate(account)} testId={`reauth-${account}`}>
                     Re-Auth
                   </Button>

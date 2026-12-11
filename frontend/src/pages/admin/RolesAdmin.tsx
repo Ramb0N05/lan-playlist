@@ -58,7 +58,7 @@ export function RolesAdmin() {
             Anlegen
           </Button>
         </div>
-        <div className="mt-2 grid gap-1 md:grid-cols-2" data-testid="role-create-perms">
+        <div className="mt-2 grid gap-2 md:grid-cols-2" data-testid="role-create-perms">
           {allPerms.map((p) => (
             <label key={p} className="flex items-center gap-2 text-sm">
               <input
@@ -112,7 +112,7 @@ export function RolesAdmin() {
                 )}
               </div>
               {!r.is_admin_role && (
-                <div className="grid gap-1 md:grid-cols-2">
+                <div className="grid gap-2 md:grid-cols-2">
                   {allPerms.map((p) => (
                     <label key={p} className="flex items-center gap-2 text-xs">
                       <input
