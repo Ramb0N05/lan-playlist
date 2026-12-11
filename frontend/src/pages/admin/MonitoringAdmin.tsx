@@ -82,7 +82,8 @@ export function MonitoringAdmin() {
         <div className="space-y-1 text-sm" data-testid="monitoring-status">
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
           <div data-testid="monitoring-current-track">
-            Aktuell gespielt: {m?.current_track?.title ? `${m.current_track.title} – ${m.current_track.artist}` : m?.watchdog?.current_track ?? "–"}
+            {/* MOD-200: title/artist only from the merged playback state, never a raw track id */}
+            Aktuell gespielt: {m?.current_track?.title ? `${m.current_track.title} – ${m.current_track.artist}` : "Zurzeit läuft kein Song"}
             {(m?.watchdog as any)?.active_device_name && (
               <span data-testid="monitoring-device-name"> · auf „{(m?.watchdog as any).active_device_name}“</span>
             )}
@@ -93,7 +94,7 @@ export function MonitoringAdmin() {
             </div>
           )}
           <div>Spotify-Prozess: {device?.spotify_process_status ?? "unbekannt"}</div>
-          <div>Wiedergabe läuft: {m?.watchdog?.playing ? "ja" : "nein"}</div>
+          <div data-testid="monitoring-playing">Wiedergabe läuft: {m?.current_track?.is_playing ? "ja" : "nein"}</div>
           {m?.watchdog?.warnings?.length ? (
             <ul className="text-amber-400" data-testid="watchdog-warnings">
               {m.watchdog.warnings.map((w, i) => (
