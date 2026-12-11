@@ -48,7 +48,7 @@ def list_events(db: Session = Depends(get_db), admin: User = Depends(require_per
 
 
 @router.post("/events", status_code=201)
-def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+async def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     _validate_event_times(payload.start_ts, payload.end_ts)
     if not payload.timezone or payload.location_lat is None or payload.location_lng is None:
         raise HTTPException(422, {"error": {"code": "missing_fields", "message": "Zeitzone und Koordinaten sind Pflicht (ANF-001)"}})
@@ -93,6 +93,19 @@ def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), adm
     db.add(config)
     audit.log_action(db, "config_change", {"event_id": event.id, "created": True}, actor_user_id=admin.id)
     db.commit()
+    # import existing playlist contents (external playlist may be non-empty)
+    try:
+        from ..services.playback import get_valid_token
+        from ..services.playlist import sync_playlist_from_spotify
+        from ..spotify.client import SpotifyClient
+
+        token = await get_valid_token(db, "admin", SpotifyClient())
+        if token:
+            await sync_playlist_from_spotify(db, SpotifyClient(), event, token)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("lan-playlist").warning("initial playlist sync failed: %s", exc)
     return {"id": event.id, "status": event.status}
 
 

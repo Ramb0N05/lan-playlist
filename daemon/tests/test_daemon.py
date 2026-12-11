@@ -182,3 +182,32 @@ async def test_heartbeat_posts_to_app_with_token():
     assert captured["url"] == "http://app.test/api/device/heartbeat"
     assert captured["token"] == "test-token"
     assert "listener_address" in captured["body"]  # ANF-107
+
+
+def test_config_from_toml(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        'app_url = "http://app.test:8000"\n'
+        'device_token = "toml-token"\n'
+        'spotify_executable_path = "/usr/bin/spotify"\n'
+        'restart_on_exit = true\n'
+        'listener_port = 9999\n'
+        'heartbeat_interval_sec = 15\n'
+    )
+    monkeypatch.setenv("DAEMON_CONFIG", str(cfg_file))
+    monkeypatch.delenv("DAEMON_APP_URL", raising=False)
+    monkeypatch.delenv("DAEMON_DEVICE_TOKEN", raising=False)
+    cfg = DaemonConfig.from_env()
+    assert cfg.app_url == "http://app.test:8000"
+    assert cfg.device_token == "toml-token"
+    assert cfg.listener_port == 9999
+    assert cfg.heartbeat_interval_sec == 15
+    assert cfg.restart_on_exit is True
+
+
+def test_config_env_fallback_still_works(monkeypatch):
+    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
+    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "env-token")
+    cfg = DaemonConfig.from_env()
+    assert cfg.device_token == "env-token"

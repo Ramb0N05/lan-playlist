@@ -9,9 +9,12 @@ action is logged as a new entry with revert_of_id set (ANF-132, ANF-134).
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger("lan-playlist.audit")
 
 from ..models import AuditLog
 from ..timeutil import utcnow_iso
@@ -55,6 +58,7 @@ def log_action(
     )
     db.add(entry)
     db.flush()
+    logger.info("audit action=%s actor=%s payload=%s", action, actor_user_id, json.dumps(payload, ensure_ascii=False)[:500])
     return entry
 
 

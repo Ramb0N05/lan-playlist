@@ -139,7 +139,8 @@ def test_event_window_not_overridable(db, event, user):
 
 
 def test_privileged_add_skips_gaming_and_budget(db, event, user):
-    # privileged songs carry no user state: gaming_required and budget must not fire (ANF-038)
+    # privileged songs carry no user state: gaming_required and budget must not fire,
+    # but duplicate and max_song_min still apply (duplicates stay overridable)
     cfg = db.get(EventConfig, event.id)
     cfg.gaming_required = 1
     cfg.max_song_min = 20
@@ -149,6 +150,11 @@ def test_privileged_add_skips_gaming_and_budget(db, event, user):
         track_duration_ms=15 * 60_000, duplicate=False,
     )
     assert run_chain(db, ctx) == []
+    dup = ChainContext(event=event, config=cfg, state=None, track_duration_ms=1000, duplicate=True)
+    with pytest.raises(ChainViolation) as exc:
+        run_chain(db, dup)
+    assert exc.value.step == "duplicate"
+    assert run_chain(db, dup, overrides={"duplicate"}) == ["duplicate"]
 
 
 def test_admin_override_of_gaming_and_budget(db, event, user):

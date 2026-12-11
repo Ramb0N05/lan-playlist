@@ -64,21 +64,29 @@ Linux (systemd):
 ```bash
 # single command, no sudo pip: creates a user-owned venv and installs the daemon
 ./daemon/install.sh
-# then the remaining manual steps:
-#   1. edit the config /etc/lan-playlist-daemon.env:
-#        DAEMON_APP_URL=http://<server-lan-ip>:8000
-#        DAEMON_DEVICE_TOKEN=<token from AdminUI>
-#        DAEMON_SPOTIFY_EXECUTABLE_PATH=/usr/bin/spotify
-#        DAEMON_RESTART_ON_EXIT=1
-#        DAEMON_LISTENER_PORT=9753
-#   2. install + enable the systemd unit (the script prints the exact commands):
-#        sudo systemctl daemon-reload
-#        sudo systemctl enable --now lan-playlist-daemon
+# The installer also writes a TOML config template if none exists
+# (root: /etc/lan-playlist-daemon/config.toml, otherwise
+#  ~/.config/lan-playlist-daemon/config.toml) and points the unit's
+#  DAEMON_CONFIG at it. Edit it:
+#    app_url = "http://<server-lan-ip>:8000"
+#    device_token = "<token from AdminUI>"
+#    spotify_executable_path = "/usr/bin/spotify"
+#    restart_on_exit = true
+#    listener_port = 9753
+# then enable the service (the script prints the exact commands):
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now lan-playlist-daemon
+# Uninstall: ./daemon/install.sh uninstall
 ```
 
-The install script installs the console entry point into the venv
-(`[project.scripts]` in `daemon/pyproject.toml`) and points the unit's
-`ExecStart` at it - without that entry point the unit fails with
+The daemon reads its config as TOML (`DAEMON_CONFIG` env var, or
+`./lan-playlist-daemon.toml`, or `~/.config/lan-playlist-daemon/config.toml`);
+the old `DAEMON_*` environment variables still work as fallback.
+
+The install script installs the console entry point into a venv that is
+executable by the service user (`[project.scripts]` in
+`daemon/pyproject.toml`; the unit runs as the logged-in desktop user and
+the venv is never placed under `/root`) - otherwise systemd fails with
 `status=203/EXEC`.
 
 Windows: build the onefile exe with PyInstaller (`pyinstaller daemon/daemon.spec` in `daemon/`), then run `lan-playlist-daemon.exe` with the same environment variables (or a `.env` file).
