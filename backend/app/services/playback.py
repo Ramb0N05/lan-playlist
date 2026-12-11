@@ -158,7 +158,7 @@ def get_monitoring_status(db: Session, now=None) -> dict:
     current_title = None
     current_artist = None
     if watchdog.get("current_track"):
-        from ..models import Song as _Song
+        from ..models import Song as _Song, TrackCache
 
         song = db.execute(
             __import__("sqlalchemy").select(_Song).where(_Song.spotify_track_id == watchdog["current_track"])
@@ -166,6 +166,11 @@ def get_monitoring_status(db: Session, now=None) -> dict:
         if song is not None:
             current_title = song.title
             current_artist = song.artist
+        else:
+            cache = db.get(TrackCache, watchdog["current_track"])
+            if cache is not None:
+                current_title = cache.title
+                current_artist = cache.artist
     return {
         "watchdog": watchdog,
         "current_track": {"title": current_title, "artist": current_artist, "id": watchdog.get("current_track")},

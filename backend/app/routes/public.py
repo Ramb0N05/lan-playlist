@@ -47,6 +47,20 @@ def public_status(db: Session = Depends(get_db)):
     current = None
     if watchdog.get("current_track"):
         current_song = next((s for s in songs if s.spotify_track_id == watchdog["current_track"]), None)
+        if current_song is None:
+            # fall back to the track cache so the current song is shown even before the sync ran
+            cache = db.get(TrackCache, watchdog["current_track"])
+            if cache is not None:
+                current = {
+                    "title": cache.title,
+                    "artist": cache.artist,
+                    "spotify_track_id": cache.spotify_track_id,
+                    "position": 0,
+                    "duration_ms": cache.duration_ms,
+                    "added_by": None,
+                    "progress_ms": watchdog.get("progress_ms", 0),
+                    "cover_url": cache.cover_url,
+                }
         if current_song:
             current = {
                 "title": current_song.title,

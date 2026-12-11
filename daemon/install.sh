@@ -132,18 +132,19 @@ TOML
   sed -e "s|^ExecStart=.*|ExecStart=$ENTRY|" \
       -e "s|^User=.*|User=$DESKTOP_USER|" \
       -e "s|^EnvironmentFile=.*|Environment=DAEMON_CONFIG=$CONFIG_FILE|" \
-      -e "s|^RestartSec=.*|RestartSec=5\nEnvironment=XDG_RUNTIME_DIR=/run/user/$DESKTOP_UID\nEnvironment=PULSE_SERVER=unix:/run/user/$DESKTOP_UID/pulse/native|" \
+      -e "s|^RestartSec=.*|RestartSec=5\nEnvironment=XDG_RUNTIME_DIR=/run/user/$DESKTOP_UID\nEnvironment=PULSE_SERVER=unix:/run/user/$DESKTOP_UID/pulse/native\nEnvironment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$DESKTOP_UID/bus\nEnvironment=DISPLAY=:0\nEnvironment=WAYLAND_DISPLAY=wayland-0|" \
       "$UNIT_SRC" > "$UNIT_TMP"
 
   if [ "$(id -u)" = "0" ] || sudo -n true 2>/dev/null; then
     sudo cp "$UNIT_TMP" "$UNIT_DST"
-    echo "[install] systemd unit written to $UNIT_DST (User=$DESKTOP_USER, DAEMON_CONFIG=$CONFIG_FILE)"
-    echo "[next]    sudo systemctl daemon-reload && sudo systemctl enable --now lan-playlist-daemon"
+    sudo systemctl daemon-reload
+    echo "[install] systemd unit written to $UNIT_DST + daemon-reload done (User=$DESKTOP_USER, DAEMON_CONFIG=$CONFIG_FILE)"
+    echo "[next]    sudo systemctl enable --now lan-playlist-daemon"
   else
     cp "$UNIT_TMP" "$HOME/lan-playlist-daemon.service"
     echo "[install] not root: unit written to $HOME/lan-playlist-daemon.service"
-    echo "[next]    sudo cp $HOME/lan-playlist-daemon.service $UNIT_DST"
-    echo "[next]    sudo systemctl daemon-reload && sudo systemctl enable --now lan-playlist-daemon"
+    echo "[next]    sudo cp $HOME/lan-playlist-daemon.service $UNIT_DST && sudo systemctl daemon-reload"
+    echo "[next]    sudo systemctl enable --now lan-playlist-daemon"
   fi
   rm -f "$UNIT_TMP"
 

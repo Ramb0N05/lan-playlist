@@ -153,9 +153,14 @@ class SpotifyClient:
         )
 
     async def get_playlist(self, playlist_id: str, token: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
+        # explicit fields: guarantee the tracks paging object shape
         return await self._request(
             "GET", f"/playlists/{playlist_id}", token=token,
-            params={"limit": min(100, limit), "offset": max(0, offset)},
+            params={
+                "limit": min(100, limit),
+                "offset": max(0, offset),
+                "fields": "tracks(total,items(track(id,uri,duration_ms,name,artists(name),album(images))))",
+            },
         )
 
     async def add_items(self, playlist_id: str, uris: list[str], token: str, position: int | None = None) -> dict[str, Any]:

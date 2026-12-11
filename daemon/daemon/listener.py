@@ -35,6 +35,23 @@ ALLOWED_COMMANDS = {
 }
 
 
+def _open_playlist(config, uri: str | None) -> bool:
+    """Open the playlist in the running Spotify client (URI is handled by the
+    existing process), or start the client with the URI if it is not running."""
+    import subprocess
+
+    if not uri:
+        return False
+    if supervisor.spotify_running():
+        exe = config.spotify_executable_path or "spotify"
+        try:
+            subprocess.Popen([exe, uri], close_fds=True)
+            return True
+        except OSError:
+            return False
+    return supervisor.start_client(config.spotify_executable_path, uri)
+
+
 def create_listener(config, control, devices) -> FastAPI:
     """Build the listener app; control/devices are the platform modules."""
     app = FastAPI(title="lan-playlist-daemon-listener")
@@ -59,9 +76,13 @@ def create_listener(config, control, devices) -> FastAPI:
             elif cmd == "volume":
                 ok = control.set_volume(int(args.get("percent", 50)))
             elif cmd == "open_playlist":
-                ok = supervisor.start_client(config.spotify_executable_path, args.get("playlist_uri"))
+                uri = args.get("playlist_uri")
+                ok = _open_playlist(config, uri)
                 if ok:
-                    control.play()  # ANF-102: :play suffix unreliable for playlists -> send play key after
+                    import time as _time
+
+                    _time.sleep(2)  # give the client time to load the playlist view
+                    control.play()  # ANF-102: :play suffix unreliable for playlists -> MPRIS/Media-Key Play after
             elif cmd == "client_start":
                 ok = supervisor.start_client(config.spotify_executable_path, args.get("playlist_uri"))
             elif cmd == "client_restart":
