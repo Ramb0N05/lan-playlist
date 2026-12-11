@@ -164,8 +164,6 @@ def test_admin_override_of_gaming_and_budget(db, event, user):
 
 
 async def test_sync_playlist_picks_up_external_changes(db, event, user):
-    import asyncio
-
     from app.models import Song
     from app.services.playlist import renumber_positions, sync_playlist_from_spotify
     from app.timeutil import to_iso
@@ -188,7 +186,7 @@ async def test_sync_playlist_picks_up_external_changes(db, event, user):
                 }
             }
 
-    result = asyncio.run(sync_playlist_from_spotify(db, FakeClient(), event, "tok"))
+    result = await sync_playlist_from_spotify(db, FakeClient(), event, "tok")
     assert result["synced"] is True and result["added"] == 1 and result["removed"] == 1
     from sqlalchemy import select
 
