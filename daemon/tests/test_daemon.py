@@ -891,15 +891,135 @@ def test_loginctl_session_parsing(monkeypatch):
 
     outputs = {
         ("show-seat", "seat0", "-p", "ActiveSession"): "ActiveSession=42\n",
-        ("show-session", "42", "-p", "Type", "-p", "Display", "-p", "RuntimePath"): "Type=wayland\nDisplay=:1\nRuntimePath=/run/user/1000\n",
+        ("show-session", "42", "-p", "Type", "-p", "Display", "-p", "RuntimePath", "-p", "UID", "-p", "Leader"): (
+            "Type=wayland\nDisplay=:1\nRuntimePath=/run/user/1000\nUID=1000\nLeader=1234\n"
+        ),
     }
     monkeypatch.setattr(session, "_loginctl", lambda *a: outputs[a])
     sess = session.active_graphical_session()
     assert sess["Id"] == "42" and sess["Type"] == "wayland"
+    assert sess["UID"] == "1000" and sess["Leader"] == "1234"  # MOD-110
+    assert session.active_session_uid() == 1000  # MOD-110: session user, not the daemon user
+    monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {"WAYLAND_DISPLAY": "wayland-1", "XAUTHORITY": "/run/user/1000/Xauthority", "DISPLAY": ":1"})
     env = session.active_graphical_session_env()
     assert env["XDG_RUNTIME_DIR"] == "/run/user/1000"
     assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus"
-    assert env["DISPLAY"] == ":1" and env["WAYLAND_DISPLAY"] == "wayland-0"  # MOD-050
+    assert env["DISPLAY"] == ":1" and env["WAYLAND_DISPLAY"] == "wayland-1"  # MOD-110: real session values
+    assert env["XAUTHORITY"] == "/run/user/1000/Xauthority"  # MOD-110: XWayland cookie of the session user
+
+
+# --- MOD-110: XAUTHORITY / WAYLAND_DISPLAY from the real session, start as session user ---
+
+
+def _loginctl_outputs():
+    return {
+        ("show-seat", "seat0", "-p", "ActiveSession"): "ActiveSession=42\n",
+        ("show-session", "42", "-p", "Type", "-p", "Display", "-p", "RuntimePath", "-p", "UID", "-p", "Leader"): (
+            "Type=wayland\nDisplay=:1\nRuntimePath=/run/user/1000\nUID=1000\nLeader=1234\n"
+        ),
+    }
+
+
+def test_session_env_xauthority_fallback_runtime_file(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
+    monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})  # leader env without XAUTHORITY
+    monkeypatch.setattr(session.os.path, "exists", lambda p: p == "/run/user/1000/Xauthority")  # GDM convention
+    env = session.active_graphical_session_env()
+    assert env["XAUTHORITY"] == "/run/user/1000/Xauthority"  # MOD-110
+
+
+def test_session_env_wayland_display_from_existing_socket_not_guessed(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
+    monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})  # no WAYLAND_DISPLAY in leader env
+    monkeypatch.setattr(session.os, "listdir", lambda p: ["wayland-1", "bus", "pulse"] if p == "/run/user/1000" else [])
+    env = session.active_graphical_session_env()
+    assert env["WAYLAND_DISPLAY"] == "wayland-1"  # MOD-110: from the session, not the "wayland-0" guess
+
+
+def test_session_env_wayland_display_unset_when_no_socket(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
+    monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})
+    monkeypatch.setattr(session.os, "listdir", lambda p: ["bus"])
+    env = session.active_graphical_session_env()
+    assert "WAYLAND_DISPLAY" not in env  # MOD-110: never guessed
+
+
+def test_start_client_runs_as_session_user(monkeypatch):
+    from daemon import session, supervisor
+
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    monkeypatch.setattr(
+        session, "active_graphical_session_env",
+        lambda: {"DISPLAY": ":1", "XAUTHORITY": "/run/user/1000/Xauthority", "WAYLAND_DISPLAY": "wayland-1", "XDG_RUNTIME_DIR": "/run/user/1000"},
+    )
+    monkeypatch.setattr(session, "active_session_uid", lambda: 1000)
+    popped = []
+
+    class FakePopen:
+        def __init__(self, args, **kw):
+            popped.append((args, kw))
+
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    assert supervisor.start_client("/usr/bin/spotify") is True
+    args, kw = popped[0]
+    assert kw["user"] == 1000  # MOD-110: child runs as the session user (uid), not the daemon user
+    assert kw["env"]["XAUTHORITY"] == "/run/user/1000/Xauthority"
+    assert kw["env"]["WAYLAND_DISPLAY"] == "wayland-1"
+
+
+def test_supervise_tick_throttles_after_two_immediate_crashes(monkeypatch):
+    from daemon import supervisor
+
+    supervisor._reset_throttle()
+    supervisor._last_start_ok_at = None
+    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    starts = {"n": 0}
+
+    def fake_start(path, uri=None):
+        starts["n"] += 1
+        return True  # Popen ok, but the client dies instantly (Authorization required, ...)
+
+    monkeypatch.setattr(supervisor, "start_client", fake_start)
+    cfg = FakeConfig()
+    assert supervisor.supervise_tick(cfg) == "restarted"  # 1st start
+    assert supervisor.supervise_tick(cfg) == "restarted"  # died once -> restart again
+    assert supervisor.supervise_tick(cfg) == "start_throttled"  # 2nd crash -> throttle 60 s (MOD-110)
+    assert supervisor.supervise_tick(cfg) == "start_throttled"  # inside the wait window: no new attempt
+    assert starts["n"] == 2  # no restart endlosschleife
+    supervisor._reset_throttle()
+    supervisor._last_start_ok_at = None
+
+
+def test_supervise_tick_throttles_after_two_same_start_errors(monkeypatch):
+    from daemon import supervisor
+
+    supervisor._reset_throttle()
+    supervisor._last_start_ok_at = None
+    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    starts = {"n": 0}
+
+    def fake_start(path, uri=None):
+        starts["n"] += 1
+        supervisor.last_start_error = "start_failed"
+        return False
+
+    monkeypatch.setattr(supervisor, "start_client", fake_start)
+    cfg = FakeConfig()
+    assert supervisor.supervise_tick(cfg) == "start_failed"
+    assert supervisor.supervise_tick(cfg) == "start_throttled"  # same error twice -> throttle (MOD-110)
+    assert supervisor.supervise_tick(cfg) == "start_throttled"
+    assert starts["n"] == 2
+    supervisor._reset_throttle()
+    supervisor._last_start_ok_at = None
+    supervisor.last_start_error = None
 
 
 def test_loginctl_no_active_session(monkeypatch):
@@ -915,6 +1035,7 @@ def test_start_client_uses_active_session_env(monkeypatch):
 
     monkeypatch.setattr(session.sys, "platform", "linux")  # force the Linux branch on any CI runner
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/run/user/1000"})
+    monkeypatch.setattr(session, "active_session_uid", lambda: None)  # MOD-110: no real loginctl in this test
     popped = []
 
     class FakePopen:
