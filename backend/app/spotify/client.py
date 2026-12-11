@@ -153,14 +153,11 @@ class SpotifyClient:
         )
 
     async def get_playlist(self, playlist_id: str, token: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
-        # explicit fields: guarantee the tracks paging object shape
+        # no `fields` filter: Spotify's fields filter silently drops nested track
+        # subfields on these endpoints; the default response always has full tracks
         return await self._request(
             "GET", f"/playlists/{playlist_id}", token=token,
-            params={
-                "limit": min(100, limit),
-                "offset": max(0, offset),
-                "fields": "tracks(total,items(track(id,uri,duration_ms,name,artists(name),album(images))))",
-            },
+            params={"limit": min(100, limit), "offset": max(0, offset)},
         )
 
     async def add_items(self, playlist_id: str, uris: list[str], token: str, position: int | None = None) -> dict[str, Any]:
@@ -184,14 +181,11 @@ class SpotifyClient:
 
     async def get_playlist_items(self, playlist_id: str, token: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
         """GET /v1/playlists/{id}/items - paginated track listing per the official
-        read-playlists tutorial (paginate via offset/next until next is null)."""
+        read-playlists tutorial (paginate via offset/next until next is null).
+        No `fields` filter on purpose: it silently strips nested track fields."""
         return await self._request(
             "GET", f"/playlists/{playlist_id}/items", token=token,
-            params={
-                "limit": min(100, limit),
-                "offset": max(0, offset),
-                "fields": "total,next,items(track(id,uri,duration_ms,name,artists(name),album(images)))",
-            },
+            params={"limit": min(100, limit), "offset": max(0, offset)},
         )
 
     async def get_current_user_profile(self, token: str) -> dict[str, Any]:

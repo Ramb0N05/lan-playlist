@@ -259,9 +259,11 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     items: list[dict] = []
     offset = 0
     raw_total = None
-    while True:
+    page_count = 0
+    while page_count < 50:  # hard cap against endless next-loops
         page = await spotify_client.get_playlist_items(event.active_playlist_id, admin_token, offset=offset, limit=100)
-        page_items = page.get("items", [])
+        page_count += 1
+        page_items = page.get("items") or []
         items.extend(page_items)
         raw_total = page.get("total", raw_total)
         if not page.get("next") or not page_items:
@@ -273,6 +275,11 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     for item in items:
         track = item.get("track") or {}
         tid = track.get("id")
+        if not tid and track.get("uri"):
+            # fallback: parse the id from the uri (spotify:track:{id})
+            parts = str(track["uri"]).split(":")
+            if len(parts) >= 3 and parts[0] == "spotify" and parts[1] == "track":
+                tid = parts[2].split("?")[0]
         if tid:
             spotify_order.append(tid)
             cached = db.get(TrackCache, tid)
@@ -323,9 +330,12 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     else:
         import logging
 
-        logging.getLogger("lan-playlist").warning(
+        logger = logging.getLogger("lan-playlist")
+        logger.warning(
             "playlist sync: spotify returned no items (raw total=%s items=%s) - keeping DB songs", raw_total, raw_items
         )
+        if items:
+            logger.warning("playlist sync: first raw item keys=%s track=%s", list(items[0].keys()), items[0].get("track"))
     renumber_positions(db, event.id)
     audit.log_action(
         db, "config_change",

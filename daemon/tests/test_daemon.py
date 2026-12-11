@@ -264,3 +264,43 @@ def test_listener_app_carries_version():
 
     app = create_listener(FakeConfig(), FakeControl(), FakeDevices())
     assert app.version == get_version()
+
+
+def test_mpris_call_falls_back_to_dbus_python(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", True)
+    calls = {}
+
+    class FakeProps:
+        def Get(self, iface, prop):
+            calls["get"] = (iface, prop)
+            return "Playing"
+
+    class FakeObj:
+        pass
+
+    class FakeBus:
+        def get_object(self, name, path):
+            calls["obj"] = (name, path)
+            return FakeObj()
+
+    import types
+
+    fake_dbus = types.ModuleType("dbus")
+    fake_dbus.SessionBus = lambda: FakeBus()
+    fake_dbus.Interface = lambda obj, iface: FakeProps() if iface == "org.freedesktop.DBus.Properties" else None
+    monkeypatch.setitem(__import__("sys").modules, "dbus", fake_dbus)
+    monkeypatch.setattr(control, "dbus", fake_dbus, raising=False)
+    assert control._mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus") == "Playing"
+    assert calls["get"] == ("org.mpris.MediaPlayer2.Player", "PlaybackStatus")
+
+
+def test_mpris_call_raises_without_any_binding(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    with __import__("pytest").raises(RuntimeError):
+        control._mpris_call("Play")

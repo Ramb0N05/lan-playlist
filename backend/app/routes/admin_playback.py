@@ -12,7 +12,7 @@ from ..auth.dependencies import require_permission
 from ..db import get_db
 from ..models import PlaybackDevice, User
 from ..services import audit
-from ..services.playback import daemon_action, get_monitoring_status, hash_token, remember_device_token, webapi_action
+from ..services.playback import daemon_action, get_monitoring_status, hash_token, store_device_token, webapi_action
 from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api/admin", tags=["admin-playback"])
@@ -70,7 +70,7 @@ def rotate_token(device_id: int, db: Session = Depends(get_db), admin: User = De
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Gerät nicht gefunden"}})
     plain = secrets.token_urlsafe(32)
     device.device_token_hash = hash_token(plain)
-    remember_device_token(device_id, plain)  # runtime only, never persisted (ANF-080)
+    store_device_token(db, device_id, plain)  # encrypted in DB so it survives container restarts
     audit.log_action(db, "device_token_rotate", {"device_id": device_id}, actor_user_id=admin.id)
     db.commit()
     return {"ok": True, "device_token": plain}  # shown exactly once (ANF-080)
