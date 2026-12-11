@@ -671,12 +671,104 @@ async def test_no_beat_when_only_position_changes():
     assert sends[1]["t"] - sends[0]["t"] >= 1.0  # position alone never triggers an immediate beat
 
 
-# --- MOD-020: spotify_volume command (client-internal volume channel) ---
+# --- MOD-300: pydbus branch uses object path + interface proxy ---
 
 
-class FakeControlSpotifyVolume:
-    SPOTIFY_VOLUME_SUPPORTED = True
+class _FakePydbusIface:
+    def __init__(self, props, calls):
+        self._props = props
+        self._calls = calls
 
+    def __getattr__(self, name):
+        if name in self._props:
+            return self._props[name]
+        def _method(*args):
+            self._calls.append(name)
+            return None
+        return _method
+
+
+class _FakePydbusProxy:
+    def __init__(self, iface):
+        self._iface = iface
+
+    def __getitem__(self, iface_name):
+        assert iface_name == "org.mpris.MediaPlayer2.Player"
+        return self._iface
+
+
+class _FakePydbusBus:
+    def __init__(self, proxy, calls):
+        self._proxy = proxy
+        self._calls = calls
+
+    def get(self, name, path=None):
+        self._calls.append(("get", name, path))
+        return self._proxy
+
+
+def _install_fake_pydbus(monkeypatch, control, props=None, calls=None):
+    import sys as _sys
+    import types
+
+    calls = calls if calls is not None else []
+    iface = _FakePydbusIface(props or {}, calls)
+    proxy = _FakePydbusProxy(iface)
+    bus = _FakePydbusBus(proxy, calls)
+    fake_pydbus = types.ModuleType("pydbus")
+    fake_pydbus.SessionBus = lambda: bus
+    monkeypatch.setitem(_sys.modules, "pydbus", fake_pydbus)
+    monkeypatch.setattr(control, "_HAS_PYDBUS", True)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: None)
+    return bus, calls
+
+
+def test_mpris_call_pydbus_uses_object_path_and_iface_proxy(monkeypatch):
+    from daemon.control import linux as control
+
+    bus, calls = _install_fake_pydbus(
+        monkeypatch,
+        control,
+        props={"PlaybackStatus": "Playing", "Metadata": {"xesam:title": "Song", "xesam:artist": ["Artist"]}},
+    )
+    assert control._mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus") == "Playing"
+    # MOD-300: get() must be called with (name, object path) - the old bare
+    # bus.get(name) raised "object does not export any interfaces"
+    assert calls == [("get", control.MPRIS_NAME, control.MPRIS_PATH)]
+    meta = control._mpris_call("org.mpris.MediaPlayer2.Player.Metadata")
+    assert meta["xesam:title"] == "Song"
+
+
+def test_pydbus_control_commands_and_get_state(monkeypatch):
+    from daemon.control import linux as control
+
+    _, calls = _install_fake_pydbus(
+        monkeypatch,
+        control,
+        props={"PlaybackStatus": "Playing", "Metadata": {"xesam:title": "Song", "xesam:artist": ["Artist"]}},
+    )
+    monkeypatch.setattr(control, "read_position_ms", lambda: 4200)
+    assert control.play() is True
+    assert control.pause() is True
+    assert "Play" in calls and "Pause" in calls  # interface methods on proxy[iface]
+    state = control.get_state()
+    assert state == {"playing": True, "title": "Song", "artist": "Artist", "position_ms": 4200}
+
+
+def test_pydbus_get_without_path_is_gone(monkeypatch):
+    # MOD-300 regression: the pydbus branch must never call bus.get(name) without the path
+    from daemon.control import linux as control
+
+    bus, calls = _install_fake_pydbus(monkeypatch, control, props={"PlaybackStatus": "Stopped"})
+    control._mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus")
+    assert all(len(c) == 3 and c[2] == control.MPRIS_PATH for c in calls if c[0] == "get")
+
+
+# --- MOD-310: device_volume command (default output device), spotify_volume removed ---
+
+
+class FakeControlDeviceVolume:
     def __init__(self):
         self.calls = []
 
@@ -690,91 +782,270 @@ class FakeControlSpotifyVolume:
         self.calls.append(("volume", percent))
         return True
 
-    def set_spotify_volume(self, percent):
-        self.calls.append(("spotify_volume", percent))
+    def set_device_volume(self, percent):
+        self.calls.append(("device_volume", percent))
         return True
 
     def get_state(self):
         return {"playing": True, "title": "Song", "artist": "Artist"}
 
 
-class FakeControlUnsupported:
-    SPOTIFY_VOLUME_SUPPORTED = False
-
-    def play(self):
-        return True
-
-    def pause(self):
-        return True
-
-    def set_volume(self, percent):
-        return True
-
-    def get_state(self):
-        return {"playing": True}
-
-
-def test_spotify_volume_command_forwards_percent(listener_client):
+def test_device_volume_command_forwards_percent(listener_client):
     client, config = listener_client
-    control = FakeControlSpotifyVolume()
+    control = FakeControlDeviceVolume()
     app = create_listener(config, control, FakeDevices())
     c = TestClient(app)
-    r = c.post("/command", json={"command": "spotify_volume", "args": {"percent": 80}}, headers={"X-Device-Token": config.device_token})
+    r = c.post("/command", json={"command": "device_volume", "args": {"percent": 80}}, headers={"X-Device-Token": config.device_token})
     body = r.json()
     assert body["ok"] is True
-    assert control.calls == [("spotify_volume", 80)]  # MOD-020
+    assert control.calls == [("device_volume", 80)]  # MOD-310
 
 
-def test_spotify_volume_unsupported_platform(listener_client):
+def test_spotify_volume_command_is_rejected(listener_client):
     client, config = listener_client
-    app = create_listener(config, FakeControlUnsupported(), FakeDevices())
-    c = TestClient(app)
-    r = c.post("/command", json={"command": "spotify_volume", "args": {"percent": 80}}, headers={"X-Device-Token": config.device_token})
+    r = client.post("/command", json={"command": "spotify_volume", "args": {"percent": 80}}, headers={"X-Device-Token": config.device_token})
     body = r.json()
-    assert body["ok"] is False
-    assert body["error"]["code"] == "unsupported_platform"  # MOD-020
+    assert body["ok"] is False  # MOD-310: spotify_volume no longer an allowed command
+    assert body["error"]["code"] == "unknown_command"
 
 
-def test_linux_spotify_volume_is_unsupported():
+def test_linux_device_volume_uses_default_sink(monkeypatch):
     from daemon.control import linux as control
 
-    assert control.SPOTIFY_VOLUME_SUPPORTED is False  # MPRIS Volume broken in the Linux client
-    assert control.set_spotify_volume(50) is False
+    calls = []
+
+    def fake_check_output(cmd, *a, **kw):
+        calls.append(cmd)
+        if cmd[1] == "info":
+            return "Server String: PulseAudio"
+        if cmd[1] == "get-default-sink":
+            return "alsa_output.pci-0000_00_1b.0.analog-stereo\n"
+        raise AssertionError(f"unexpected pactl call: {cmd}")
+
+    def fake_check_call(cmd, *a, **kw):
+        calls.append(cmd)
+
+    monkeypatch.setattr(control.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(control.subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(control, "_session_env", lambda: None)
+    result = control.set_device_volume(65)
+    assert result == {"ok": True}
+    # MOD-310: get-default-sink -> sink name, then set-sink-volume with that name + percent
+    assert ["pactl", "get-default-sink"] in calls
+    assert ["pactl", "set-sink-volume", "alsa_output.pci-0000_00_1b.0.analog-stereo", "65%"] in calls
 
 
-def test_windows_spotify_volume_uses_per_app_session(monkeypatch):
+def test_linux_device_volume_clamps_percent(monkeypatch):
+    from daemon.control import linux as control
+
+    calls = []
+
+    def fake_check_output(cmd, *a, **kw):
+        if cmd[1] == "get-default-sink":
+            return "sink0\n"
+        return ""
+
+    def fake_check_call(cmd, *a, **kw):
+        calls.append(cmd)
+
+    monkeypatch.setattr(control.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(control.subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(control, "_session_env", lambda: None)
+    assert control.set_device_volume(250) == {"ok": True}
+    assert ["pactl", "set-sink-volume", "sink0", "100%"] in calls
+
+
+def test_linux_device_volume_no_audio_server(monkeypatch):
+    from daemon.control import linux as control
+
+    def fake_check_output(cmd, *a, **kw):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(control.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(control, "_session_env", lambda: None)
+    result = control.set_device_volume(50)
+    assert result["ok"] is False
+    assert result["error"]["code"] == "no_audio_server"
+
+
+def test_windows_device_volume_uses_default_endpoint(monkeypatch):
     import sys as _sys
     import types
 
     from daemon.control import windows as control
 
-    assert control.SPOTIFY_VOLUME_SUPPORTED is True
     set_calls = []
 
-    class FakeVolume:
+    class FakeEndpointVolume:
         def SetMasterVolumeLevelScalar(self, level, ctx):
             set_calls.append(level)
 
-    class FakeCtl:
-        def QueryInterface(self, iface):
-            return FakeVolume()
-
-    class FakeSession:
-        Process = types.SimpleNamespace(name=lambda: "Spotify.exe")
-        _ctl = FakeCtl()
-
-    class FakeSessions(list):
-        pass
+    class FakeDevice:
+        EndpointVolume = FakeEndpointVolume()
+        FriendlyName = "Lautsprecher"
 
     fake_pycaw = types.ModuleType("pycaw")
     fake_pycaw_pycaw = types.ModuleType("pycaw.pycaw")
-    fake_pycaw_pycaw.AudioUtilities = types.SimpleNamespace(GetProcessSessions=lambda: [FakeSession()])
-    fake_pycaw_pycaw.ISimpleAudioVolume = object()
+    fake_pycaw_pycaw.AudioUtilities = types.SimpleNamespace(GetSpeakers=lambda: FakeDevice())
     fake_pycaw.pycaw = fake_pycaw_pycaw
     monkeypatch.setitem(_sys.modules, "pycaw", fake_pycaw)
     monkeypatch.setitem(_sys.modules, "pycaw.pycaw", fake_pycaw_pycaw)
-    assert control.set_spotify_volume(30) is True
-    assert set_calls == [0.3]  # MOD-020: client-internal volume via ISimpleAudioVolume of spotify.exe
+    assert control.set_device_volume(30) is True
+    assert set_calls == [0.3]  # MOD-310: IAudioEndpointVolume of the default render endpoint (GetSpeakers)
+
+
+def test_windows_spotify_volume_removed():
+    from daemon.control import windows as control
+
+    assert not hasattr(control, "set_spotify_volume")  # MOD-310: spotify_volume removed
+    assert not hasattr(control, "SPOTIFY_VOLUME_SUPPORTED")
+
+
+# --- MOD-330: friendly device names from `pactl list sinks` ---
+
+PACTL_LIST_SINKS = """Sink #0
+\tState: RUNNING
+\tName: alsa_output.pci-0000_00_1b.0.analog-stereo
+\tDescription: Built-in Audio Analog Stereo
+\tDriver: module-alsa-card.c
+\tProperties:
+\t\tdevice.description = "Built-in Audio"
+\t\tdevice.product.name = "Built-in Audio"
+\t\tdevice.profile.description = "Analog Stereo"
+\tPorts:
+\t\tanalog-output-speaker: Speakers (priority 10000)
+Sink #1
+\tState: SUSPENDED
+\tName: alsa_output.usb-Logitech_USB_Headset-00.analog-stereo
+\tDescription: USB Headset Analog Stereo
+\tDriver: module-usb-audio.c
+\tProperties:
+\t\tdevice.description = "USB Headset"
+\t\tdevice.product.name = "USB Headset"
+\t\tdevice.profile.description = "Analog Stereo"
+"""
+
+PACTL_LIST_SINKS_NO_PROPS = """Sink #2
+\tState: IDLE
+\tName: alsa_output.pci-0000_00_03.0.hdmi-stereo
+\tDescription: HDMI / DisplayPort
+\tDriver: module-alsa-card.c
+\tProperties:
+\t\tdevice.description = "HDMI Output"
+Sink #3
+\tState: IDLE
+\tName: bluez_sink.00_11_22_33_44_55.a2dp_sink
+\tDriver: module-bluez5-device.c
+"""
+
+
+def test_linux_list_devices_friendly_names_and_stable_ids(monkeypatch):
+    from daemon.devices import linux as devices
+
+    def fake_pactl(*args):
+        if args == ("get-default-sink",):
+            return "alsa_output.usb-Logitech_USB_Headset-00.analog-stereo\n"
+        if args == ("list", "sinks"):
+            return PACTL_LIST_SINKS
+        raise AssertionError(f"unexpected pactl args: {args}")
+
+    monkeypatch.setattr(devices, "_pactl", fake_pactl)
+    result = devices.list_devices()
+    assert result[0] == {
+        "id": "alsa_output.pci-0000_00_1b.0.analog-stereo",  # MOD-330: stable sink name, not the index
+        "name": "Built-in Audio Analog Stereo",  # "{device.product.name} {device.profile.description}"
+        "is_default": False,
+    }
+    assert result[1] == {
+        "id": "alsa_output.usb-Logitech_USB_Headset-00.analog-stereo",
+        "name": "USB Headset Analog Stereo",
+        "is_default": True,
+    }
+
+
+def test_linux_list_devices_falls_back_to_description_then_sink_name(monkeypatch):
+    from daemon.devices import linux as devices
+
+    def fake_pactl(*args):
+        if args == ("get-default-sink",):
+            return "alsa_output.pci-0000_00_03.0.hdmi-stereo\n"
+        if args == ("list", "sinks"):
+            return PACTL_LIST_SINKS_NO_PROPS
+        raise AssertionError(f"unexpected pactl args: {args}")
+
+    monkeypatch.setattr(devices, "_pactl", fake_pactl)
+    result = devices.list_devices()
+    # no product/profile properties -> device.description
+    assert result[0] == {"id": "alsa_output.pci-0000_00_03.0.hdmi-stereo", "name": "HDMI Output", "is_default": True}
+    # no properties at all -> sink name
+    assert result[1] == {"id": "bluez_sink.00_11_22_33_44_55.a2dp_sink", "name": "bluez_sink.00_11_22_33_44_55.a2dp_sink", "is_default": False}
+
+
+def test_linux_set_default_device_accepts_sink_name(monkeypatch):
+    from daemon.devices import linux as devices
+
+    calls = []
+
+    def fake_pactl(*args):
+        calls.append(args)
+        if args == ("list", "short", "sink-inputs"):
+            return ""
+        return ""
+
+    monkeypatch.setattr(devices, "_pactl", fake_pactl)
+    monkeypatch.setattr(devices.subprocess, "check_call", lambda cmd, **kw: calls.append(tuple(cmd)))
+    assert devices.set_default_device("alsa_output.usb-Logitech_USB_Headset-00.analog-stereo") is True
+    assert ("set-default-sink", "alsa_output.usb-Logitech_USB_Headset-00.analog-stereo") in calls  # MOD-330: id == sink name works
+
+
+def test_windows_list_devices_uses_friendly_name_and_endpoint_id(monkeypatch):
+    import sys as _sys
+    import types
+
+    from daemon.devices import windows as devices
+
+    class FakeEndpoint:
+        def __init__(self, eid, friendly):
+            self._id = eid
+            self.FriendlyName = friendly
+
+        def GetId(self):
+            return self._id
+
+    class FakeCollection:
+        def __init__(self, items):
+            self._items = items
+
+        def GetCount(self):
+            return len(self._items)
+
+        def Item(self, i):
+            return self._items[i]
+
+    class FakeEnumerator:
+        def EnumAudioEndpoints(self, flow, state):
+            return FakeCollection([FakeEndpoint("{0.0.0.00000000}.{aaaa}", "Lautsprecher (Realtek)"), FakeEndpoint("{0.0.0.00000000}.{bbbb}", "Kopfhörer")])
+
+    class FakeSpeakers:
+        def GetId(self):
+            return "{0.0.0.00000000}.{aaaa}"
+
+    fake_pycaw = types.ModuleType("pycaw")
+    fake_pycaw_pycaw = types.ModuleType("pycaw.pycaw")
+    fake_pycaw_pycaw.AudioUtilities = types.SimpleNamespace(GetSpeakers=lambda: FakeSpeakers(), CreateDeviceEnumerator=lambda: FakeEnumerator())
+    fake_pycaw_pycaw.DEVICE_STATE = types.SimpleNamespace(ACTIVE=types.SimpleNamespace(value=1))
+    fake_pycaw_pycaw.IPolicyConfig = object()
+    fake_pycaw.pycaw = fake_pycaw_pycaw
+    fake_constants = types.ModuleType("pycaw.constants")
+    fake_constants.EDataFlow = types.SimpleNamespace(eRender=types.SimpleNamespace(value=0))
+    monkeypatch.setitem(_sys.modules, "pycaw", fake_pycaw)
+    monkeypatch.setitem(_sys.modules, "pycaw.pycaw", fake_pycaw_pycaw)
+    monkeypatch.setitem(_sys.modules, "pycaw.constants", fake_constants)
+    result = devices.list_devices()
+    assert result == [
+        {"id": "{0.0.0.00000000}.{aaaa}", "name": "Lautsprecher (Realtek)", "is_default": True},  # MOD-330: id = endpoint id, name = FriendlyName
+        {"id": "{0.0.0.00000000}.{bbbb}", "name": "Kopfhörer", "is_default": False},
+    ]
 
 
 # --- MOD-030: D-Bus variant detection + CLI control fallback ---

@@ -1,9 +1,8 @@
-"""Linux playback control (ANF-103, ANF-104): MPRIS via pydbus -> dbus-python -> CLI fallback, volume via pactl sink-input (ANF-104).
+"""Linux playback control (ANF-103, ANF-104): MPRIS via pydbus -> dbus-python -> CLI fallback, volume via pactl sink-input (ANF-104), default-device volume via pactl set-sink-volume (MOD-310).
 
 MPRIS volume is broken in the Spotify Linux client and must NOT be used;
-the OS mixer axis is pactl. There is no reliable documented mechanism for a
-client-internal Spotify volume distinct from the stream volume on Linux, so
-MOD-020 reports "unsupported_platform" here (see listener).
+the Spotify stream axis is the pactl sink-input (set_volume), the default
+output device axis is the pactl sink (set_device_volume).
 
 MOD-030: the D-Bus variant is detected per stage - pydbus, dbus-python
 (module dbus), then the CLI tools busctl/gdbus/dbus-send (shutil.which) -
@@ -22,11 +21,6 @@ import sys
 logger = logging.getLogger(__name__)
 
 MPRIS_NAME = "org.mpris.MediaPlayer2.spotify"
-
-# MOD-020: MPRIS Volume is broken in the Spotify Linux client (documented in
-# the Spotify community and ArchWiki MPRIS page), and no other reliable
-# mechanism for the client-internal volume exists on Linux -> unsupported
-SPOTIFY_VOLUME_SUPPORTED = False
 
 
 try:
@@ -370,13 +364,29 @@ def _mpris_call_cli(method: str, *args):
     raise RuntimeError(_no_binding_message())
 
 
+def _mpris_call_pydbus(method: str, *args) -> object:
+    """MOD-300: pydbus needs the object path as the 2nd argument of bus.get();
+    a bare bus.get(name) raises "object does not export any interfaces".
+    Fully qualified method strings are split into interface and member and
+    invoked on the interface proxy (proxy[iface]); properties resolve as
+    attributes of the interface proxy."""
+    from pydbus import SessionBus
+
+    bus = SessionBus()
+    proxy = bus.get(MPRIS_NAME, MPRIS_PATH)
+    if "." in method:
+        iface_name, _, member = method.rpartition(".")
+    else:
+        iface_name, member = MPRIS_IFACE, method
+    iface = proxy[iface_name]
+    attr = getattr(iface, member)
+    # properties resolve to plain values on the interface proxy, methods are callable
+    return attr(*args) if callable(attr) else attr
+
+
 def _mpris_call(method: str, *args) -> object:
     if _HAS_PYDBUS:
-        from pydbus import SessionBus
-
-        bus = SessionBus()
-        proxy = bus.get(MPRIS_NAME)
-        return getattr(proxy, method)(*args)
+        return _mpris_call_pydbus(method, *args)
     if _HAS_DBUS:
         return _mpris_call_dbuspython(method, *args)
     return _mpris_call_cli(method, *args)
@@ -499,12 +509,32 @@ def set_volume(percent: int) -> dict:
     return _safe(_do, {"ok": False, "error": {"code": "command_failed", "message": "volume failed"}})
 
 
-def set_spotify_volume(percent: int) -> bool:
-    """MOD-020: client-internal Spotify volume. Not supported on Linux - MPRIS
-    Volume is broken in the Spotify client; the audible client level is the
-    pactl sink-input (covered by set_volume)."""
-    logger.info("spotify_volume unsupported on Linux (MPRIS Volume broken in the Spotify client)")
-    return False
+def set_device_volume(percent: int) -> dict:
+    """MOD-310: set the volume of the default output device (standard sink).
+
+    Resolves the default sink via `pactl get-default-sink` and sets its volume
+    with `pactl set-sink-volume <sink-name> <percent>%` (sink identified by its
+    symbolic name, per pactl(1); the @DEFAULT_SINK@ token is the documented
+    alternative). Runs pactl with the active session's environment like
+    set_volume. Returns {"ok": True} or {"ok": False, "error": {...}}.
+    Sources: pactl(1) get-default-sink / set-sink-volume / @DEFAULT_SINK@
+    https://man.archlinux.org/man/pactl.1 ; PipeWire pactl compatibility
+    https://docs.pipewire.org/page_module_protocol_pulse.html"""
+
+    def _do() -> dict:
+        env = _session_env()
+        try:
+            subprocess.check_output(["pactl", "info"], text=True, timeout=5, env=env)
+        except Exception as exc:
+            logger.warning("audio server not reachable with session env: %s", exc)
+            return {"ok": False, "error": {"code": "no_audio_server", "message": "Audio-Server des Sitzungsbenutzers nicht erreichbar"}}
+        sink_name = subprocess.check_output(["pactl", "get-default-sink"], text=True, timeout=5, env=env).strip()
+        if not sink_name:
+            return {"ok": False, "error": {"code": "no_default_sink", "message": "Kein Standard-Audiogerät gefunden"}}
+        subprocess.check_call(["pactl", "set-sink-volume", sink_name, f"{max(0, min(100, percent))}%"], env=env)
+        return {"ok": True}
+
+    return _safe(_do, {"ok": False, "error": {"code": "command_failed", "message": "device_volume failed"}})
 
 
 def get_state() -> dict:
