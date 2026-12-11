@@ -20,6 +20,11 @@ from pathlib import Path
 
 REQUIRED_KEYS = ("app_url", "device_token")
 
+# NFR-006: heartbeat default is 1 s; allowed range 0.5..30 s (float)
+DEFAULT_HEARTBEAT_INTERVAL_SEC = 1.0
+MIN_HEARTBEAT_INTERVAL_SEC = 0.5
+MAX_HEARTBEAT_INTERVAL_SEC = 30.0
+
 DEFAULT_CONFIG_PATHS = [
     Path("lan-playlist-daemon.toml"),
     Path.home() / ".config" / "lan-playlist-daemon" / "config.toml",
@@ -51,7 +56,7 @@ class DaemonConfig:
     spotify_executable_path: str
     restart_on_exit: bool
     listener_port: int
-    heartbeat_interval_sec: int = 30  # NFR-006
+    heartbeat_interval_sec: float = DEFAULT_HEARTBEAT_INTERVAL_SEC  # NFR-006
 
     @classmethod
     def from_env(cls) -> "DaemonConfig":
@@ -71,11 +76,24 @@ class DaemonConfig:
                 "(set them in the TOML config or via DAEMON_APP_URL/DAEMON_DEVICE_TOKEN; ANF-108)"
             )
         restart_raw = get("restart_on_exit", "DAEMON_RESTART_ON_EXIT", "1")
+        raw_interval = get("heartbeat_interval_sec", "DAEMON_HEARTBEAT_INTERVAL_SEC", DEFAULT_HEARTBEAT_INTERVAL_SEC)
+        try:
+            heartbeat_interval_sec = float(raw_interval)
+        except (TypeError, ValueError):
+            _fail(
+                f"heartbeat_interval_sec must be a number between {MIN_HEARTBEAT_INTERVAL_SEC} and "
+                f"{MAX_HEARTBEAT_INTERVAL_SEC} seconds, got {raw_interval!r} (ANF-108)"
+            )
+        if not (MIN_HEARTBEAT_INTERVAL_SEC <= heartbeat_interval_sec <= MAX_HEARTBEAT_INTERVAL_SEC):
+            _fail(
+                f"heartbeat_interval_sec {heartbeat_interval_sec} outside allowed range "
+                f"{MIN_HEARTBEAT_INTERVAL_SEC}..{MAX_HEARTBEAT_INTERVAL_SEC} s (ANF-108)"
+            )
         return cls(
             app_url=str(app_url).rstrip("/"),
             device_token=str(device_token),
             spotify_executable_path=str(get("spotify_executable_path", "DAEMON_SPOTIFY_EXECUTABLE_PATH", "") or ""),
             restart_on_exit=str(restart_raw) in ("1", "true", "True", "yes"),
             listener_port=int(get("listener_port", "DAEMON_LISTENER_PORT", 9753)),
-            heartbeat_interval_sec=int(get("heartbeat_interval_sec", "DAEMON_HEARTBEAT_INTERVAL_SEC", 30)),
+            heartbeat_interval_sec=heartbeat_interval_sec,
         )

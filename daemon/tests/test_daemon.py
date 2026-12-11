@@ -1,5 +1,6 @@
 """Daemon tests with platform mocks (ANF-100..108). No real OS calls, no real HTTP to the app."""
 
+import asyncio
 import os
 import sys
 
@@ -20,7 +21,7 @@ class FakeConfig:
     spotify_executable_path = "/usr/bin/spotify"
     restart_on_exit = True
     listener_port = 9753
-    heartbeat_interval_sec = 30
+    heartbeat_interval_sec = 1.0
 
 
 class FakeControl:
@@ -149,7 +150,7 @@ def test_config_from_env(monkeypatch):
     monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
     cfg = DaemonConfig.from_env()
     assert cfg.listener_port == 9753
-    assert cfg.heartbeat_interval_sec == 30  # NFR-006
+    assert cfg.heartbeat_interval_sec == 1.0  # NFR-006: default 1 s (PLA-010)
 
 
 async def test_heartbeat_posts_to_app_with_token():
@@ -175,7 +176,7 @@ async def test_heartbeat_posts_to_app_with_token():
 
     hb.httpx.AsyncClient = PatchedClient
     try:
-        result = await send_heartbeat(FakeConfig(), FakeControl(), FakeDevices(), "running")
+        result = await send_heartbeat(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=True)
     finally:
         hb.httpx.AsyncClient = original
     assert result["ok"] is True
@@ -304,3 +305,314 @@ def test_mpris_call_raises_without_any_binding(monkeypatch):
     monkeypatch.setattr(control, "_HAS_DBUS", False)
     with __import__("pytest").raises(RuntimeError):
         control._mpris_call("Play")
+
+
+# --- PLA-010: heartbeat_interval_sec default 1 s, range 0.5..30, float ---
+
+
+def test_config_heartbeat_default_is_one_second(monkeypatch):
+    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
+    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
+    monkeypatch.delenv("DAEMON_HEARTBEAT_INTERVAL_SEC", raising=False)
+    cfg = DaemonConfig.from_env()
+    assert cfg.heartbeat_interval_sec == 1.0
+
+
+def test_config_heartbeat_rejects_out_of_range(monkeypatch):
+    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
+    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
+    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "0.3")
+    with pytest.raises(SystemExit) as exc:
+        DaemonConfig.from_env()
+    assert exc.value.code == 2
+    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "31")
+    with pytest.raises(SystemExit):
+        DaemonConfig.from_env()
+
+
+def test_config_heartbeat_accepts_float_boundaries(monkeypatch):
+    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
+    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
+    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "0.5")
+    assert DaemonConfig.from_env().heartbeat_interval_sec == 0.5
+    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "30")
+    assert DaemonConfig.from_env().heartbeat_interval_sec == 30.0
+    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "2.5")
+    assert DaemonConfig.from_env().heartbeat_interval_sec == 2.5
+
+
+def test_config_heartbeat_rejects_non_numeric(monkeypatch):
+    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
+    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
+    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "abc")
+    with pytest.raises(SystemExit) as exc:
+        DaemonConfig.from_env()
+    assert exc.value.code == 2
+
+
+# --- PLA-011/PLA-012: heartbeat loop (immediate beat, throttle, heavy split) ---
+
+
+class FakeClock:
+    def __init__(self, start=1000.0):
+        self.t = start
+
+    def monotonic(self):
+        return self.t
+
+    async def sleep(self, seconds):
+        self.t += seconds
+        await asyncio.sleep(0)  # yield so the driver coroutine can run
+
+
+class ScriptedControl:
+    """get_state driven by the fake clock: playing flips at flip_t, title at title_t."""
+
+    def __init__(self, clock, flip_t=None, title_t=None):
+        self.clock = clock
+        self.flip_t = flip_t
+        self.title_t = title_t
+
+    def get_state(self):
+        playing = self.clock.t < self.flip_t if self.flip_t is not None else True
+        title = "B" if self.title_t is not None and self.clock.t >= self.title_t else "A"
+        return {"playing": playing, "title": title, "artist": "Artist", "position_ms": 1234}
+
+
+async def _drive_loop(clock, sends, cfg, control, max_beats, max_steps=10000):
+    from daemon.heartbeat import heartbeat_loop
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None):
+        sends.append({"t": clock.t, "include_heavy": include_heavy, "playback": playback})
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(cfg, control, FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic)
+    )
+    try:
+        for _ in range(max_steps):
+            if len(sends) >= max_beats:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+async def test_immediate_beat_on_play_change_within_250ms():
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 30.0
+    control = ScriptedControl(clock, flip_t=1000.5)  # change 0.5 s after the first beat
+    sends = []
+    await _drive_loop(clock, sends, cfg, control, max_beats=2)
+    assert len(sends) == 2
+    gap = sends[1]["t"] - sends[0]["t"]
+    assert gap <= 0.75 and gap < cfg.heartbeat_interval_sec  # immediate, not after 30 s (PLA-011)
+    assert sends[1]["playback"]["playing"] is False
+
+
+async def test_two_changes_within_250ms_produce_only_one_beat():
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 30.0
+    # playing flips at 1000.1, title changes at 1000.2: both inside the 250 ms throttle window
+    control = ScriptedControl(clock, flip_t=1000.1, title_t=1000.2)
+    sends = []
+    await _drive_loop(clock, sends, cfg, control, max_beats=2)
+    assert len(sends) == 2
+    extra = [s for s in sends if s["t"] > sends[0]["t"] and s["t"] <= 1000.3]
+    assert len(extra) == 1  # throttled to a single beat (PLA-011)
+
+
+async def test_light_beats_omit_heavy_fields_29_of_30():
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 1.0
+    sends = []
+    await _drive_loop(clock, sends, cfg, ScriptedControl(clock), max_beats=30)
+    assert len(sends) == 30
+    heavy = [s for s in sends if s["include_heavy"]]
+    assert len(heavy) == 1  # only the first of 30 beats carries the device list (PLA-012)
+    assert all(s["playback"]["position_ms"] == 1234 for s in sends)  # light beat still has playback+position
+
+
+async def test_heavy_beat_on_listener_address_change(monkeypatch):
+    import daemon.heartbeat as hb
+
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 1.0
+    ips = iter(["10.0.0.5", "10.0.0.5", "10.0.0.9", "10.0.0.9", "10.0.0.9"])
+    monkeypatch.setattr(hb, "lan_ip", lambda: next(ips))
+    sends = []
+    await _drive_loop(clock, sends, cfg, ScriptedControl(clock), max_beats=3)
+    assert sends[0]["include_heavy"] is True  # first beat
+    assert sends[1]["include_heavy"] is False
+    assert sends[2]["include_heavy"] is True  # listener address changed (PLA-012)
+
+
+async def test_heavy_beat_requested_via_409(monkeypatch):
+    import daemon.heartbeat as hb
+
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 1.0
+    sends = []
+    calls = {"n": 0}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None):
+        calls["n"] += 1
+        sends.append({"t": clock.t, "include_heavy": include_heavy})
+        if calls["n"] == 1:
+            return {"error": {"code": "heavy_payload_requested", "message": "schweres Payload anfordern"}}
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        hb.heartbeat_loop(cfg, ScriptedControl(clock), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 2:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert sends[0]["include_heavy"] is True  # beat 1 is the 30th-cadence beat anyway
+    assert sends[1]["include_heavy"] is True  # 409 requested heavy payload (PLA-012)
+
+
+async def test_send_heartbeat_light_payload_has_no_heavy_fields():
+    from daemon.heartbeat import send_heartbeat
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = request.read().decode()
+        return httpx.Response(200, json={"ok": True})
+
+    transport = httpx.MockTransport(handler)
+    import daemon.heartbeat as hb
+
+    original = httpx.AsyncClient
+
+    class PatchedClient(original):
+        def __init__(self, *a, **kw):
+            kw["transport"] = transport
+            super().__init__(*a, **kw)
+
+    hb.httpx.AsyncClient = PatchedClient
+    try:
+        await send_heartbeat(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False)
+    finally:
+        hb.httpx.AsyncClient = original
+    assert "playback" in captured["body"] and "spotify_process_status" in captured["body"]
+    assert "audio_devices" not in captured["body"] and "listener_address" not in captured["body"]  # PLA-012
+
+
+# --- PLA-013: MPRIS Position via CLI fallback chain (subprocess mocked) ---
+
+
+class FakeProc:
+    def __init__(self, returncode=0, stdout=""):
+        self.returncode = returncode
+        self.stdout = stdout
+
+
+def _patch_run(monkeypatch, outputs):
+    """outputs: dict tool-name -> FakeProc or Exception; default FileNotFoundError."""
+    from daemon.control import linux as control
+
+    def fake_run(cmd, *a, **kw):
+        tool = cmd[0]
+        out = outputs.get(tool, FileNotFoundError(tool))
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    monkeypatch.setattr(control.subprocess, "run", fake_run)
+
+
+def test_position_chain_busctl_success(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    calls = []
+
+    def fake_run(cmd, *a, **kw):
+        calls.append(cmd[0])
+        if cmd[0] == "busctl":
+            return FakeProc(0, '   x 53940000\n')
+        raise AssertionError("gdbus/dbus-send must not be called after busctl success")
+
+    monkeypatch.setattr(control.subprocess, "run", fake_run)
+    assert control.read_position_ms() == 53940
+    assert calls == ["busctl"]
+
+
+def test_position_chain_busctl_fail_gdbus_success(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    _patch_run(monkeypatch, {"busctl": FakeProc(1, "error"), "gdbus": FakeProc(0, "(<int64 102497000>,)\n")})
+    assert control.read_position_ms() == 102497
+
+
+def test_position_chain_busctl_and_gdbus_fail_dbus_send_success(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    _patch_run(
+        monkeypatch,
+        {
+            "busctl": FakeProc(0, "unparseable"),
+            "gdbus": FakeProc(0, "no int64 here"),
+            "dbus-send": FakeProc(0, '   variant       int64 139445000\n'),
+        },
+    )
+    assert control.read_position_ms() == 139445
+
+
+def test_position_chain_all_stages_failed_returns_none(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    _patch_run(monkeypatch, {})  # every tool missing
+    assert control.read_position_ms() is None  # no exception (PLA-013)
+
+
+def test_position_chain_stage_switch_logged_once(monkeypatch, caplog):
+    import logging as _logging
+
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    _patch_run(monkeypatch, {"busctl": FakeProc(1, ""), "gdbus": FakeProc(0, "(<int64 5000000>,)")})
+    with caplog.at_level(_logging.INFO, logger="daemon.control.linux"):
+        assert control.read_position_ms() == 5000
+        assert control.read_position_ms() == 5000
+    busctl_logs = [r for r in caplog.records if "busctl" in r.getMessage()]
+    assert len(busctl_logs) == 1  # logged once per stage, not per beat (PLA-013)
+
+
+def test_get_state_includes_position_ms(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    monkeypatch.setattr(control, "_mpris_call", lambda method: "Playing" if method.endswith("PlaybackStatus") else {"xesam:title": "Song", "xesam:artist": ["Artist"]})
+    _patch_run(monkeypatch, {"busctl": FakeProc(0, "x 212172000")})
+    state = control.get_state()
+    assert state["playing"] is True
+    assert state["title"] == "Song"
+    assert state["position_ms"] == 212172
