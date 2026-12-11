@@ -87,7 +87,10 @@ def active_session_id() -> int | None:
         return None
     import ctypes
 
-    session = ctypes.windll.wtsapi32.WTSGetActiveConsoleSessionId()
+    try:
+        session = ctypes.windll.wtsapi32.WTSGetActiveConsoleSessionId()
+    except (AttributeError, OSError):
+        return None
     if session == 0xFFFFFFFF:
         return None
     return int(session)
