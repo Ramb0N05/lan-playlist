@@ -205,7 +205,8 @@ export function MonitoringAdmin() {
             <div className="flex flex-wrap gap-1">
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/play` })} disabled={!daemonOnline} testId="daemon-play">Play</Button>
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/pause` })} disabled={!daemonOnline} testId="daemon-pause">Pause</Button>
-              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/open_playlist`, body: { args: { playlist_uri: "spotify:playlist:x" } } })} disabled={!daemonOnline} testId="daemon-open">Playlist öffnen</Button>
+              {/* MOD-351: no URI from the frontend - the backend resolves the active event's playlist */}
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/open_playlist` })} disabled={!daemonOnline} testId="daemon-open">Playlist starten</Button>
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_start` })} disabled={!daemonOnline} testId="daemon-client-start">Client starten</Button>
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_restart` })} disabled={!daemonOnline} testId="daemon-client-restart">Client neu starten</Button>
             </div>
