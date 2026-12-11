@@ -85,12 +85,27 @@ def seed() -> None:
     db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=1))
     db.add(SpotifyAccount(account="admin", access_token=None, refresh_token="rt", expires_at=None, authorized_at=to_iso(now), scopes="playlist-modify-public playlist-modify-private"))
     db.add(SpotifyAccount(account="playback", access_token="at", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="user-read-playback-state user-modify-playback-state"))
-    db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json='{"audio_devices":[{"id":"d1","name":"Lautsprecher","is_default":true}],"default_device":"d1"}', restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))
-    db.add(AppSetting(key="watchdog_last", value='{"ts":"%s","warnings":[],"playing":true,"current_track":"t1","progress_ms":1000}' % to_iso(now)))
+    db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json=_json.dumps({"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000}, "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}], "default_device": "d1"}, ensure_ascii=False), restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))
+    db.add(AppSetting(key="watchdog_last", value='{"ts":"%s","warnings":[],"playing":true,"paused":false,"current_track":"t1","progress_ms":1000}' % to_iso(now)))
     from app.services import audit
 
     audit.log_action(db, "song_add", {"event_id": event.id, "song_id": 1, "spotify_track_id": "t1"}, actor_user_id=user.id, spotify_snapshot_id="snap1")
     audit.log_action(db, "config_change", {"event_id": event.id}, actor_user_id=admin.id)
+    db.commit()
+    db.close()
+
+
+def set_daemon_playback(playing: bool, position_ms: int) -> None:
+    """Update the seeded daemon report in the live SQLite DB (backend reads it per request)."""
+    from sqlalchemy import select
+
+    engine = create_engine(f"sqlite:///{SHOTS.parent / 'ui-test.db'}", connect_args={"check_same_thread": False})
+    db = sessionmaker(bind=engine)()
+    dev = db.execute(select(PlaybackDevice)).scalars().first()
+    report = _json.loads(dev.last_report_json)
+    report["playback"] = {"playing": playing, "title": "Testlied", "artist": "Künstler", "position_ms": position_ms}
+    dev.last_report_json = _json.dumps(report, ensure_ascii=False)
+    dev.last_seen = to_iso(datetime.now(timezone.utc))
     db.commit()
     db.close()
 
@@ -172,6 +187,73 @@ def main() -> int:
             assert "dark" in driver.execute_script("return document.documentElement.className")
 
         check("dark-default", c_dark_default)
+
+        # count /api/public/status requests from here on (PLA-031/052)
+        driver.execute_cdp_cmd(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {"source": "window.__statusCalls = 0; const of = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/public/status')) window.__statusCalls++; return of(...a); };"},
+        )
+
+        # --- PLA-030/031: progress ticks locally every second without new status requests ---
+        driver.get(BACKEND_URL)
+        time.sleep(1.5)
+
+        def c_progress_ticks_locally():
+            assert has("current-song")
+            assert "Läuft gerade" in text_of("current-song")
+            assert "Daemon" in text_of("playback-source")
+            assert "beobachtet um" in text_of("playback-source")
+            p1 = text_of("current-progress")
+            c1 = driver.execute_script("return window.__statusCalls")
+            time.sleep(2.5)
+            p2 = text_of("current-progress")
+            c2 = driver.execute_script("return window.__statusCalls")
+            assert p1 != p2, f"progress did not tick locally: {p1!r} == {p2!r}"
+            assert c2 - c1 <= 1, f"too many status requests in 2.5 s: {c1} -> {c2}"
+
+        check("progress-ticks-locally", c_progress_ticks_locally)
+
+        def c_status_poll_5s():
+            time.sleep(4.0)  # total ~6.5 s since load: 5 s poll may have fired once, 1 s poll would have fired ~6x
+            calls = driver.execute_script("return window.__statusCalls")
+            assert calls <= 2, f"status polled too often: {calls} calls in ~6.5 s"
+            assert calls >= 1
+
+        check("status-poll-5s", c_status_poll_5s)
+
+        # --- PLA-031/052: refetch at the expected song end (before the 5 s poll) ---
+        set_daemon_playback(True, 198500)  # duration 200000 ms -> ends in 1.5 s
+        driver.get(BACKEND_URL)
+        time.sleep(1.0)
+
+        def c_song_end_refetch():
+            base = driver.execute_script("return window.__statusCalls")
+            time.sleep(2.5)  # song ends after ~1.5 s -> refetch must have fired before the 5 s poll
+            calls = driver.execute_script("return window.__statusCalls")
+            assert calls >= base + 1, f"no song-end refetch: {base} -> {calls}"
+
+        check("song-end-refetch", c_song_end_refetch)
+
+        # --- PLA-032: paused track stays visible with marker, frozen position, source ---
+        set_daemon_playback(False, 65000)
+        driver.get(BACKEND_URL)
+        time.sleep(1.5)
+
+        def c_paused_marker():
+            assert has("paused-marker")
+            assert "pausiert" in text_of("paused-marker")
+            assert "Zurzeit läuft kein Song" not in driver.page_source
+            assert "Testlied" in text_of("current-song")
+            assert "Daemon" in text_of("playback-source")
+            p1 = text_of("current-progress")
+            time.sleep(2.2)
+            p2 = text_of("current-progress")
+            assert p1 == p2, f"paused position must freeze: {p1!r} != {p2!r}"
+            assert "1:05" in p1
+
+        check("paused-marker", c_paused_marker)
+
+        set_daemon_playback(True, 1000)  # restore playing state for the remaining checks
 
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()

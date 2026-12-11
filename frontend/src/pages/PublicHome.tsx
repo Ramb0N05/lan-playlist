@@ -1,7 +1,7 @@
 // ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
-// Polling on this page is max 1 s (current song progress bar).
-import { useState } from "react";
-import { usePollingQuery } from "../hooks/polling";
+// Status polls every 5 s; the progress display interpolates locally with a 1 s tick (no network).
+import { useEffect, useState } from "react";
+import { STATUS_POLL_INTERVAL_MS, usePlaybackProgress, usePollingQuery } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { SpotifyAttribution, SunriseAttribution } from "../components/Attribution";
 import { Button, Card, formatDuration } from "../components/ui";
@@ -14,13 +14,26 @@ interface ChartData {
 }
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
-  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: 1000 });
+  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
   const [showSunrise, setShowSunrise] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const s = status.data;
+  const progressMs = usePlaybackProgress(s);
+
+  // one-shot refetch at the expected song end (or after 30 s at the latest), re-planned after each refetch
+  useEffect(() => {
+    if (!s?.current || !s.current.is_playing || s.current.duration_ms <= 0) return;
+    const remaining = s.current.duration_ms - progressMs;
+    if (remaining <= 0) return;
+    const id = setTimeout(() => status.refetch(), Math.min(remaining, 30_000));
+    return () => clearTimeout(id);
+  }, [s, progressMs, status]);
+
+  const progressPct =
+    s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
 
   const copyPlaylistLink = async () => {
     if (!s?.playlist_url) return;
@@ -28,9 +41,6 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     setCopied(ok);
     if (ok) setTimeout(() => setCopied(false), 2000);
   };
-
-  const progressPct =
-    s?.current && s.current.duration_ms > 0 ? Math.min(100, (s.current.progress_ms / s.current.duration_ms) * 100) : 0;
 
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="public-home">
@@ -50,15 +60,24 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
             <div>Veranstaltung: {s.event.name}</div>
             {s.current ? (
               <div data-testid="current-song">
-                Läuft gerade: {s.current.title} – {s.current.artist}
+                {s.current.is_playing ? "Läuft gerade" : "Pausiert"}: {s.current.title} – {s.current.artist}
                 {s.current.added_by ? ` (von ${s.current.added_by})` : ""}
+                {s.current.paused && (
+                  <span data-testid="paused-marker" className="ml-1 rounded bg-amber-800 px-1 text-xs">
+                    pausiert
+                  </span>
+                )}
                 {" · "}
                 <span data-testid="current-progress">
-                  {formatDuration(s.current.progress_ms)} von {formatDuration(s.current.duration_ms)}
+                  {formatDuration(progressMs)} von {formatDuration(s.current.duration_ms)}
                 </span>
                 {s.active_device_name && (
                   <span data-testid="current-device"> · auf „{s.active_device_name}“</span>
                 )}
+                <div data-testid="playback-source" className="text-xs text-gray-400">
+                  Quelle: {s.current.source === "daemon" ? "Daemon" : "Web API"}
+                  {s.current.observed_at ? ` · beobachtet um ${new Date(s.current.observed_at).toLocaleTimeString("de-DE")}` : ""}
+                </div>
               </div>
             ) : (
               <div>Zurzeit läuft kein Song.</div>
@@ -104,7 +123,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               const isCurrent = s.current_track_id === q.spotify_track_id && !!s.current;
               const qProgress =
                 isCurrent && s.current && s.current.duration_ms > 0
-                  ? Math.min(100, (s.current.progress_ms / s.current.duration_ms) * 100)
+                  ? Math.min(100, (progressMs / s.current.duration_ms) * 100)
                   : 0;
               return (
                 <li
@@ -145,7 +164,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     )}
                     {isCurrent && (
                       <span className="ml-1" data-testid={`queue-progress-${q.position}`}>
-                        ({formatDuration(s.current!.progress_ms)} von {formatDuration(s.current!.duration_ms)})
+                        ({formatDuration(progressMs)} von {formatDuration(s.current!.duration_ms)})
                       </span>
                     )}
                   </span>

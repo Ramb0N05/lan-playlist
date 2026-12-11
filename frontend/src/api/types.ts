@@ -3,11 +3,17 @@ export interface PublicStatus {
   current: {
     title: string;
     artist: string;
-    spotify_track_id: string;
+    spotify_track_id: string | null;
     position: number;
     duration_ms: number;
     added_by: string | null;
     progress_ms: number;
+    position_ms: number | null;
+    is_playing: boolean;
+    paused: boolean;
+    observed_at: string | null;
+    source: "daemon" | "web_api";
+    track_id: string | null;
     cover_url: string | null;
   } | null;
   queue: {
