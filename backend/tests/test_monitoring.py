@@ -170,6 +170,37 @@ def test_monitoring_current_track_source_web_api_on_stale_report(client, mdb):
     assert ct["id"] == "t9" and ct["title"] == "Anderer" and ct["position_ms"] == 777
 
 
+# --- MOD-200: both endpoints derive title/artist/is_playing/source from exactly one merge; no track id in display fields ---
+
+
+def test_mod200_daemon_only_without_playback_account_both_endpoints_identical(client, mdb):
+    # fresh daemon report, no watchdog_last row and no SpotifyAccount rows at all
+    _seed_song(mdb)
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\\u00fcnstler", "position_ms": 42000}, age_sec=1)
+    pub = client.get("/api/public/status").json()
+    _login_admin(client)
+    mon = client.get("/api/admin/playback/status").json()
+    assert pub["current"]["title"] == mon["current_track"]["title"] == "Testlied"
+    assert pub["current"]["artist"] == mon["current_track"]["artist"] == "K\\u00fcnstler"
+    assert pub["current"]["is_playing"] is True and mon["current_track"]["is_playing"] is True
+    assert pub["current"]["source"] == mon["current_track"]["source"] == "daemon"
+
+
+def test_mod200_no_title_means_no_track_id_in_display_fields(client, mdb):
+    import re
+
+    # watchdog knows only a raw 22-char track id that resolves to nothing; no daemon report
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "4uLU6hMCjMI75M1A2tKUQC", "progress_ms": 5, "warnings": [], "playing": True})))
+    mdb.commit()
+    _login_admin(client)
+    mon = client.get("/api/admin/playback/status").json()
+    ct = mon["current_track"]
+    assert ct["title"] is None and ct["artist"] is None
+    assert ct["is_playing"] is True and ct["source"] == "web_api"  # merged state, not watchdog.playing alone
+    for field in ("title", "artist"):
+        assert not re.fullmatch(r"[A-Za-z0-9]{22}", ct[field] or "")
+
+
 # --- MOD-020: daemon route forwards spotify_volume to the listener ---
 
 
