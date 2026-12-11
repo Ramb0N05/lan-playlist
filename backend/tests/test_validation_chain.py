@@ -237,3 +237,23 @@ async def test_sync_empty_read_never_wipes_db(db, event, user):
     assert result["total"] == 0 and result["removed"] == 0
     songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
     assert len(songs) == 1 and songs[0].spotify_track_id == "keepme"
+
+
+async def test_sync_parses_track_id_from_uri_when_id_missing(db, event, user):
+    # defensive parse: items whose track has no id but a spotify:track: uri
+    from app.models import Song
+    from app.services.playlist import sync_playlist_from_spotify
+    from sqlalchemy import select
+
+    class UriClient:
+        async def get_playlist_items(self, pid, token, offset=0, limit=100):
+            return {
+                "total": 1,
+                "next": None,
+                "items": [{"track": {"id": None, "uri": "spotify:track:fromuri1", "name": "X", "artists": [], "duration_ms": 1, "album": {"images": []}}}],
+            }
+
+    result = await sync_playlist_from_spotify(db, UriClient(), event, "tok")
+    assert result["total"] == 1 and result["added"] == 1
+    songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
+    assert songs[0].spotify_track_id == "fromuri1"

@@ -12,7 +12,6 @@ from ..db import get_db
 from ..models import AppSetting, Event, Role, Song, TrackCache, User, display_name_of
 from ..services import budget, stats
 from ..spotify.links import LinkParseError, parse_playlist_id
-from ..timeutil import utcnow_iso
 
 router = APIRouter(prefix="/api/public", tags=["public"])
 
@@ -47,55 +46,22 @@ async def public_status(db: Session = Depends(get_db)):
     covers = {c.spotify_track_id: c.cover_url for c in db.execute(select(TrackCache)).scalars().all()}
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
-    current = None
-    if watchdog.get("current_track"):
-        current_song = next((s for s in songs if s.spotify_track_id == watchdog["current_track"]), None)
-        if current_song is None:
-            # fall back to the track cache; if still unknown, fetch metadata via the Spotify API
-            cache = db.get(TrackCache, watchdog["current_track"])
-            if cache is None:
-                from ..services.playback import get_valid_token
-                from ..spotify.client import SpotifyClient
+    # same resolver as the monitoring view: Song -> TrackCache -> Spotify API
+    from ..services.playback import resolve_current_track
 
-                token = await get_valid_token(db, "admin")
-                if token:
-                    try:
-                        data = await SpotifyClient().get_track(watchdog["current_track"], token)
-                        images = (data.get("album") or {}).get("images") or []
-                        cache = TrackCache(
-                            spotify_track_id=watchdog["current_track"],
-                            title=data["name"],
-                            artist=", ".join(a["name"] for a in data.get("artists", [])),
-                            duration_ms=data["duration_ms"],
-                            cover_url=images[-1]["url"] if images else None,
-                            fetched_at=utcnow_iso(),
-                        )
-                        db.add(cache)
-                        db.commit()
-                    except Exception:
-                        pass
-            if cache is not None:
-                current = {
-                    "title": cache.title,
-                    "artist": cache.artist,
-                    "spotify_track_id": cache.spotify_track_id,
-                    "position": 0,
-                    "duration_ms": cache.duration_ms,
-                    "added_by": None,
-                    "progress_ms": watchdog.get("progress_ms", 0),
-                    "cover_url": cache.cover_url,
-                }
-        if current_song:
-            current = {
-                "title": current_song.title,
-                "artist": current_song.artist,
-                "spotify_track_id": current_song.spotify_track_id,
-                "position": current_song.position_in_playlist,
-                "duration_ms": current_song.duration_ms,
-                "added_by": users.get(current_song.added_by_user_id) if current_song.added_by_user_id else None,
-                "progress_ms": watchdog.get("progress_ms", 0),
-                "cover_url": covers.get(current_song.spotify_track_id),
-            }
+    resolved = await resolve_current_track(db, watchdog.get("current_track"))
+    current = None
+    if resolved:
+        current = {
+            "title": resolved["title"],
+            "artist": resolved["artist"],
+            "spotify_track_id": resolved["spotify_track_id"],
+            "position": resolved["position"],
+            "duration_ms": resolved["duration_ms"],
+            "added_by": users.get(resolved["added_by_user_id"]) if resolved["added_by_user_id"] else None,
+            "progress_ms": watchdog.get("progress_ms", 0),
+            "cover_url": covers.get(resolved["spotify_track_id"]) or resolved["cover_url"],
+        }
     queue = [
         {
             "position": s.position_in_playlist,

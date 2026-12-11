@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 
 import httpx
 from sqlalchemy import select
@@ -16,6 +17,66 @@ from . import audit
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _token_cipher_key() -> bytes:
+    from ..config import get_settings
+
+    secret = get_settings().session_secret.encode()
+    return hashlib.sha256(b"lan-playlist-device-token-v1:" + secret).digest()
+
+
+def _xor_crypt(plain: str, key: bytes) -> str:
+    """Keyed stream cipher (SHA256 keystream) so the plain token never rests in the DB unprotected."""
+    nonce = os.urandom(16)
+    data = plain.encode()
+    out = bytearray()
+    counter = 0
+    for i in range(0, len(data), 32):
+        block = hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest()
+        out.extend(b ^ c for b, c in zip(data[i : i + 32], block))
+        counter += 1
+    return nonce.hex() + ":" + out.hex()
+
+
+def _xor_decrypt(blob: str, key: bytes) -> str:
+    nonce_hex, data_hex = blob.split(":", 1)
+    nonce = bytes.fromhex(nonce_hex)
+    data = bytes.fromhex(data_hex)
+    out = bytearray()
+    counter = 0
+    for i in range(0, len(data), 32):
+        block = hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest()
+        out.extend(b ^ c for b, c in zip(data[i : i + 32], block))
+        counter += 1
+    return bytes(out).decode()
+
+
+def store_device_token(db: Session, device_id: int, plain: str) -> None:
+    """Persist the device token (encrypted with a SESSION_SECRET-derived key) so it
+    survives container restarts without rotation; the hash stays the auth credential."""
+    row = db.get(AppSetting, f"device_token_enc_{device_id}")
+    if row is None:
+        row = AppSetting(key=f"device_token_enc_{device_id}", value="")
+        db.add(row)
+    row.value = _xor_crypt(plain, _token_cipher_key())
+    remember_device_token(device_id, plain)
+
+
+def get_runtime_token(db: Session, device_id: int) -> str | None:
+    """Plain token for daemon forwarding; restored from the encrypted DB copy after a restart."""
+    plain = _runtime_tokens.get(device_id)
+    if plain:
+        return plain
+    row = db.get(AppSetting, f"device_token_enc_{device_id}")
+    if row and row.value:
+        try:
+            plain = _xor_decrypt(row.value, _token_cipher_key())
+        except Exception:
+            return None
+        remember_device_token(device_id, plain)
+        return plain
+    return None
 
 
 def get_account_token(db: Session, account: str) -> str | None:
@@ -101,13 +162,10 @@ async def daemon_action(db: Session, device_id: int, action: str, actor_id: int 
         return {"ok": False, "error": {"code": "no_device", "message": "Gerät unbekannt"}}
     if not device.listener_address:
         return {"ok": False, "error": {"code": "daemon_unreachable", "message": "Daemon nicht erreichbar (kein Heartbeat)"}}
-    token_row = db.execute(select(PlaybackDevice).where(PlaybackDevice.id == device_id)).scalar_one()
-    # token is stored hashed only; the plain token must be provided via app settings cache is not possible,
-    # so the daemon token plaintext is kept in-memory at rotation time only. For forwarding we use the stored
-    # plaintext kept in a runtime-only dict (never persisted).
-    plain = _runtime_tokens.get(device_id)
+    # plain token is restored from the encrypted DB copy after a container restart (no rotation needed)
+    plain = get_runtime_token(db, device_id)
     if not plain:
-        return {"ok": False, "error": {"code": "no_token", "message": "Kein Klartext-Token im Speicher (nach Neustart neu rotieren)"}}
+        return {"ok": False, "error": {"code": "no_token", "message": "Kein Device-Token vorhanden (Token rotieren)"}}
     host, _, port = device.listener_address.partition(":")
     url = f"http://{host}:{port}/command"
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -125,6 +183,60 @@ _runtime_tokens: dict[int, str] = {}
 
 def remember_device_token(device_id: int, plain: str) -> None:
     _runtime_tokens[device_id] = plain
+
+
+async def resolve_current_track(db: Session, track_id: str | None) -> dict | None:
+    """Resolve a track id to display metadata, identical for monitoring and public status.
+
+    Fallback chain: Song row -> TrackCache -> Spotify API get_track (cache upsert) (ANF-032).
+    """
+    if not track_id:
+        return None
+    from ..models import Song
+
+    song = db.execute(select(Song).where(Song.spotify_track_id == track_id)).scalars().first()
+    if song is not None:
+        return {
+            "title": song.title,
+            "artist": song.artist,
+            "spotify_track_id": song.spotify_track_id,
+            "duration_ms": song.duration_ms,
+            "position": song.position_in_playlist,
+            "added_by_user_id": song.added_by_user_id,
+            "cover_url": None,
+        }
+    cache = db.get(TrackCache, track_id)
+    if cache is None:
+        token = await get_valid_token(db, "admin")
+        if token:
+            try:
+                from ..spotify.client import SpotifyClient
+
+                data = await SpotifyClient().get_track(track_id, token)
+                images = (data.get("album") or {}).get("images") or []
+                cache = TrackCache(
+                    spotify_track_id=track_id,
+                    title=data["name"],
+                    artist=", ".join(a["name"] for a in data.get("artists", [])),
+                    duration_ms=data.get("duration_ms", 0),
+                    cover_url=images[-1]["url"] if images else None,
+                    fetched_at=utcnow_iso(),
+                )
+                db.add(cache)
+                db.commit()
+            except Exception:
+                pass
+    if cache is None:
+        return None
+    return {
+        "title": cache.title,
+        "artist": cache.artist,
+        "spotify_track_id": cache.spotify_track_id,
+        "duration_ms": cache.duration_ms,
+        "position": 0,
+        "added_by_user_id": None,
+        "cover_url": cache.cover_url,
+    }
 
 
 async def get_monitoring_status(db: Session, now=None) -> dict:
@@ -155,47 +267,14 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             "has_refresh_token": bool(acc.refresh_token),
             "scopes": acc.scopes,
         }
-    current_title = None
-    current_artist = None
-    if watchdog.get("current_track"):
-        from ..models import Song as _Song, TrackCache
-
-        song = db.execute(
-            __import__("sqlalchemy").select(_Song).where(_Song.spotify_track_id == watchdog["current_track"])
-        ).scalars().first()
-        if song is not None:
-            current_title = song.title
-            current_artist = song.artist
-        else:
-            cache = db.get(TrackCache, watchdog["current_track"])
-            if cache is None:
-                # no cache entry -> fetch the title via the Spotify API (ANF-032 cache upsert)
-                token = await get_valid_token(db, "admin")
-                if token:
-                    try:
-                        from ..spotify.client import SpotifyClient
-                        from ..timeutil import utcnow_iso
-
-                        data = await SpotifyClient().get_track(watchdog["current_track"], token)
-                        images = (data.get("album") or {}).get("images") or []
-                        cache = TrackCache(
-                            spotify_track_id=watchdog["current_track"],
-                            title=data["name"],
-                            artist=", ".join(a["name"] for a in data.get("artists", [])),
-                            duration_ms=data["duration_ms"],
-                            cover_url=images[-1]["url"] if images else None,
-                            fetched_at=utcnow_iso(),
-                        )
-                        db.add(cache)
-                        db.commit()
-                    except Exception:
-                        pass
-            if cache is not None:
-                current_title = cache.title
-                current_artist = cache.artist
+    resolved = await resolve_current_track(db, watchdog.get("current_track"))
     return {
         "watchdog": watchdog,
-        "current_track": {"title": current_title, "artist": current_artist, "id": watchdog.get("current_track")},
+        "current_track": {
+            "title": resolved["title"] if resolved else None,
+            "artist": resolved["artist"] if resolved else None,
+            "id": watchdog.get("current_track"),
+        },
         "devices": device_info,
         "spotify_accounts": accounts,
         "server_time": utcnow_iso(),
