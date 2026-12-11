@@ -36,9 +36,29 @@ async def webapi_control(action: str, payload: dict | None = None, db: Session =
 
 @router.post("/playback/daemon/{device_id}/{action}")
 async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
-    if action not in ("play", "pause", "volume", "device_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device"):
+    if action not in ("play", "pause", "volume", "device_volume", "get_volume", "get_device_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device"):
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
     result = await daemon_action(db, device_id, action, admin.id, payload.get("args") if payload else None)
+    # MOD-352: keep the stored daemon report in sync with the device state that
+    # list_devices/set_device just returned, so the dropdown, the "(Standard)" marker
+    # and the reload preselection reflect the daemon immediately
+    if action in ("list_devices", "set_device") and isinstance(result, dict) and result.get("ok"):
+        device = db.get(PlaybackDevice, device_id)
+        state = result.get("state") or {}
+        devices_list = state.get("devices")
+        if device is not None and isinstance(devices_list, list):
+            import json
+
+            try:
+                report = json.loads(device.last_report_json) if device.last_report_json else {}
+            except Exception:
+                report = {}
+            report["audio_devices"] = devices_list
+            default = next((d.get("id") for d in devices_list if isinstance(d, dict) and d.get("is_default")), None)
+            if default is not None:
+                report["default_device"] = default
+            device.last_report_json = json.dumps(report, ensure_ascii=False)
+            db.commit()
     return result
 
 
