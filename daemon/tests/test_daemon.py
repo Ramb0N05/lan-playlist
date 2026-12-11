@@ -753,7 +753,7 @@ def test_pydbus_control_commands_and_get_state(monkeypatch):
     assert control.pause() is True
     assert "Play" in calls and "Pause" in calls  # interface methods on proxy[iface]
     state = control.get_state()
-    assert state == {"playing": True, "title": "Song", "artist": "Artist", "position_ms": 4200}
+    assert state == {"playing": True, "title": "Song", "artist": "Artist", "position_ms": 4200, "duration_ms": None}  # MOD-353 adds duration_ms
 
 
 def test_pydbus_get_without_path_is_gone(monkeypatch):
@@ -2022,3 +2022,134 @@ def test_mod240_detect_dbus_backend_importable_binding_beats_cli(monkeypatch):
     monkeypatch.setattr(control, "_HAS_PYDBUS", True)
     monkeypatch.setattr(control, "_HAS_DBUS", False)
     assert control.detect_dbus_backend() == "pydbus"
+
+
+# --- MOD-350: read-only get_volume / get_device_volume commands ---
+
+
+class FakeReadOnlyControl(FakeControl):
+    def get_volume(self):
+        return {"ok": True, "percent": 42}
+
+    def get_device_volume(self):
+        return {"ok": True, "percent": 77}
+
+
+def test_get_volume_command_returns_state_percent():
+    config = FakeConfig()
+    app = create_listener(config, FakeReadOnlyControl(), FakeDevices())
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "get_volume", "args": {}}, headers={"X-Device-Token": config.device_token})
+    assert r.json() == {"ok": True, "state": {"percent": 42}}  # read-only, normalized
+
+
+def test_get_device_volume_command_returns_state_percent():
+    config = FakeConfig()
+    app = create_listener(config, FakeReadOnlyControl(), FakeDevices())
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "get_device_volume", "args": {}}, headers={"X-Device-Token": config.device_token})
+    assert r.json() == {"ok": True, "state": {"percent": 77}}
+
+
+def test_get_volume_error_passthrough():
+    class ErrControl(FakeControl):
+        def get_volume(self):
+            return {"ok": False, "error": {"code": "no_sink_input", "message": "Kein Spotify-Sink-Input gefunden"}}
+
+    config = FakeConfig()
+    app = create_listener(config, ErrControl(), FakeDevices())
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "get_volume", "args": {}}, headers={"X-Device-Token": config.device_token})
+    body = r.json()
+    assert body["ok"] is False and body["error"]["code"] == "no_sink_input"
+
+
+def test_set_device_response_includes_refreshed_devices():
+    # MOD-352: set_device must return the refreshed device list so the backend can
+    # update the "(Standard)" marker without a second list_devices round trip
+    config = FakeConfig()
+    devices = FakeDevices()
+    app = create_listener(config, FakeControl(), devices)
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "set_device", "args": {"device_id": "sink1"}}, headers={"X-Device-Token": config.device_token})
+    body = r.json()
+    assert body["ok"] is True
+    assert body["state"]["devices"] == [{"id": "sink1", "name": "Speaker", "is_default": True}]
+
+
+def test_linux_get_volume_parses_spotify_sink_input_percent(monkeypatch):
+    from daemon.control import linux as control
+
+    sink_inputs = """Sink Input #55
+\tDriver: PipeWire
+\tVolume: front-left: 65536 /  64% / 0,00 dB,   front-right: 65536 /  64% / 0,00 dB
+\tProperties:
+\t\tapplication.process.binary = "spotify"
+\t\tapplication.name = "Spotify"
+Sink Input #12
+\tDriver: PipeWire
+\tVolume: front-left: 30000 /  46% / -14,00 dB,   front-right: 30000 /  46% / -14,00 dB
+\tProperties:
+\t\tapplication.process.binary = "firefox"
+"""
+
+    def fake_check_output(cmd, *a, **kw):
+        if cmd[1] == "info":
+            return "Server String: PipeWire"
+        if cmd[1:3] == ["list", "sink-inputs"]:
+            return sink_inputs
+        raise AssertionError(f"unexpected pactl call: {cmd}")
+
+    monkeypatch.setattr(control.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(control, "_session_env", lambda: None)
+    result = control.get_volume()
+    assert result == {"ok": True, "percent": 64}  # spotify sink-input, not firefox
+
+
+def test_linux_get_volume_no_sink_input(monkeypatch):
+    from daemon.control import linux as control
+
+    def fake_check_output(cmd, *a, **kw):
+        if cmd[1] == "info":
+            return "ok"
+        return "Sink Input #1\n\tVolume: front-left: 1 /   5% / x dB\n\tProperties:\n\t\tapplication.process.binary = \"firefox\"\n"
+
+    monkeypatch.setattr(control.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(control, "_session_env", lambda: None)
+    result = control.get_volume()
+    assert result["ok"] is False and result["error"]["code"] == "no_sink_input"
+
+
+def test_linux_get_device_volume_reads_default_sink(monkeypatch):
+    from daemon.control import linux as control
+
+    calls = []
+
+    def fake_check_output(cmd, *a, **kw):
+        calls.append(cmd)
+        if cmd[1] == "info":
+            return "ok"
+        if cmd[1] == "get-default-sink":
+            return "alsa_output.pci.analog-stereo\n"
+        if cmd[1:3] == ["get-sink-volume", "alsa_output.pci.analog-stereo"]:
+            return "Volume: front-left: 40000 /  61% / -12,00 dB,   front-right: 40000 /  61% / -12,00 dB\n"
+        raise AssertionError(f"unexpected pactl call: {cmd}")
+
+    monkeypatch.setattr(control.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(control, "_session_env", lambda: None)
+    assert control.get_device_volume() == {"ok": True, "percent": 61}
+    assert not any(cmd[1] == "set-sink-volume" for cmd in calls)  # read-only: never sets
+
+
+def test_linux_get_state_includes_duration_ms_from_mpris_length(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    monkeypatch.setattr(
+        control,
+        "_mpris_call",
+        lambda method: "Playing" if method.endswith("PlaybackStatus") else {"xesam:title": "Song", "xesam:artist": ["A"], "mpris:length": 200000000},
+    )
+    _patch_run(monkeypatch, {"busctl": FakeProc(0, "x 5000000")})
+    state = control.get_state()
+    assert state["duration_ms"] == 200000  # MOD-353: mpris:length microseconds -> ms
