@@ -12,6 +12,7 @@ Env:  BACKEND_URL (default http://127.0.0.1:8123), SHOTS_DIR (default ./shots)
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -359,16 +360,98 @@ def main() -> int:
             daemon = text_of("actions-daemon")
             assert "Web API" in web and "Play" in web and "Pause" in web
             assert "Daemon" in daemon
-            assert has("volume-webapi") and has("volume-daemon")
+            # MOD-210: exactly one volume slider in the whole monitoring view
+            sliders = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin'] input[type='range']")
+            assert len(sliders) == 1, f"expected exactly one volume slider, got {len(sliders)}"
+            assert sliders[0].get_attribute("data-testid") == "volume-slider"
             assert has("volume-channel")  # MOD-020: volume channel selection
             channel = driver.find_element(By.CSS_SELECTOR, "[data-testid='volume-channel']")
             labels = [o.text for o in channel.find_elements(By.TAG_NAME, "option")]
             assert any("Web API" in l for l in labels) and any("OS-Lautst" in l for l in labels) and any("Spotify-intern" in l for l in labels)
+            # MOD-200: merged song display, never a raw 22-char track id; is_playing from the merge
+            ct_text = text_of("monitoring-current-track")
+            assert "Testlied" in ct_text and "Künstler" in ct_text
+            assert not re.search(r"[A-Za-z0-9]{22}", ct_text), f"track id leaked into the display: {ct_text!r}"
+            assert text_of("monitoring-playing").endswith("ja")
             assert has("device-dropdown")
             assert has("device-token-box") and has("register-device")
             assert "Keine Abweichungen" in driver.page_source or "watchdog-warnings" in driver.page_source
 
         check("admin-monitoring", c_monitoring)
+
+        # --- MOD-210: the single slider sends exactly the selected channel's request path ---
+        driver.execute_cdp_cmd(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {"source": "window.__posts = []; const of = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/admin/playback/')) window.__posts.push(String(a[0]) + ' ' + (a[1] && a[1].body ? String(a[1].body) : '')); return of(...a); };"},
+        )
+        driver.get(BACKEND_URL + "/")  # reload so the fetch hook is installed before the app runs
+        time.sleep(1.5)
+        has("login-button").click()
+        time.sleep(0.5)
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+        time.sleep(1.5)
+        has("nav-admin").click()
+        time.sleep(1)
+        has("tab-monitoring").click()
+        time.sleep(1.5)
+
+        def commit_slider(value: str) -> None:
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='volume-slider']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(el, arguments[0]);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                el.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+                """,
+                value,
+            )
+            time.sleep(0.8)
+
+        def select_channel(channel: str) -> None:
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='volume-channel']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+                setter.call(el, arguments[0]);
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                """,
+                channel,
+            )
+            time.sleep(0.5)
+
+        def posts() -> list:
+            return driver.execute_script("return window.__posts") or []
+
+        def c_volume_slider_channels():
+            assert has("volume-slider")
+            n0 = len(posts())
+            select_channel("daemon_os")
+            commit_slider("70")
+            p = [x for x in posts()[n0:] if "/playback/" in x]
+            assert any("/api/admin/playback/daemon/1/volume" in x for x in p), f"daemon_os must hit the daemon volume path: {p}"
+            assert not any("/webapi/volume" in x for x in p), f"daemon_os must never call the web api path: {p}"
+            n1 = len(posts())
+            select_channel("daemon_spotify")
+            commit_slider("65")
+            p = [x for x in posts()[n1:] if "/playback/" in x]
+            assert any("/api/admin/playback/daemon/1/spotify_volume" in x for x in p), f"daemon_spotify must hit spotify_volume: {p}"
+            n2 = len(posts())
+            select_channel("webapi")
+            commit_slider("55")
+            p = [x for x in posts()[n2:] if "/playback/" in x]
+            assert any("/api/admin/playback/webapi/volume" in x for x in p), f"webapi must hit the web api volume path: {p}"
+            assert not any("/daemon/" in x for x in p), f"webapi must never call a daemon path: {p}"
+            # channel switch alone fires no request
+            n3 = len(posts())
+            select_channel("daemon_os")
+            time.sleep(1.0)
+            assert len(posts()) == n3, f"channel switch alone must not fire a request: {posts()[n3:]}"
+
+        check("volume-slider-single-per-channel", c_volume_slider_channels)
 
         has("tab-audit").click()
         time.sleep(1)
