@@ -17,6 +17,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger("daemon")
 
 
+def silence_heartbeat_http_logging() -> None:
+    """MOD-362: httpx/httpcore log every request on INFO, so each heartbeat beat
+    would add a line to the daemon log. Warnings and errors stay visible."""
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def load_platform_modules():
     """Select control/devices modules per sys.platform (ANF-100)."""
     if sys.platform == "win32":
@@ -39,6 +46,7 @@ def dbus_backend_name(control) -> str:
 
 async def run() -> None:
     config = DaemonConfig.from_env()
+    silence_heartbeat_http_logging()  # MOD-362: no per-beat httpx lines in the daemon log
     control, devices = load_platform_modules()
 
     from . import supervisor
