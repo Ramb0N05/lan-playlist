@@ -12,6 +12,7 @@ interface EventItem {
   end_ts: string;
   status: string;
   active_playlist_id: string;
+  active_playlist_name: string | null;
   timezone: string;
   latest_add_time: string | null;
   location_lat: number;
@@ -292,7 +293,17 @@ export function EventAdmin() {
           {events.data?.events?.map((e) => (
             <li key={e.id} className="flex items-center justify-between gap-2">
               <span>
-                {e.name} ({e.status}) – Playlist {e.active_playlist_id}
+                {/* MOD-356: playlist name (cached server-side), id only as fallback; link opens Spotify in a new tab */}
+                {e.name} ({e.status}) – Playlist{" "}
+                <a
+                  href={`https://open.spotify.com/playlist/${e.active_playlist_id}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-400 underline"
+                  data-testid={`event-playlist-link-${e.id}`}
+                >
+                  {e.active_playlist_name || e.active_playlist_id}
+                </a>
               </span>
               <span className="flex gap-1">
                 {e.status === "active" && (
