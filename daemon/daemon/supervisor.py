@@ -8,6 +8,7 @@ enumeration and launch are OS-agnostic via psutil/subprocess.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import time
 
@@ -21,6 +22,56 @@ SPOTIFY_PROCESS_NAMES = {"spotify.exe", "spotify"}
 
 # MOD-050: set by start_client when no active graphical session exists
 last_start_error: str | None = None
+
+# MOD-360: throttled diagnostic line when a running client is not recognized
+_DIAG_LOG_INTERVAL_SEC = 60.0
+_last_diag_log_at: float = -_DIAG_LOG_INTERVAL_SEC
+
+
+def _basename(path: str) -> str:
+    """Basename that also understands Windows-style separators on any platform."""
+    return os.path.basename(path.replace("\\", "/")).lower()
+
+
+def _candidate_basenames(executable_path: str | None) -> set[str]:
+    """MOD-360: process-name candidates - the well-known client names plus the
+    basename of the configured executable path (covers wrappers like
+    spotify-launcher, snap/flatpak paths whose comm differs)."""
+    names = set(SPOTIFY_PROCESS_NAMES)
+    if executable_path:
+        base = _basename(executable_path.strip().strip('"'))
+        if base:
+            names.add(base)
+    return names
+
+
+def _matches(proc_info: dict, candidates: set[str]) -> bool:
+    name = (proc_info.get("name") or "").lower()
+    if name in candidates:
+        return True
+    exe = proc_info.get("exe") or ""
+    if exe and _basename(exe) in candidates:
+        return True
+    cmdline = proc_info.get("cmdline") or []
+    if cmdline and cmdline[0] and _basename(str(cmdline[0])) in candidates:
+        return True
+    return False
+
+
+def _observed_processes() -> str:
+    """MOD-360: snapshot of observed process name/exe/cmdline basenames for the
+    throttled diagnostic log line (names only, no arguments - safe to log)."""
+    parts: list[str] = []
+    for proc in psutil.process_iter(["name", "exe", "cmdline"]):
+        try:
+            name = proc.info.get("name") or "?"
+            exe = proc.info.get("exe") or ""
+            cmdline = proc.info.get("cmdline") or []
+            cmd0 = _basename(str(cmdline[0])) if cmdline and cmdline[0] else "-"
+            parts.append(f"{name}|exe={_basename(exe) if exe else '-'}|cmd0={cmd0}")
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return "; ".join(parts) or "none"
 
 # MOD-110: restart-loop throttle. A start chain whose client dies immediately
 # (or fails with the same error code) twice in a row is not retried for
@@ -36,14 +87,27 @@ def _reset_throttle() -> None:
     _throttle["count"] = 0
 
 
-def spotify_running() -> bool:
-    for proc in psutil.process_iter(["name"]):
+def spotify_running(executable_path: str | None = None) -> bool:
+    """MOD-360: reliable detection of a running client - case-insensitive match on
+    the process name, the exe basename or the cmdline[0] basename against the
+    well-known names plus the configured spotify_executable_path. When nothing
+    matches, a throttled diagnostic line logs the observed processes."""
+    global _last_diag_log_at
+    candidates = _candidate_basenames(executable_path)
+    for proc in psutil.process_iter(["name", "exe", "cmdline"]):
         try:
-            name = (proc.info.get("name") or "").lower()
-            if name in SPOTIFY_PROCESS_NAMES:
+            if _matches(proc.info, candidates):
                 return True
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
+    now = time.monotonic()
+    if now - _last_diag_log_at >= _DIAG_LOG_INTERVAL_SEC:
+        _last_diag_log_at = now
+        logger.warning(
+            "spotify client not recognized (match candidates: %s); observed processes: %s",
+            ", ".join(sorted(candidates)),
+            _observed_processes(),
+        )
     return False
 
 
@@ -72,11 +136,11 @@ def start_client(executable_path: str, playlist_uri: str | None = None) -> bool:
 
 
 def restart_client(executable_path: str, playlist_uri: str | None = None) -> bool:
-    """Kill a running client and start it again."""
-    for proc in psutil.process_iter(["name", "pid"]):
+    """Kill a running client (same match as spotify_running) and start it again."""
+    candidates = _candidate_basenames(executable_path)
+    for proc in psutil.process_iter(["name", "exe", "cmdline", "pid"]):
         try:
-            name = (proc.info.get("name") or "").lower()
-            if name in SPOTIFY_PROCESS_NAMES:
+            if _matches(proc.info, candidates):
                 proc.kill()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
@@ -86,7 +150,7 @@ def restart_client(executable_path: str, playlist_uri: str | None = None) -> boo
 def supervise_tick(config) -> str:
     """One supervision cycle; returns the process status string for the heartbeat."""
     global _last_start_ok_at
-    if spotify_running():
+    if spotify_running(getattr(config, "spotify_executable_path", None)):
         _reset_throttle()
         _last_start_ok_at = None
         return "running"
