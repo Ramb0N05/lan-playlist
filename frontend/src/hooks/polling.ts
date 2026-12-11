@@ -20,9 +20,9 @@ export function usePollingQuery<T>(key: string[], path: string, options?: Partia
   });
 }
 
-interface ProgressSource {
+export interface ProgressSource {
   position_ms: number | null;
-  progress_ms: number;
+  progress_ms?: number;
   is_playing: boolean;
   duration_ms: number;
 }
@@ -37,25 +37,30 @@ export function computeDisplayedMs(current: ProgressSource, receivedAt: number, 
   return Math.max(0, value);
 }
 
-export function usePlaybackProgress(status: PublicStatus | undefined): number {
-  const current = status?.current ?? null;
+// MOD-354: generalized hook - works for the public status current block and for
+// the monitoring current_track block alike
+export function useTrackProgress(track: ProgressSource | null | undefined): number {
   const [receivedAt, setReceivedAt] = useState<number | null>(null);
   const [displayedMs, setDisplayedMs] = useState(0);
 
   useEffect(() => {
-    if (status) setReceivedAt(Date.now());
-  }, [status]);
+    if (track) setReceivedAt(Date.now());
+  }, [track]);
 
   useEffect(() => {
-    if (!current) {
+    if (!track) {
       setDisplayedMs(0);
       return;
     }
-    const tick = () => setDisplayedMs(computeDisplayedMs(current, receivedAt ?? Date.now(), Date.now()));
+    const tick = () => setDisplayedMs(computeDisplayedMs(track, receivedAt ?? Date.now(), Date.now()));
     tick();
     const id = setInterval(tick, PROGRESS_TICK_MS);
     return () => clearInterval(id);
-  }, [current, receivedAt]);
+  }, [track, receivedAt]);
 
   return displayedMs;
+}
+
+export function usePlaybackProgress(status: PublicStatus | undefined): number {
+  return useTrackProgress(status?.current ?? null);
 }
