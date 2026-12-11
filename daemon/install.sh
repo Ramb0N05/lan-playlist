@@ -41,6 +41,41 @@ pick_config_file() {
   if [ "$(id -u)" = "0" ]; then echo "/etc/lan-playlist-daemon/config.toml"; else echo "$DESKTOP_HOME/.config/lan-playlist-daemon/config.toml"; fi
 }
 
+# --- MOD-361: system build dependencies so pip can build dbus-python/PyGObject ---
+# per distro, installed only when missing (--needed / dpkg check)
+install_dbus_build_deps() {
+  if command -v pacman >/dev/null 2>&1; then
+    local pkgs=(base-devel pkgconf dbus glib2 gobject-introspection cairo)
+    local missing=()
+    local p
+    for p in "${pkgs[@]}"; do
+      pacman -Q "$p" >/dev/null 2>&1 || missing+=("$p")
+    done
+    if [ "${#missing[@]}" -gt 0 ]; then
+      echo "[install] pacman: installing missing D-Bus build deps: ${missing[*]}"
+      sudo pacman -S --needed --noconfirm "${missing[@]}"
+    else
+      echo "[install] pacman: D-Bus build deps already present"
+    fi
+  elif command -v apt-get >/dev/null 2>&1; then
+    local pkgs=(build-essential pkg-config libdbus-1-dev libglib2.0-dev libgirepository1.0-dev libcairo2-dev)
+    local missing=()
+    local p
+    for p in "${pkgs[@]}"; do
+      dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
+    done
+    if [ "${#missing[@]}" -gt 0 ]; then
+      echo "[install] apt: installing missing D-Bus build deps: ${missing[*]}"
+      sudo apt-get update
+      sudo apt-get install -y "${missing[@]}"
+    else
+      echo "[install] apt: D-Bus build deps already present"
+    fi
+  else
+    echo "[install] WARNING: unknown package manager - make sure a compiler, pkg-config and the D-Bus/GObject introspection headers are installed, otherwise pip cannot build dbus-python/PyGObject" >&2
+  fi
+}
+
 uninstall() {
   echo "[uninstall] stopping service (if present)"
   sudo systemctl stop lan-playlist-daemon 2>/dev/null || true
@@ -86,13 +121,27 @@ install() {
     fi
   fi
 
-  echo "[install] installing daemon into the venv (no sudo, incl. Linux extras like pydbus)"
+  # MOD-361: system build deps first, then pip builds dbus-python/PyGObject into the venv
+  install_dbus_build_deps
+
+  echo "[install] installing daemon into the venv (no sudo, incl. Linux extras pydbus/dbus-python/PyGObject)"
   if [ "$(id -u)" = "0" ] && [ "$DESKTOP_HOME" != "/root" ] && [ "${VENV_DIR#/opt}" != "$VENV_DIR" ]; then
     "$VENV_DIR/bin/pip" install "$DAEMON_DIR[linux]"
     chmod -R a+rX "$VENV_DIR"
   else
     "$VENV_DIR/bin/pip" install "$DAEMON_DIR[linux]"
   fi
+
+  # MOD-361: smoke check - without importable bindings the daemon would silently
+  # fall back to the CLI tools; fail the install with a clear message instead
+  echo "[install] smoke check: import dbus + pydbus in the venv"
+  if ! "$VENV_DIR/bin/python" -c "import dbus, pydbus" >/dev/null 2>&1; then
+    echo "[install] ERROR: 'import dbus, pydbus' failed in $VENV_DIR - the daemon would use the CLI fallback." >&2
+    echo "[install]        Install the system build deps (pacman: base-devel pkgconf dbus glib2 gobject-introspection cairo;" >&2
+    echo "[install]        apt: build-essential pkg-config libdbus-1-dev libglib2.0-dev libgirepository1.0-dev libcairo2-dev) and re-run ./daemon/install.sh" >&2
+    exit 1
+  fi
+  echo "[install] smoke check ok: dbus + pydbus importable in the venv"
 
   ENTRY="$VENV_DIR/bin/lan-playlist-daemon"
   echo "[install] console script: $ENTRY"
