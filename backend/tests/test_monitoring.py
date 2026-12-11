@@ -201,10 +201,10 @@ def test_mod200_no_title_means_no_track_id_in_display_fields(client, mdb):
         assert not re.fullmatch(r"[A-Za-z0-9]{22}", ct[field] or "")
 
 
-# --- MOD-020: daemon route forwards spotify_volume to the listener ---
+# --- MOD-310: daemon route forwards device_volume; spotify_volume is gone (422) ---
 
 
-def test_daemon_route_forwards_spotify_volume(client, mdb, monkeypatch):
+def test_daemon_route_forwards_device_volume(client, mdb, monkeypatch):
     device = PlaybackDevice(
         name="pc", device_token_hash=playback_svc.hash_token("tok"),
         last_seen=to_iso(datetime.now(timezone.utc)), listener_address="10.0.0.9:9753",
@@ -220,7 +220,7 @@ def test_daemon_route_forwards_spotify_volume(client, mdb, monkeypatch):
         status_code = 200
 
         def json(self):
-            return {"ok": True, "state": {"action": "spotify_volume"}}
+            return {"ok": True, "state": {"action": "device_volume"}}
 
     class FakeClient:
         def __init__(self, *a, **kw):
@@ -241,11 +241,17 @@ def test_daemon_route_forwards_spotify_volume(client, mdb, monkeypatch):
 
     monkeypatch.setattr(pb.httpx, "AsyncClient", FakeClient)
     _login_admin(client)
-    r = client.post(f"/api/admin/playback/daemon/{device.id}/spotify_volume", json={"args": {"percent": 65}})
+    r = client.post(f"/api/admin/playback/daemon/{device.id}/device_volume", json={"args": {"percent": 65}})
     assert r.status_code == 200
     assert r.json()["ok"] is True
     assert captured["url"] == "http://10.0.0.9:9753/command"
-    assert captured["json"] == {"command": "spotify_volume", "args": {"percent": 65}}  # MOD-020
+    assert captured["json"] == {"command": "device_volume", "args": {"percent": 65}}  # MOD-310
+
+
+def test_daemon_route_rejects_spotify_volume(client, mdb):
+    _login_admin(client)
+    r = client.post("/api/admin/playback/daemon/1/spotify_volume", json={"args": {"percent": 65}})
+    assert r.status_code == 422  # MOD-310: spotify_volume removed from the whitelist
 
 
 def test_daemon_route_rejects_unknown_action(client, mdb):
