@@ -192,9 +192,11 @@ async def watchdog_tick(
     try:
         from ..services.playlist import sync_playlist_from_spotify
 
-        admin = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == "admin")).scalar_one_or_none()
-        if admin and admin.access_token:
-            await sync_playlist_from_spotify(db, spotify_client, event, admin.access_token)
+        from ..services.playback import get_valid_token
+
+        admin_token = await get_valid_token(db, "admin", spotify_client)
+        if admin_token:
+            await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
     except Exception as exc:
         logger.warning("playlist sync failed: %s", exc)
 

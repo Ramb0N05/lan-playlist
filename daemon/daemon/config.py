@@ -1,23 +1,47 @@
-"""Daemon configuration (ANF-108): minimal, from environment or .env.
+"""Daemon configuration (ANF-108): TOML file, env vars as fallback.
 
-Required: DAEMON_APP_URL, DAEMON_DEVICE_TOKEN. Optional:
-DAEMON_SPOTIFY_EXECUTABLE_PATH, DAEMON_RESTART_ON_EXIT, DAEMON_LISTENER_PORT,
-DAEMON_HEARTBEAT_INTERVAL_SEC.
+Search order:
+  1. path from DAEMON_CONFIG environment variable
+  2. ./lan-playlist-daemon.toml
+  3. ~/.config/lan-playlist-daemon/config.toml
+  4. environment variables (DAEMON_APP_URL, DAEMON_DEVICE_TOKEN, ...)
+
+TOML keys: app_url, device_token, spotify_executable_path, restart_on_exit,
+listener_port, heartbeat_interval_sec.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import tomllib
 from dataclasses import dataclass
+from pathlib import Path
 
-REQUIRED_KEYS = ("DAEMON_APP_URL", "DAEMON_DEVICE_TOKEN")
+REQUIRED_KEYS = ("app_url", "device_token")
+
+DEFAULT_CONFIG_PATHS = [
+    Path("lan-playlist-daemon.toml"),
+    Path.home() / ".config" / "lan-playlist-daemon" / "config.toml",
+]
 
 
 def _fail(message: str) -> None:
     # NFR-009: startup errors are clearly red and in English
     print(f"\033[91m[daemon] ERROR: {message}\033[0m", file=sys.stderr)
     raise SystemExit(2)
+
+
+def _load_toml() -> dict:
+    candidates = []
+    if os.environ.get("DAEMON_CONFIG"):
+        candidates.append(Path(os.environ["DAEMON_CONFIG"]))
+    candidates.extend(DEFAULT_CONFIG_PATHS)
+    for path in candidates:
+        if path.is_file():
+            with path.open("rb") as fh:
+                return tomllib.load(fh)
+    return {}
 
 
 @dataclass
@@ -31,14 +55,27 @@ class DaemonConfig:
 
     @classmethod
     def from_env(cls) -> "DaemonConfig":
-        missing = [k for k in REQUIRED_KEYS if not os.environ.get(k)]
+        toml_cfg = _load_toml()
+
+        def get(key: str, env_key: str, default=None):
+            if key in toml_cfg:
+                return toml_cfg[key]
+            return os.environ.get(env_key, default)
+
+        app_url = get("app_url", "DAEMON_APP_URL")
+        device_token = get("device_token", "DAEMON_DEVICE_TOKEN")
+        missing = [k for k, v in (("app_url", app_url), ("device_token", device_token)) if not v]
         if missing:
-            _fail(f"missing required environment variables: {', '.join(missing)} (ANF-108)")
+            _fail(
+                f"missing required config keys: {', '.join(missing)} "
+                "(set them in the TOML config or via DAEMON_APP_URL/DAEMON_DEVICE_TOKEN; ANF-108)"
+            )
+        restart_raw = get("restart_on_exit", "DAEMON_RESTART_ON_EXIT", "1")
         return cls(
-            app_url=os.environ["DAEMON_APP_URL"].rstrip("/"),
-            device_token=os.environ["DAEMON_DEVICE_TOKEN"],
-            spotify_executable_path=os.environ.get("DAEMON_SPOTIFY_EXECUTABLE_PATH", ""),
-            restart_on_exit=os.environ.get("DAEMON_RESTART_ON_EXIT", "1") == "1",
-            listener_port=int(os.environ.get("DAEMON_LISTENER_PORT", "9753")),
-            heartbeat_interval_sec=int(os.environ.get("DAEMON_HEARTBEAT_INTERVAL_SEC", "30")),
+            app_url=str(app_url).rstrip("/"),
+            device_token=str(device_token),
+            spotify_executable_path=str(get("spotify_executable_path", "DAEMON_SPOTIFY_EXECUTABLE_PATH", "") or ""),
+            restart_on_exit=str(restart_raw) in ("1", "true", "True", "yes"),
+            listener_port=int(get("listener_port", "DAEMON_LISTENER_PORT", 9753)),
+            heartbeat_interval_sec=int(get("heartbeat_interval_sec", "DAEMON_HEARTBEAT_INTERVAL_SEC", 30)),
         )

@@ -1,26 +1,45 @@
 #!/usr/bin/env bash
 # Single-command daemon install/uninstall (no sudo pip).
 #
-#   ./daemon/install.sh            install into a user-owned venv
-#   ./daemon/install.sh uninstall  remove venv, systemd unit and (optionally) the config
+#   ./daemon/install.sh              install into a venv + write config template + unit
+#   ./daemon/install.sh uninstall    remove venv, systemd unit and (optionally) the config
 #
-# The daemon must run as the logged-in desktop user (not root): it needs the
-# user's PulseAudio/PipeWire session (pactl) and starts Spotify in the user's
-# graphical session. The installer detects that user and writes it into the
-# systemd unit.
-#
-# Remaining manual steps after install:
-#   1. edit /etc/lan-playlist-daemon.env (app URL, device token, spotify path)
-#   2. sudo systemctl daemon-reload && sudo systemctl enable --now lan-playlist-daemon
+# The daemon runs as the logged-in desktop user (User= in the unit), so the venv
+# must be readable/executable by that user - never inside /root. The installer
+# picks a suitable venv location and verifies the entry point is executable
+# by the service user (otherwise systemd fails with status=203/EXEC).
 set -euo pipefail
 
 DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VENV_DIR="${LAN_PLAYLIST_DAEMON_VENV:-$HOME/.local/share/lan-playlist-daemon/venv}"
-CONFIG_FILE="${LAN_PLAYLIST_DAEMON_ENV:-/etc/lan-playlist-daemon.env}"
 UNIT_SRC="$DAEMON_DIR/lan-playlist-daemon.service"
 UNIT_DST="/etc/systemd/system/lan-playlist-daemon.service"
 
 MODE="${1:-install}"
+
+# --- pick the desktop user the service will run as ---
+desktop_user() {
+  if [ -n "${SUDO_USER:-}" ]; then echo "$SUDO_USER"; return; fi
+  logname 2>/dev/null || echo "$USER"
+}
+DESKTOP_USER="$(desktop_user)"
+DESKTOP_HOME="$(getent passwd "$DESKTOP_USER" | cut -d: -f6)"
+DESKTOP_UID="$(id -u "$DESKTOP_USER")"
+
+# --- pick a venv location accessible by the desktop user ---
+pick_venv_dir() {
+  if [ -n "${LAN_PLAYLIST_DAEMON_VENV:-}" ]; then echo "$LAN_PLAYLIST_DAEMON_VENV"; return; fi
+  # never use /root for a service running as another user (203/EXEC permission denied)
+  if [ "$(id -u)" = "0" ] && [ "$DESKTOP_HOME" != "/root" ]; then
+    echo "/opt/lan-playlist-daemon/venv"
+  else
+    echo "$DESKTOP_HOME/.local/share/lan-playlist-daemon/venv"
+  fi
+}
+
+pick_config_file() {
+  if [ -n "${LAN_PLAYLIST_DAEMON_CONFIG:-}" ]; then echo "$LAN_PLAYLIST_DAEMON_CONFIG"; return; fi
+  if [ "$(id -u)" = "0" ]; then echo "/etc/lan-playlist-daemon/config.toml"; else echo "$DESKTOP_HOME/.config/lan-playlist-daemon/config.toml"; fi
+}
 
 uninstall() {
   echo "[uninstall] stopping service (if present)"
@@ -31,12 +50,14 @@ uninstall() {
     sudo systemctl daemon-reload || true
     echo "[uninstall] removed $UNIT_DST"
   fi
+  VENV_DIR="$(pick_venv_dir)"
   rm -rf "$(dirname "$VENV_DIR")"
   echo "[uninstall] removed venv $VENV_DIR"
+  CONFIG_FILE="$(pick_config_file)"
   if [ -f "$CONFIG_FILE" ]; then
     read -rp "[uninstall] also delete $CONFIG_FILE? [y/N] " ans
     if [ "$ans" = "y" ] || [ "$ans" = "Y" ]; then
-      sudo rm -f "$CONFIG_FILE"
+      rm -f "$CONFIG_FILE" 2>/dev/null || sudo rm -f "$CONFIG_FILE"
       echo "[uninstall] removed $CONFIG_FILE"
     fi
   fi
@@ -44,33 +65,79 @@ uninstall() {
 }
 
 install() {
+  VENV_DIR="$(pick_venv_dir)"
+  CONFIG_FILE="$(pick_config_file)"
+  echo "[install] desktop user: $DESKTOP_USER (uid $DESKTOP_UID), venv: $VENV_DIR, config: $CONFIG_FILE"
+
   echo "[install] creating venv at $VENV_DIR"
-  python3 -m venv "$VENV_DIR"
+  if [ "$(id -u)" = "0" ] && [ "$DESKTOP_HOME" != "/root" ] && [ "${VENV_DIR#/opt}" != "$VENV_DIR" ]; then
+    mkdir -p /opt/lan-playlist-daemon
+    python3 -m venv "$VENV_DIR"
+    # service user must be able to traverse and execute
+    chmod 755 /opt /opt/lan-playlist-daemon
+    chmod -R a+rX "$VENV_DIR"
+  else
+    if [ "$(id -u)" = "0" ]; then
+      sudo -u "$DESKTOP_USER" python3 -m venv "$VENV_DIR"
+    else
+      python3 -m venv "$VENV_DIR"
+    fi
+  fi
 
   echo "[install] installing daemon into the venv (no sudo, incl. Linux extras like pydbus)"
-  "$VENV_DIR/bin/pip" install --upgrade pip
-  "$VENV_DIR/bin/pip" install "$DAEMON_DIR[linux]"
+  if [ "$(id -u)" = "0" ] && [ "$DESKTOP_HOME" != "/root" ] && [ "${VENV_DIR#/opt}" != "$VENV_DIR" ]; then
+    "$VENV_DIR/bin/pip" install "$DAEMON_DIR[linux]"
+    chmod -R a+rX "$VENV_DIR"
+  else
+    "$VENV_DIR/bin/pip" install "$DAEMON_DIR[linux]"
+  fi
 
-  echo "[install] console script: $VENV_DIR/bin/lan-playlist-daemon"
+  ENTRY="$VENV_DIR/bin/lan-playlist-daemon"
+  echo "[install] console script: $ENTRY"
 
-  # detect the logged-in desktop user so the daemon can reach the user's
-  # audio session (pactl) and start Spotify in the user's graphical session
-  DESKTOP_USER="${SUDO_USER:-$(logname 2>/dev/null || echo "$USER")}"
-  DESKTOP_UID="$(id -u "$DESKTOP_USER")"
-  echo "[install] desktop user: $DESKTOP_USER (uid $DESKTOP_UID)"
+  # verify the service user can actually execute the entry point (avoids 203/EXEC)
+  if ! sudo -u "$DESKTOP_USER" test -x "$ENTRY" 2>/dev/null; then
+    echo "[install] WARNING: $DESKTOP_USER cannot execute $ENTRY - fixing permissions"
+    chmod -R a+rX "$VENV_DIR" 2>/dev/null || sudo chmod -R a+rX "$VENV_DIR"
+  fi
+  if ! sudo -u "$DESKTOP_USER" test -x "$ENTRY" 2>/dev/null; then
+    echo "[install] ERROR: $ENTRY still not executable by $DESKTOP_USER - check venv location (must not be under /root)" >&2
+    exit 1
+  fi
 
+  # config template (TOML) if missing
+  if [ ! -f "$CONFIG_FILE" ]; then
+    mkdir -p "$(dirname "$CONFIG_FILE")" 2>/dev/null || sudo mkdir -p "$(dirname "$CONFIG_FILE")"
+    cat > "$CONFIG_FILE.tmp" <<'TOML'
+# lan-playlist daemon configuration (TOML)
+app_url = "http://192.168.1.10:8000"   # LAN address of the app server
+device_token = "CHANGE_ME"            # from AdminUI -> Monitoring -> Device-Tokens
+spotify_executable_path = "/usr/bin/spotify"
+restart_on_exit = true
+listener_port = 9753
+heartbeat_interval_sec = 30
+TOML
+    if mv "$CONFIG_FILE.tmp" "$CONFIG_FILE" 2>/dev/null; then
+      echo "[install] config template written to $CONFIG_FILE - EDIT IT (app_url, device_token)"
+    else
+      sudo mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+      echo "[install] config template written to $CONFIG_FILE - EDIT IT (app_url, device_token)"
+    fi
+  else
+    echo "[install] config already exists: $CONFIG_FILE"
+  fi
+
+  # systemd unit: ExecStart/User/DAEMON_CONFIG injected into [Service]
   UNIT_TMP="$(mktemp)"
-  # rewrite ExecStart/User and inject the user's PulseAudio environment INTO the
-  # [Service] section (appending at the end would land in [Install] -> systemd
-  # warns "Unknown key 'Environment' in section [Install]" and may exit 203)
-  sed -e "s|^ExecStart=.*|ExecStart=$VENV_DIR/bin/lan-playlist-daemon|" \
+  sed -e "s|^ExecStart=.*|ExecStart=$ENTRY|" \
       -e "s|^User=.*|User=$DESKTOP_USER|" \
+      -e "s|^EnvironmentFile=.*|Environment=DAEMON_CONFIG=$CONFIG_FILE|" \
       -e "s|^RestartSec=.*|RestartSec=5\nEnvironment=XDG_RUNTIME_DIR=/run/user/$DESKTOP_UID\nEnvironment=PULSE_SERVER=unix:/run/user/$DESKTOP_UID/pulse/native|" \
       "$UNIT_SRC" > "$UNIT_TMP"
 
   if [ "$(id -u)" = "0" ] || sudo -n true 2>/dev/null; then
     sudo cp "$UNIT_TMP" "$UNIT_DST"
-    echo "[install] systemd unit written to $UNIT_DST (User=$DESKTOP_USER)"
+    echo "[install] systemd unit written to $UNIT_DST (User=$DESKTOP_USER, DAEMON_CONFIG=$CONFIG_FILE)"
     echo "[next]    sudo systemctl daemon-reload && sudo systemctl enable --now lan-playlist-daemon"
   else
     cp "$UNIT_TMP" "$HOME/lan-playlist-daemon.service"
@@ -80,16 +147,7 @@ install() {
   fi
   rm -f "$UNIT_TMP"
 
-  if [ ! -f "$CONFIG_FILE" ]; then
-    echo "[next]    create $CONFIG_FILE with:"
-    echo "          DAEMON_APP_URL=http://<server-lan-ip>:8000"
-    echo "          DAEMON_DEVICE_TOKEN=<token from AdminUI>"
-    echo "          DAEMON_SPOTIFY_EXECUTABLE_PATH=/usr/bin/spotify"
-    echo "          DAEMON_RESTART_ON_EXIT=1"
-    echo "          DAEMON_LISTENER_PORT=9753"
-  fi
-
-  echo "[done] daemon installed. Edit the config, then enable the service (see [next] lines)."
+  echo "[done] daemon installed. Edit $CONFIG_FILE, then enable the service (see [next] lines)."
 }
 
 case "$MODE" in

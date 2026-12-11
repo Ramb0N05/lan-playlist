@@ -142,9 +142,9 @@ def run_chain(db: Session, ctx: ChainContext, overrides: set[str] | None = None)
     overrides = overrides or set()
     fired: list[str] = []
     for name, check, overridable in CHAIN_STEPS:
-        # privileged songs are exempt from the config-gated steps (ANF-016/020 etc.);
-        # only the event window itself (step 1) still applies
-        if ctx.privileged and name != "event_window":
+        # privileged songs are exempt from the user-budget/config-gated steps, but
+        # duplicates and max_song_min still apply (duplicates stay overridable)
+        if ctx.privileged and name in ("add_after_sunrise", "latest_add_time", "gaming_required", "budget"):
             continue
         try:
             if name == "add_after_sunrise":
