@@ -12,9 +12,14 @@ import subprocess
 
 import psutil
 
+from . import session
+
 logger = logging.getLogger(__name__)
 
 SPOTIFY_PROCESS_NAMES = {"spotify.exe", "spotify"}
+
+# MOD-050: set by start_client when no active graphical session exists
+last_start_error: str | None = None
 
 
 def spotify_running() -> bool:
@@ -29,20 +34,27 @@ def spotify_running() -> bool:
 
 
 def start_client(executable_path: str, playlist_uri: str | None = None) -> bool:
-    """Start the Spotify client, optionally directly on a playlist URI (ANF-102)."""
+    """Start the Spotify client visibly in the active graphical session,
+    optionally directly on a playlist URI (ANF-102, MOD-050). Without an active
+    graphical session no start attempt is made and last_start_error is set."""
+    global last_start_error
+    last_start_error = None
     if not executable_path:
         logger.error("no spotify executable path configured")
         return False
     args = [executable_path]
     if playlist_uri:
         args.append(playlist_uri)
-    try:
-        subprocess.Popen(args, close_fds=True)
-        logger.info("started spotify client: %s", args)
-        return True
-    except OSError as exc:
-        logger.error("failed to start spotify client: %s", exc)
+    error = session.start_gui_in_active_session(args)
+    if error is not None:
+        if error == "no_active_session":
+            logger.warning("no active graphical session; not starting the spotify client (MOD-050)")
+        else:
+            logger.error("failed to start spotify client in the active session: %s", error)
+        last_start_error = error
         return False
+    logger.info("started spotify client in the active graphical session: %s", args)
+    return True
 
 
 def restart_client(executable_path: str, playlist_uri: str | None = None) -> bool:

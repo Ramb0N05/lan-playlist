@@ -48,12 +48,25 @@ def _open_playlist(config, uri: str | None) -> bool:
         return False
     if supervisor.spotify_running():
         exe = config.spotify_executable_path or "spotify"
+        # MOD-050: the URI handler must reach the session bus of the active session
+        env = None
+        if sys.platform != "win32":
+            from . import session
+
+            env = session.active_graphical_session_env()
         try:
-            subprocess.Popen([exe, uri], close_fds=True)
+            subprocess.Popen([exe, uri], close_fds=True, env=env)
             return True
         except OSError:
             return False
     return supervisor.start_client(config.spotify_executable_path, uri)
+
+
+def _session_error() -> dict | None:
+    """MOD-050: map supervisor.last_start_error to a listener error payload."""
+    if supervisor.last_start_error == "no_active_session":
+        return {"ok": False, "error": {"code": "no_active_session", "message": "Keine aktive grafische Sitzung - Client wird nicht gestartet"}}
+    return None
 
 
 def create_listener(config, control, devices) -> FastAPI:
@@ -86,6 +99,8 @@ def create_listener(config, control, devices) -> FastAPI:
             elif cmd == "open_playlist":
                 uri = args.get("playlist_uri")
                 ok = _open_playlist(config, uri)
+                if not ok and supervisor.last_start_error:
+                    return _session_error() or {"ok": False, "error": {"code": "command_failed", "message": "open_playlist failed"}}
                 if ok:
                     import time as _time
 
@@ -93,8 +108,12 @@ def create_listener(config, control, devices) -> FastAPI:
                     control.play()  # ANF-102: :play suffix unreliable for playlists -> MPRIS/Media-Key Play after
             elif cmd == "client_start":
                 ok = supervisor.start_client(config.spotify_executable_path, args.get("playlist_uri"))
+                if not ok and supervisor.last_start_error:
+                    return _session_error() or {"ok": False, "error": {"code": "command_failed", "message": "client_start failed"}}
             elif cmd == "client_restart":
                 ok = supervisor.restart_client(config.spotify_executable_path, args.get("playlist_uri"))
+                if not ok and supervisor.last_start_error:
+                    return _session_error() or {"ok": False, "error": {"code": "command_failed", "message": "client_restart failed"}}
             elif cmd == "list_devices":
                 return {"ok": True, "state": {"devices": devices.list_devices()}}
             elif cmd == "set_device":
