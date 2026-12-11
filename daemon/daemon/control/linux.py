@@ -537,6 +537,99 @@ def set_device_volume(percent: int) -> dict:
     return _safe(_do, {"ok": False, "error": {"code": "command_failed", "message": "device_volume failed"}})
 
 
+def _parse_percent(volume_line: str) -> int | None:
+    """Parse the first percentage of a pactl Volume line
+    ("Volume: front-left: 65536 /  42% / -8,00 dB, ...") into a 0-100 int."""
+    m = re.search(r"/\s*(\d+)%", volume_line or "")
+    return int(m.group(1)) if m else None
+
+
+def get_volume() -> dict:
+    """MOD-350: read-only current volume (percent) of the Spotify sink-input.
+
+    Parses the full `pactl list sink-inputs` block-wise (same binary/name match
+    as set_volume) and reads the first percentage of its Volume line. Runs
+    pactl with the active session's environment like set_volume. Never sets
+    anything. Returns {"ok": True, "percent": 0-100} or
+    {"ok": False, "error": {"code": "no_audio_server"|"no_sink_input", ...}}."""
+
+    def _do() -> dict:
+        env = _session_env()
+        try:
+            subprocess.check_output(["pactl", "info"], text=True, timeout=5, env=env)
+        except Exception as exc:
+            logger.warning("audio server not reachable with session env: %s", exc)
+            return {"ok": False, "error": {"code": "no_audio_server", "message": "Audio-Server des Sitzungsbenutzers nicht erreichbar"}}
+        full = subprocess.check_output(["pactl", "list", "sink-inputs"], text=True, timeout=5, env=env)
+        current_id: str | None = None
+        binary = ""
+        name = ""
+        percent: int | None = None
+
+        def _flush():
+            if current_id is not None and percent is not None and ("spotify" in binary.lower() or "spotify" in name.lower()):
+                return percent
+            return None
+
+        found: int | None = None
+        for line in full.splitlines():
+            m = re.match(r"\s*Sink Input #(\d+)", line)
+            if m:
+                if found is not None:
+                    break
+                found = _flush()
+                current_id = m.group(1)
+                binary = ""
+                name = ""
+                percent = None
+                continue
+            if current_id is None:
+                continue
+            m = re.search(r'application\.process\.binary\s*=\s*"([^"]*)"', line)
+            if m:
+                binary = m.group(1)
+            m = re.search(r'application\.name\s*=\s*"([^"]*)"', line)
+            if m:
+                name = m.group(1)
+            if re.match(r"\s*Volume:", line):
+                percent = _parse_percent(line)
+        if found is None:
+            found = _flush()
+        if found is None:
+            logger.warning("no spotify sink-input found for get_volume")
+            return {"ok": False, "error": {"code": "no_sink_input", "message": "Kein Spotify-Sink-Input gefunden"}}
+        return {"ok": True, "percent": max(0, min(100, found))}
+
+    return _safe(_do, {"ok": False, "error": {"code": "command_failed", "message": "get_volume failed"}})
+
+
+def get_device_volume() -> dict:
+    """MOD-350: read-only current volume (percent) of the default output device.
+
+    Resolves the default sink via `pactl get-default-sink` and reads
+    `pactl get-sink-volume <sink-name>` (first percentage of the Volume line).
+    Never sets anything. Returns {"ok": True, "percent": 0-100} or
+    {"ok": False, "error": {...}}."""
+
+    def _do() -> dict:
+        env = _session_env()
+        try:
+            subprocess.check_output(["pactl", "info"], text=True, timeout=5, env=env)
+        except Exception as exc:
+            logger.warning("audio server not reachable with session env: %s", exc)
+            return {"ok": False, "error": {"code": "no_audio_server", "message": "Audio-Server des Sitzungsbenutzers nicht erreichbar"}}
+        sink_name = subprocess.check_output(["pactl", "get-default-sink"], text=True, timeout=5, env=env).strip()
+        if not sink_name:
+            return {"ok": False, "error": {"code": "no_default_sink", "message": "Kein Standard-Audiogerät gefunden"}}
+        out = subprocess.check_output(["pactl", "get-sink-volume", sink_name], text=True, timeout=5, env=env)
+        percent = _parse_percent(out)
+        if percent is None:
+            return {"ok": False, "error": {"code": "unparseable_volume", "message": "Lautstärke nicht lesbar"}}
+        return {"ok": True, "percent": max(0, min(100, percent))}
+
+    return _safe(_do, {"ok": False, "error": {"code": "command_failed", "message": "get_device_volume failed"}})
+
+
 def get_state() -> dict:
     def _do() -> dict:
         status = _mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus")

@@ -84,6 +84,42 @@ def set_device_volume(percent: int) -> bool:
         return False
 
 
+def get_volume() -> dict:
+    """MOD-350: read-only current volume (percent) of the Spotify process
+    (pycaw ISimpleAudioVolume.GetMasterVolumeLevelScalar). Never sets anything."""
+    try:
+        from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
+
+        sessions = AudioUtilities.GetProcessSessions()
+        for session in sessions:
+            process = session.Process
+            if process and process.name().lower() == "spotify.exe":
+                volume = session._ctl.QueryInterface(ISimpleAudioVolume)
+                return {"ok": True, "percent": max(0, min(100, round(volume.GetMasterVolumeLevelScalar() * 100)))}
+        logger.warning("no spotify audio session found for get_volume")
+        return {"ok": False, "error": {"code": "no_audio_session", "message": "Keine Spotify-Audiositzung gefunden"}}
+    except Exception as exc:
+        logger.warning("get_volume failed: %s", exc)
+        return {"ok": False, "error": {"code": "command_failed", "message": "get_volume failed"}}
+
+
+def get_device_volume() -> dict:
+    """MOD-350: read-only current volume (percent) of the default render endpoint
+    via pycaw: activate IAudioEndpointVolume on AudioUtilities.GetSpeakers() and
+    call GetMasterVolumeLevelScalar (0.0..1.0 scalar). Never sets anything."""
+    try:
+        from comtypes import CLSCTX_ALL
+        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+
+        device = AudioUtilities.GetSpeakers()
+        interface = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+        volume = interface.QueryInterface(IAudioEndpointVolume)
+        return {"ok": True, "percent": max(0, min(100, round(volume.GetMasterVolumeLevelScalar() * 100)))}
+    except Exception as exc:
+        logger.warning("get_device_volume failed: %s", exc)
+        return {"ok": False, "error": {"code": "command_failed", "message": "get_device_volume failed"}}
+
+
 def get_state() -> dict:
     """Read playback metadata via SMTC (available after first playback)."""
     try:
