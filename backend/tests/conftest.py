@@ -13,8 +13,16 @@ from sqlalchemy.orm import sessionmaker
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.db import Base  # noqa: E402
-from app.models import Event, EventConfig, User  # noqa: E402
+from app.models import ALL_PERMISSIONS, Event, EventConfig, Role, User  # noqa: E402
 from app.timeutil import to_iso  # noqa: E402
+import json as _json  # noqa: E402
+
+
+def seed_roles(session):
+    session.add(Role(name="admin", display_name="Admin", permissions=_json.dumps(ALL_PERMISSIONS), is_default=0, is_admin_role=1))
+    session.add(Role(name="playlist_manager", display_name="Playlist-Manager", permissions=_json.dumps({p: True for p in ["playlist.edit", "budget.correct", "gaming.confirm"]}), is_default=0, is_admin_role=0))
+    session.add(Role(name="user", display_name="Nutzer", permissions="{}", is_default=1, is_admin_role=0))
+    session.commit()
 
 
 @pytest.fixture()
@@ -23,6 +31,7 @@ def db():
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()
+    seed_roles(session)
     yield session
     session.close()
 

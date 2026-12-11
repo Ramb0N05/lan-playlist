@@ -6,7 +6,7 @@ import { SpotifyAttribution, SunriseAttribution } from "../components/Attributio
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 
-export function PublicHome({ onLogin }: { onLogin: () => void }) {
+export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status");
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const [showSunrise, setShowSunrise] = useState(true);
@@ -24,9 +24,11 @@ export function PublicHome({ onLogin }: { onLogin: () => void }) {
     <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="public-home">
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">LAN-Playlist</h1>
-        <Button onClick={onLogin} testId="login-button">
-          Anmelden
-        </Button>
+        {!isLoggedIn && (
+          <Button onClick={onLogin} testId="login-button">
+            Anmelden
+          </Button>
+        )}
       </header>
 
       <Card>
@@ -76,7 +78,7 @@ export function PublicHome({ onLogin }: { onLogin: () => void }) {
           {s?.queue?.length ? (
             s.queue.map((q) => (
               <li key={q.position}>
-                {q.position + 1}. {q.title} – {q.artist} ({formatDuration(q.duration_ms)})
+                {q.position}. {q.title} – {q.artist} ({formatDuration(q.duration_ms)})
                 {q.added_by ? ` – ${q.added_by}` : ""}
               </li>
             ))

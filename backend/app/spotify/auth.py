@@ -33,16 +33,16 @@ REFRESH_TOKEN_LIFETIME_MONTHS = 6  # ANF-151
 
 @dataclass
 class AuthState:
-    """In-memory pending authorization states (state -> account)."""
+    """In-memory pending authorization states (state -> (account, redirect_uri))."""
 
-    pending: dict[str, str]
+    pending: dict[str, tuple[str, str]]
 
-    def new_state(self, account: str) -> str:
+    def new_state(self, account: str, redirect_uri: str = "") -> str:
         state = secrets.token_urlsafe(24)
-        self.pending[state] = account
+        self.pending[state] = (account, redirect_uri)
         return state
 
-    def pop(self, state: str) -> str | None:
+    def pop(self, state: str) -> tuple[str, str] | None:
         return self.pending.pop(state, None)
 
 

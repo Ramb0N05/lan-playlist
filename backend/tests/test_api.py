@@ -45,6 +45,9 @@ def api_db():
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()
+    from tests.conftest import seed_roles  # noqa: F401  (conftest path insert)
+
+    seed_roles(session)
     yield session
     session.close()
 
@@ -175,9 +178,17 @@ def test_last_admin_cannot_be_disabled(client, seeded):
 
 def test_password_change(client, seeded):
     _login(client, "bob", "bob-password-123")
-    r = client.post("/api/auth/password", json={"old_password": "wrong", "new_password": "new-password-123"})
+    r = client.post("/api/auth/password", json={"old_password": "wrong", "new_password": "new-password-123", "new_password_repeat": "new-password-123"})
     assert r.status_code == 403  # ANF-129
     r = client.post("/api/auth/password", json={"old_password": "bob-password-123", "new_password": "new-password-123"})
+    assert r.status_code == 422  # missing repeat
+    r = client.post("/api/auth/password", json={"old_password": "bob-password-123", "new_password": "new-password-123", "new_password_repeat": "different-123"})
+    assert r.status_code == 422
+    assert "stimmen nicht" in r.json()["error"]["message"]
+    r = client.post("/api/auth/password", json={"old_password": "bob-password-123", "new_password": "short", "new_password_repeat": "short"})
+    assert r.status_code == 422
+    assert "mindestens 8 Zeichen" in r.json()["error"]["message"]
+    r = client.post("/api/auth/password", json={"old_password": "bob-password-123", "new_password": "new-password-123", "new_password_repeat": "new-password-123"})
     assert r.status_code == 200
     client.cookies.clear()
     assert _login(client, "bob", "bob-password-123").status_code == 401
@@ -214,3 +225,84 @@ def test_audit_revert_requires_revertible_type(client, api_db, seeded):
     r = client.post(f"/api/admin/audit/{entry2.id}/revert")
     assert r.status_code == 200
     assert api_db.get(type(entry2), entry2.id).reverted == 1  # ANF-132
+
+
+def test_intl_link_submit_does_not_500(client, seeded):
+    _login(client, "bob", "bob-password-123")
+    # invalid link type must be a clean 422, never a 500
+    r = client.post("/api/me/songs", json={"link": "https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3"})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "bad_link"
+
+
+def test_roles_crud_and_protection(client, seeded):
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/roles")
+    assert r.status_code == 200
+    names = {r_["name"] for r_ in r.json()["roles"]}
+    assert {"admin", "playlist_manager", "user"} <= names
+    # create custom role
+    r = client.post("/api/admin/roles", json={"name": "dj", "display_name": "DJ", "permissions": {"playlist.edit": True}})
+    assert r.status_code == 201
+    # exactly one default role
+    r = client.put("/api/admin/roles/dj", json={"is_default": True})
+    assert r.status_code == 200
+    roles = client.get("/api/admin/roles").json()["roles"]
+    assert sum(1 for x in roles if x["is_default"]) == 1
+    assert next(x for x in roles if x["is_default"])["name"] == "dj"
+    # admin role cannot be deleted and keeps all permissions
+    assert client.delete("/api/admin/roles/admin").status_code == 409
+    admin_role = next(x for x in client.get("/api/admin/roles").json()["roles"] if x["name"] == "admin")
+    assert admin_role["is_admin_role"] is True
+    assert all(admin_role["permissions"].values())
+    # role in use cannot be deleted
+    assert client.delete("/api/admin/roles/user").status_code == 409
+    # delete works for unused role
+    assert client.delete("/api/admin/roles/dj").status_code == 200
+
+
+def test_user_delete_last_admin_409(client, seeded):
+    _login(client, "admin", "admin-password-123")
+    r = client.delete(f"/api/admin/users/{seeded['admin'].id}")
+    assert r.status_code == 409
+    r = client.delete(f"/api/admin/users/{seeded['user'].id}")
+    assert r.status_code == 200
+
+
+def test_display_name_flow(client, seeded):
+    _login(client, "bob", "bob-password-123")
+    r = client.put("/api/me/profile", json={"display_name": "Bobby"})
+    assert r.status_code == 200
+    assert client.get("/api/auth/me").json()["display_name"] == "Bobby"
+    _login(client, "admin", "admin-password-123")
+    r = client.put(f"/api/admin/users/{seeded['user'].id}", json={"display_name": ""})
+    assert r.status_code == 200
+    users = client.get("/api/admin/users").json()["users"]
+    bob = next(u for u in users if u["username"] == "bob")
+    assert bob["display_name"] is None  # fallback to username
+
+
+def test_event_delete_only_non_active(client, seeded):
+    _login(client, "admin", "admin-password-123")
+    assert client.delete(f"/api/admin/events/{seeded['event'].id}").status_code == 409  # active
+
+
+def test_token_refresh_on_expiry(client, api_db, seeded, monkeypatch):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import SpotifyAccount
+    from app.services.playback import get_valid_token
+    from app.timeutil import to_iso
+
+    acc = SpotifyAccount(account="playback", access_token="old", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) - timedelta(minutes=5)), authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    api_db.add(acc)
+    api_db.commit()
+
+    class FakeClient:
+        async def refresh_token(self, rt, cid, secret):
+            return {"access_token": "new-token", "expires_in": 3600}
+
+    token = asyncio.run(get_valid_token(api_db, "playback", FakeClient()))
+    assert token == "new-token"
+    assert api_db.execute(__import__("sqlalchemy").select(SpotifyAccount).where(SpotifyAccount.account == "playback")).scalar_one().access_token == "new-token"

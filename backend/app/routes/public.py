@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import AppSetting, Event, Song, User
+from ..models import AppSetting, Event, Song, User, display_name_of
 from ..services import budget, stats
 from ..spotify.links import LinkParseError, parse_playlist_id
 
@@ -28,7 +28,7 @@ def public_status(db: Session = Depends(get_db)):
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)
     ).scalars().all()
-    users = {u.id: u.username for u in db.execute(select(User)).scalars().all()}
+    users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
     current = None

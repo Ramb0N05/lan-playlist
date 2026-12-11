@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.dependencies import require_admin
+from ..auth.dependencies import require_permission
 from ..db import get_db
 from ..models import PlaybackDevice, User
 from ..services import audit
@@ -19,12 +19,12 @@ router = APIRouter(prefix="/api/admin", tags=["admin-playback"])
 
 
 @router.get("/playback/status")
-def playback_status(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def playback_status(db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
     return get_monitoring_status(db)
 
 
 @router.post("/playback/webapi/{action}")
-async def webapi_control(action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+async def webapi_control(action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
     if action not in ("play", "pause", "volume", "start_playlist", "next"):
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
     try:
@@ -35,7 +35,7 @@ async def webapi_control(action: str, payload: dict | None = None, db: Session =
 
 
 @router.post("/playback/daemon/{device_id}/{action}")
-async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
     if action not in ("play", "pause", "volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device"):
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
     result = await daemon_action(db, device_id, action, admin.id, payload.get("args") if payload else None)
@@ -43,7 +43,7 @@ async def daemon_control(device_id: int, action: str, payload: dict | None = Non
 
 
 @router.post("/devices", status_code=201)
-def register_device(payload: dict, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def register_device(payload: dict, db: Session = Depends(get_db), admin: User = Depends(require_permission("device.manage"))):
     from ..timeutil import utcnow_iso
 
     device = PlaybackDevice(
@@ -58,13 +58,13 @@ def register_device(payload: dict, db: Session = Depends(get_db), admin: User = 
 
 
 @router.get("/devices")
-def list_devices(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def list_devices(db: Session = Depends(get_db), admin: User = Depends(require_permission("device.manage"))):
     devices = db.execute(select(PlaybackDevice)).scalars().all()
     return {"devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "spotify_process_status": d.spotify_process_status, "listener_address": d.listener_address, "restart_on_exit": bool(d.restart_on_exit)} for d in devices]}
 
 
 @router.put("/devices/{device_id}/token")
-def rotate_token(device_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def rotate_token(device_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("device.manage"))):
     device = db.get(PlaybackDevice, device_id)
     if device is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Gerät nicht gefunden"}})

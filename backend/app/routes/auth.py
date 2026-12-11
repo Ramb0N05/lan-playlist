@@ -14,8 +14,8 @@ from ..auth.rate_limit import rate_limiter
 from ..auth.sessions import session_store
 from ..config import get_settings
 from ..db import get_db
-from ..models import User
-from ..schemas import LoginRequest, PasswordChangeRequest
+from ..models import User, display_name_of
+from ..schemas import LoginRequest, PasswordChangeRequest, ProfileUpdateRequest
 from ..services import audit
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -63,7 +63,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
         max_age=settings.session_lifetime_sec,
         httponly=True, samesite="lax",
     )
-    return {"username": user.username, "role": user.role}
+    return {"username": user.username, "display_name": display_name_of(user), "role": user.role}
 
 
 @router.post("/logout")
@@ -76,8 +76,18 @@ def logout(request: Request, response: Response, user: User = Depends(get_curren
 
 
 @router.get("/me")
-def me(user: User = Depends(get_current_user)):
-    return {"id": user.id, "username": user.username, "role": user.role}
+def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from ..models import Role
+
+    role = db.get(Role, user.role)
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": display_name_of(user),
+        "role": user.role,
+        "role_display_name": role.display_name if role else user.role,
+    }
+
 
 
 @router.post("/password")

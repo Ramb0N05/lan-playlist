@@ -27,6 +27,7 @@ from .routes import (
     admin_event,
     admin_playback,
     admin_playlist,
+    admin_roles,
     admin_stats,
     admin_users,
     auth,
@@ -128,8 +129,28 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(title="lan-playlist", version="0.1.0", lifespan=lifespan)
 
-    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_stats, device):
+    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, device):
         app.include_router(module.router)
+
+    from fastapi.exceptions import RequestValidationError
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        # friendly, specific validation messages in the unified error schema
+        messages = []
+        for err in exc.errors():
+            msg = err.get("msg", "")
+            if msg.startswith("Value error, "):
+                msg = msg[len("Value error, ") :]
+            messages.append(msg or "Ungültige Eingabe")
+        safe_errors = [
+            {"loc": [str(x) for x in e.get("loc", [])], "msg": e.get("msg", ""), "type": e.get("type", "")}
+            for e in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "validation", "message": "; ".join(messages), "details": {"errors": safe_errors}}},
+        )
 
     from starlette.exceptions import HTTPException as StarletteHTTPException
 

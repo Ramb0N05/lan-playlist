@@ -1,5 +1,5 @@
 // ANF-070, ANF-071: event form with concept prefill, config view, status changes, spotify auth.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
@@ -34,6 +34,7 @@ const round4 = (v: string): string => {
 export function EventAdmin() {
   const queryClient = useQueryClient();
   const events = usePollingQuery<{ events: EventItem[] }>(["admin-events"], "/api/admin/events");
+  const activeEvent = events.data?.events?.find((e) => e.status === "active") ?? null;
   const spotifyStatus = usePollingQuery<any>(["spotify-status"], "/api/admin/spotify/status");
   const [form, setForm] = useState({
     name: "",
@@ -56,6 +57,27 @@ export function EventAdmin() {
     sunrise_source: "api",
   });
   const [message, setMessage] = useState<string | null>(null);
+
+  // when an event is active, the form switches to edit mode and is prefilled with its values
+  const [editMode, setEditMode] = useState(false);
+  useEffect(() => {
+    if (activeEvent && !editMode) {
+      setEditMode(true);
+      setForm((f) => ({
+        ...f,
+        name: activeEvent.name,
+        start_ts: activeEvent.start_ts.slice(0, 16),
+        end_ts: activeEvent.end_ts.slice(0, 16),
+        latest_add_time: activeEvent.latest_add_time ? activeEvent.latest_add_time.slice(0, 16) : "",
+        active_playlist_id: activeEvent.active_playlist_id,
+        location_lat: String(activeEvent.location_lat),
+        location_lng: String(activeEvent.location_lng),
+        timezone: activeEvent.timezone,
+      }));
+    } else if (!activeEvent && editMode) {
+      setEditMode(false);
+    }
+  }, [activeEvent?.id, activeEvent ? activeEvent.status : null]);
   const [authUrl, setAuthUrl] = useState<{ account: string; url: string } | null>(null);
   const [redirectedUrl, setRedirectedUrl] = useState("");
 
@@ -68,14 +90,35 @@ export function EventAdmin() {
     onError: (e: any) => setMessage(e.message),
   });
 
+  const update = useMutation({
+    mutationFn: (body: unknown) => api.put(`/api/admin/events/${activeEvent?.id}`, body),
+    onSuccess: () => {
+      setMessage("Veranstaltung gespeichert.");
+      queryClient.invalidateQueries({ queryKey: ["admin-events"] });
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+
+  const deleteEvent = useMutation({
+    mutationFn: (id: number) => api.del(`/api/admin/events/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin-events"] }),
+    onError: (e: any) => setMessage(e.message),
+  });
+
   const finish = useMutation({
     mutationFn: (id: number) => api.post(`/api/admin/events/${id}/finish`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin-events"] }),
   });
 
   const startAuth = useMutation({
-    mutationFn: (account: string) => api.get<{ account: string; authorize_url: string }>(`/api/admin/spotify/authorize?account=${account}`),
-    onSuccess: (data) => setAuthUrl({ account: data.account, url: data.authorize_url }),
+    mutationFn: (account: string) => api.get<{ account: string; authorize_url: string; redirect_uri: string }>(`/api/admin/spotify/authorize?account=${account}`),
+    onSuccess: (data) => {
+      // direct flow: open the Spotify authorize URL in a new tab; if the redirect
+      // URI points at this server (LAN IP), /callback exchanges the code automatically.
+      // the manual copy-back below remains as fallback.
+      window.open(data.authorize_url, "_blank");
+      setAuthUrl({ account: data.account, url: data.authorize_url });
+    },
   });
 
   const submitAuth = useMutation({
@@ -91,7 +134,9 @@ export function EventAdmin() {
   return (
     <div className="space-y-4" data-testid="event-admin">
       <Card>
-        <h2 className="mb-2 text-lg font-semibold">Veranstaltung anlegen</h2>
+        <h2 className="mb-2 text-lg font-semibold" data-testid="event-card-title">
+          {activeEvent ? "Veranstaltung bearbeiten" : "Veranstaltung anlegen"}
+        </h2>
         <div className="grid gap-2 md:grid-cols-2" data-testid="event-form">
           <label className="space-y-1 text-sm">
             <span>Name</span>
@@ -180,7 +225,12 @@ export function EventAdmin() {
           <Toggle checked={form.gaming_required} onChange={(v) => setForm({ ...form, gaming_required: v })} label="Gaming-Session erforderlich" testId="gaming-required" />
         </div>
         <div className="mt-2">
-          <Button onClick={() => create.mutate(form)} testId="event-create">Veranstaltung speichern</Button>
+          <Button
+            onClick={() => (activeEvent ? update.mutate(form) : create.mutate(form))}
+            testId="event-create"
+          >
+            {activeEvent ? "Veranstaltung speichern" : "Veranstaltung anlegen"}
+          </Button>
         </div>
         {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
       </Card>
@@ -193,11 +243,34 @@ export function EventAdmin() {
               <span>
                 {e.name} ({e.status}) – Playlist {e.active_playlist_id}
               </span>
-              {e.status === "active" && (
-                <Button variant="ghost" onClick={() => finish.mutate(e.id)} testId={`finish-${e.id}`}>
-                  Abschließen
-                </Button>
-              )}
+              <span className="flex gap-1">
+                {e.status === "active" && (
+                  <Button variant="ghost" onClick={() => finish.mutate(e.id)} testId={`finish-${e.id}`}>
+                    Abschließen
+                  </Button>
+                )}
+                {e.status !== "active" && (
+                  <>
+                    <Button variant="ghost" onClick={() => deleteEvent.mutate(e.id)} testId={`delete-event-${e.id}`}>
+                      Löschen
+                    </Button>
+                    <a
+                      className="rounded px-2 py-1 text-xs bg-neutral-800 hover:bg-neutral-700"
+                      href={`/api/admin/events/${e.id}/export?format=csv`}
+                      data-testid={`export-event-${e.id}`}
+                    >
+                      Export CSV
+                    </a>
+                    <a
+                      className="rounded px-2 py-1 text-xs bg-neutral-800 hover:bg-neutral-700"
+                      href={`/api/admin/events/${e.id}/export?format=json`}
+                      data-testid={`export-json-event-${e.id}`}
+                    >
+                      Export JSON
+                    </a>
+                  </>
+                )}
+              </span>
             </li>
           ))}
         </ul>

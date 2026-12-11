@@ -61,7 +61,7 @@ def test_parse_redirected_url_missing_code():
 
 def test_auth_state_roundtrip():
     states = AuthState(pending={})
-    s1 = states.new_state("admin")
-    assert states.pop(s1) == "admin"
+    s1 = states.new_state("admin", "http://127.0.0.1:8000/callback")
+    assert states.pop(s1) == ("admin", "http://127.0.0.1:8000/callback")
     assert states.pop(s1) is None  # single use
     assert states.pop("wrong") is None  # ANF-152: wrong state -> 400 at the route

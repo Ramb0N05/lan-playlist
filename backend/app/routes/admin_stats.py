@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.dependencies import require_admin
+from ..auth.dependencies import require_permission
 from ..db import get_db
 from ..models import Event, User
 from ..services import stats
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/admin", tags=["admin-stats"])
 
 
 @router.get("/stats/live")
-def live_stats(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def live_stats(db: Session = Depends(get_db), admin: User = Depends(require_permission("stats.view"))):
     event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
     if event is None:
         return {"event": None}
@@ -27,7 +27,7 @@ def live_stats(db: Session = Depends(get_db), admin: User = Depends(require_admi
 
 
 @router.get("/events/{event_id}/export")
-def export_event(event_id: int, format: str = Query(default="json", pattern="^(csv|json)$"), db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def export_event(event_id: int, format: str = Query(default="json", pattern="^(csv|json)$"), db: Session = Depends(get_db), admin: User = Depends(require_permission("stats.view"))):
     event = db.get(Event, event_id)
     if event is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
