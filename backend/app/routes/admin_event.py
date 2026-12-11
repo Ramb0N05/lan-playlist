@@ -26,15 +26,47 @@ def _validate_event_times(start_ts: str, end_ts: str) -> None:
         raise HTTPException(422, {"error": {"code": "invalid_window", "message": "start_ts muss vor end_ts liegen (ANF-070)"}})
 
 
+async def _playlist_display_name(db: Session, playlist_id: str) -> str | None:
+    """MOD-356: playlist name via GET /v1/playlists/{id} (ANF-155 whitelisted),
+    fetched once and cached in AppSetting so the list view itself causes no
+    repeated Spotify calls. None when not resolvable (UI falls back to the id)."""
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, f"playlist_name_{playlist_id}")
+    if row and row.value:
+        return row.value
+    from ..services.playback import get_valid_token
+
+    token = await get_valid_token(db, "admin", SpotifyClient())
+    if not token:
+        return None
+    try:
+        data = await SpotifyClient().get_playlist(playlist_id, token, limit=1)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("lan-playlist").warning("playlist name lookup failed for %s: %s", playlist_id, exc)
+        return None
+    name = data.get("name") if isinstance(data, dict) else None
+    if name:
+        if row is None:
+            row = AppSetting(key=f"playlist_name_{playlist_id}", value="")
+            db.add(row)
+        row.value = name
+        db.commit()
+    return name
+
+
 @router.get("/events")
-def list_events(db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+async def list_events(db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     events = db.execute(select(Event).order_by(Event.id.desc())).scalars().all()
     out = []
     for e in events:
         cfg = db.get(EventConfig, e.id)
         out.append({
             "id": e.id, "name": e.name, "start_ts": e.start_ts, "end_ts": e.end_ts, "status": e.status,
-            "active_playlist_id": e.active_playlist_id, "timezone": e.timezone, "latest_add_time": e.latest_add_time,
+            "active_playlist_id": e.active_playlist_id, "active_playlist_name": await _playlist_display_name(db, e.active_playlist_id),  # MOD-356
+            "timezone": e.timezone, "latest_add_time": e.latest_add_time,
             "location_lat": e.location_lat, "location_lng": e.location_lng,
             "config": {
                 "budget_day1_min": cfg.budget_day1_min, "budget_following_days_min": cfg.budget_following_days_min,
