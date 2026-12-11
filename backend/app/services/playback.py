@@ -386,6 +386,30 @@ async def resolve_current_track(db: Session, track_id: str | None) -> dict | Non
     }
 
 
+def _track_in_event_queue(db: Session, state: dict) -> bool:
+    """MOD-355: is the currently playing track part of the active event's queue?
+
+    Match by spotify track id first, then by normalized title/artist (daemon
+    reports carry no track id). False means: manually queued outside the event
+    queue (e.g. via the Spotify client directly).
+    """
+    if not state.get("title"):
+        return False
+    event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    if event is None:
+        return False
+    track_id = state.get("track_id")
+    if track_id:
+        song = db.execute(select(Song).where(Song.event_id == event.id, Song.spotify_track_id == track_id)).scalar_one_or_none()
+        if song is not None:
+            return True
+    songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
+    return any(
+        _norm_text(s.title) == _norm_text(state.get("title")) and _norm_text(s.artist) == _norm_text(state.get("artist"))
+        for s in songs
+    )
+
+
 async def get_monitoring_status(db: Session, now=None) -> dict:
     """Crossed watchdog signals for the monitoring view (ANF-076, ANF-110)."""
     from datetime import datetime, timezone
@@ -426,7 +450,9 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             "source": state["source"],
             "observed_at": state["observed_at"],
             "position_ms": state["position_ms"],
+            "duration_ms": state["duration_ms"],  # MOD-354: position display "m:ss von m:ss"
             "is_playing": state["is_playing"],
+            "in_queue": _track_in_event_queue(db, state),  # MOD-355: manual queue detection
         },
         "devices": device_info,
         "spotify_accounts": accounts,

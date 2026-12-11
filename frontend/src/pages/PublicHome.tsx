@@ -74,10 +74,6 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 {s.active_device_name && (
                   <span data-testid="current-device"> · auf „{s.active_device_name}“</span>
                 )}
-                <div data-testid="playback-source" className="text-xs text-gray-400">
-                  Quelle: {s.current.source === "daemon" ? "Daemon" : "Web API"}
-                  {s.current.observed_at ? ` · beobachtet um ${new Date(s.current.observed_at).toLocaleTimeString("de-DE")}` : ""}
-                </div>
               </div>
             ) : (
               <div>Zurzeit läuft kein Song.</div>

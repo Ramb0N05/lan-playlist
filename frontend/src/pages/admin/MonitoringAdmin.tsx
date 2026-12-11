@@ -165,13 +165,32 @@ export function MonitoringAdmin() {
           <div data-testid="monitoring-current-track">
             {/* MOD-200: title/artist only from the merged playback state, never a raw track id */}
             Aktuell gespielt: {m?.current_track?.title ? `${m.current_track.title} – ${m.current_track.artist}` : "Zurzeit läuft kein Song"}
+            {m?.current_track?.title && (
+              <span data-testid="monitoring-progress">
+                {" · "}
+                {formatDuration(trackProgress)} von {formatDuration(m.current_track.duration_ms ?? 0)}
+              </span>
+            )}
             {(m?.watchdog as any)?.active_device_name && (
               <span data-testid="monitoring-device-name"> · auf „{(m?.watchdog as any).active_device_name}“</span>
             )}
           </div>
+          {m?.current_track?.title && (
+            <div data-testid="playback-source" className="text-xs text-gray-400">
+              {/* MOD-355: source hint lives on the monitoring page only */}
+              Quelle: {m.current_track.source === "daemon" ? "Daemon" : "Web API"}
+              {m.current_track.observed_at ? ` · beobachtet um ${new Date(m.current_track.observed_at).toLocaleTimeString("de-DE")}` : ""}
+              {m.watchdog?.ts ? ` · letzter Web-API-Abruf ${new Date(m.watchdog.ts).toLocaleTimeString("de-DE")}` : ""}
+            </div>
+          )}
           {(m?.watchdog as any)?.foreign_context && (
             <div className="text-amber-400" data-testid="monitoring-foreign-context">
               Hinweis: fremde Playlist aktiv (nicht die Veranstaltungs-Playlist).
+            </div>
+          )}
+          {m?.current_track?.title && m.current_track.in_queue === false && (
+            <div className="text-amber-400" data-testid="monitoring-manual-queue">
+              Hinweis: Der aktuelle Song ist nicht in der Veranstaltungs-Warteschlange (z. B. manuell über den Spotify-Client eingereiht).
             </div>
           )}
           <div>Spotify-Prozess: {device?.spotify_process_status ?? "unbekannt"}</div>
