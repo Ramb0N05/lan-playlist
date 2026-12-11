@@ -513,3 +513,68 @@ def test_request_watchdog_tick_runs_once_and_blocks_while_in_flight(monkeypatch)
             break
         _time.sleep(0.05)
     assert calls["n"] == 1
+
+
+# --- MOD-364: four-state queue_state (ok / foreign_playlist / manual_queue / unknown) ---
+
+
+def _set_watchdog(mdb, extra: dict):
+    base = {"ts": to_iso(datetime.now(timezone.utc)), "warnings": [], "playing": True, "current_track": "t1", "progress_ms": 1000}
+    base.update(extra)
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps(base)))
+    mdb.commit()
+
+
+def _queue_state_via_endpoints(client, mdb):
+    _login_admin(client)
+    mon = client.get("/api/admin/playback/status").json()["current_track"]
+    pub = client.get("/api/public/status").json()["current"]
+    return mon, pub
+
+
+def test_queue_state_ok_with_artist_chain_daemon_report(client, mdb):
+    # Song.artist holds the full chain, the daemon reports only the first artist
+    _seed_song(mdb, artist="K\u00fcnstler, Zweiter K\u00fcnstler")
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 1000}, age_sec=1)
+    _set_watchdog(mdb, {"context_uri": "spotify:playlist:pl1"})
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "ok" and mon["in_queue"] is True
+    assert pub["queue_state"] == "ok"
+    assert mon["added_by"] is None  # privileged seed song
+
+
+def test_queue_state_ok_with_display_name_added_by(client, mdb):
+    from app.models import Song, User
+
+    user = mdb.execute(__import__("sqlalchemy").select(User).where(User.username == "admin")).scalar_one()
+    mdb.add(Song(event_id=1, spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    mdb.commit()
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 1000}, age_sec=1)
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "ok"
+    assert mon["added_by"] == "admin" == pub["added_by"]  # MOD-365: display name on both pages
+
+
+def test_queue_state_foreign_playlist(client, mdb):
+    _seed_song(mdb)
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 1000}, age_sec=1)
+    _set_watchdog(mdb, {"context_uri": "spotify:playlist:other", "foreign_context": True})
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "foreign_playlist" and pub["queue_state"] == "foreign_playlist"
+    assert mon["in_queue"] is False
+
+
+def test_queue_state_manual_queue(client, mdb):
+    _seed_song(mdb)
+    _seed_device(mdb, {"playing": True, "title": "Manuell", "artist": "Jemand", "position_ms": 1000}, age_sec=1)
+    _set_watchdog(mdb, {"context_uri": "spotify:playlist:pl1"})
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "manual_queue" and pub["queue_state"] == "manual_queue"
+
+
+def test_queue_state_unknown_without_context(client, mdb):
+    _seed_song(mdb)
+    _seed_device(mdb, {"playing": True, "title": "Manuell", "artist": "Jemand", "position_ms": 1000}, age_sec=1)
+    _set_watchdog(mdb, {})  # no context_uri at all
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "unknown" and pub["queue_state"] == "unknown"

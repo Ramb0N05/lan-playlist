@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount, TrackCache
+from ..models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount, TrackCache, User, display_name_of
 from ..timeutil import parse_iso, utcnow_iso
 from . import audit
 
@@ -215,6 +215,24 @@ def _norm_text(value) -> str:
     return " ".join(str(value or "").lower().split())
 
 
+def _artist_chain(artist) -> list[str]:
+    return [_norm_text(a) for a in str(artist or "").split(",") if _norm_text(a)]
+
+
+def _artist_matches(song_artist, reported_artist) -> bool:
+    """MOD-364: tolerate artist chains - the daemon reports only the first artist
+    while Song.artist holds the full chain; match on equality, chain membership or
+    first-artist equality."""
+    a = _norm_text(song_artist)
+    b = _norm_text(reported_artist)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    chain = _artist_chain(song_artist)
+    return b in chain or (bool(chain) and b == chain[0])
+
+
 def match_daemon_track(db: Session, event_id: int | None, title, artist, watchdog_track_id: str | None = None) -> Song | None:
     """Assign a daemon report (title/artist, no Spotify id) to a song of the active event.
 
@@ -225,7 +243,7 @@ def match_daemon_track(db: Session, event_id: int | None, title, artist, watchdo
     if event_id is None:
         return None
     songs = db.execute(select(Song).where(Song.event_id == event_id)).scalars().all()
-    matches = [s for s in songs if _norm_text(s.title) == _norm_text(title) and _norm_text(s.artist) == _norm_text(artist)]
+    matches = [s for s in songs if _norm_text(s.title) == _norm_text(title) and _artist_matches(s.artist, artist)]
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
@@ -412,9 +430,32 @@ def _track_in_event_queue(db: Session, state: dict) -> bool:
             return True
     songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
     return any(
-        _norm_text(s.title) == _norm_text(state.get("title")) and _norm_text(s.artist) == _norm_text(state.get("artist"))
+        _norm_text(s.title) == _norm_text(state.get("title")) and _artist_matches(s.artist, state.get("artist"))
         for s in songs
     )
+
+
+def compute_queue_state(db: Session, state: dict, watchdog: dict | None = None) -> str:
+    """MOD-364: tri-state (four-state) queue classification of the current track.
+
+    foreign_playlist: Web API context present and != the event playlist
+    manual_queue:    context is the event playlist, but the track is not in its song table
+    unknown:         no usable context (no token / no watchdog snapshot with context,
+                     daemon source without id assignment)
+    ok:              track is in the event queue
+    """
+    event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    if event is None or not state.get("title"):
+        return "unknown"
+    playlist_uri = f"spotify:playlist:{event.active_playlist_id}"
+    context_uri = (watchdog or {}).get("context_uri")
+    if context_uri is not None and context_uri != playlist_uri:
+        return "foreign_playlist"
+    if _track_in_event_queue(db, state):
+        return "ok"
+    if context_uri == playlist_uri:
+        return "manual_queue"
+    return "unknown"
 
 
 async def get_monitoring_status(db: Session, now=None) -> dict:
@@ -448,6 +489,8 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
     # MOD-010: current song comes from the merged playback state (daemon primary,
     # web_api fallback), not from the watchdog snapshot alone (DB-only, no Spotify API)
     state = build_current_playback_state(db, now)
+    queue_state = compute_queue_state(db, state, watchdog)  # MOD-364: tri-state queue classification
+    users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     return {
         "watchdog": watchdog,
         "current_track": {
@@ -459,7 +502,9 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             "position_ms": state["position_ms"],
             "duration_ms": state["duration_ms"],  # MOD-354: position display "m:ss von m:ss"
             "is_playing": state["is_playing"],
-            "in_queue": _track_in_event_queue(db, state),  # MOD-355: manual queue detection
+            "in_queue": queue_state == "ok",  # MOD-355: manual queue detection (kept, derived from MOD-364)
+            "queue_state": queue_state,  # MOD-364: ok | foreign_playlist | manual_queue | unknown
+            "added_by": users.get(state["added_by_user_id"]) if state["added_by_user_id"] else None,  # MOD-365: display name like the public page
         },
         "devices": device_info,
         "spotify_accounts": accounts,
