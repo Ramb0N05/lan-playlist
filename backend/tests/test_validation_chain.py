@@ -217,3 +217,24 @@ def test_renumber_positions(db, event, user):
 
     songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
     assert [s.position_in_playlist for s in songs] == [1, 2, 3]
+
+
+async def test_sync_empty_read_never_wipes_db(db, event, user):
+    # a 200 response with an empty/unparsed tracks object must NOT delete DB songs
+    from app.models import Song
+    from app.services.playlist import sync_playlist_from_spotify
+    from app.timeutil import to_iso
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+
+    db.add(Song(event_id=event.id, spotify_track_id="keepme", title="Bleibt", artist="A", duration_ms=1000, added_by_user_id=user.id, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    db.commit()
+
+    class EmptyClient:
+        async def get_playlist(self, pid, token, offset=0, limit=100):
+            return {"tracks": {"total": 0, "items": []}}
+
+    result = await sync_playlist_from_spotify(db, EmptyClient(), event, "tok")
+    assert result["total"] == 0 and result["removed"] == 0
+    songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
+    assert len(songs) == 1 and songs[0].spotify_track_id == "keepme"

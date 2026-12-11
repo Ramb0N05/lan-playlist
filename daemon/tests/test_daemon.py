@@ -211,3 +211,38 @@ def test_config_env_fallback_still_works(monkeypatch):
     monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "env-token")
     cfg = DaemonConfig.from_env()
     assert cfg.device_token == "env-token"
+
+
+def test_open_playlist_routes_uri_to_running_client(monkeypatch):
+    from daemon import listener, supervisor
+
+    monkeypatch.setattr(supervisor, "spotify_running", lambda: True)
+    calls = []
+
+    class FakePopen:
+        def __init__(self, args, **kw):
+            calls.append(args)
+
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    cfg = FakeConfig()
+    cfg.spotify_executable_path = "/usr/bin/spotify"
+    assert listener._open_playlist(cfg, "spotify:playlist:abc") is True
+    assert calls == [["/usr/bin/spotify", "spotify:playlist:abc"]]
+
+
+def test_open_playlist_starts_client_when_not_running(monkeypatch):
+    from daemon import listener, supervisor
+
+    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    started = {}
+
+    def fake_start(path, uri=None):
+        started["uri"] = uri
+        return True
+
+    monkeypatch.setattr(supervisor, "start_client", fake_start)
+    cfg = FakeConfig()
+    assert listener._open_playlist(cfg, "spotify:playlist:abc") is True
+    assert started["uri"] == "spotify:playlist:abc"

@@ -267,6 +267,8 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
         items.extend(page_items)
         offset += len(page_items)
 
+    raw_total = tracks.get("total")
+    raw_items = len(items)
     spotify_order: list[str] = []
     for item in items:
         track = item.get("track") or {}
@@ -308,17 +310,26 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
             added += 1
         else:
             song.position_in_playlist = pos
-    for tid, song in existing.items():
-        if tid not in spotify_order:
-            from ..models import PlayHistory
+    # SAFETY: never delete DB songs when the read returned no items at all
+    # (empty/failed parse must not wipe the app state)
+    if spotify_order:
+        for tid, song in existing.items():
+            if tid not in spotify_order:
+                from ..models import PlayHistory
 
-            db.execute(__import__("sqlalchemy").delete(PlayHistory).where(PlayHistory.song_id == song.id))
-            db.delete(song)
-            removed += 1
+                db.execute(__import__("sqlalchemy").delete(PlayHistory).where(PlayHistory.song_id == song.id))
+                db.delete(song)
+                removed += 1
+    else:
+        import logging
+
+        logging.getLogger("lan-playlist").warning(
+            "playlist sync: spotify returned no items (raw total=%s items=%s) - keeping DB songs", raw_total, raw_items
+        )
     renumber_positions(db, event.id)
     audit.log_action(
         db, "config_change",
-        {"playlist_sync": {"event_id": event.id, "added_unassigned": added, "removed": removed, "total": len(spotify_order)}},
+        {"playlist_sync": {"event_id": event.id, "added_unassigned": added, "removed": removed, "total": len(spotify_order), "raw_total": raw_total, "raw_items": raw_items}},
         actor_user_id=None,
     )
     db.commit()
