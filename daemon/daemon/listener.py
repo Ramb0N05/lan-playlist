@@ -37,8 +37,8 @@ from .version import get_version
 logger = logging.getLogger(__name__)
 
 ALLOWED_COMMANDS = {
-    "play", "pause", "volume", "device_volume", "open_playlist",
-    "client_start", "client_restart", "list_devices", "set_device",
+    "play", "pause", "volume", "device_volume", "get_volume", "get_device_volume",
+    "open_playlist", "client_start", "client_restart", "list_devices", "set_device",
 }
 
 
@@ -121,10 +121,22 @@ def create_listener(config, control, devices) -> FastAPI:
                 ok = supervisor.restart_client(config.spotify_executable_path, args.get("playlist_uri"))
                 if not ok and supervisor.last_start_error:
                     return _session_error() or {"ok": False, "error": {"code": "command_failed", "message": "client_restart failed"}}
+            elif cmd in ("get_volume", "get_device_volume"):
+                # MOD-350: read-only current volume (no set); normalize to state.percent
+                fn = control.get_volume if cmd == "get_volume" else control.get_device_volume
+                result = fn()
+                if isinstance(result, dict) and result.get("ok") and "percent" in result:
+                    return {"ok": True, "state": {"percent": result["percent"]}}
+                return result if isinstance(result, dict) else {"ok": True, "state": {"percent": result}}
             elif cmd == "list_devices":
                 return {"ok": True, "state": {"devices": devices.list_devices()}}
             elif cmd == "set_device":
                 ok = devices.set_default_device(str(args.get("device_id", "")))
+                if ok:
+                    # MOD-352: include the refreshed device list so the backend can
+                    # update audio_devices/default_device ("(Standard)" marker) at once
+                    state = control.get_state() if hasattr(control, "get_state") else {}
+                    return {"ok": True, "state": {**state, "devices": devices.list_devices()}}
             else:
                 ok = False
             state = control.get_state() if hasattr(control, "get_state") else {}
