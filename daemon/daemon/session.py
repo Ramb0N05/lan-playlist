@@ -43,10 +43,15 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 
 logger = logging.getLogger(__name__)
 
 GRAPHICAL_SESSION_TYPES = ("x11", "wayland")
+
+# MOD-220: child process output goes to this logger, so the LogRingBuffer on the
+# root logger captures it and transports it to the backend (daemon log tab)
+CHILD_LOGGER_NAME = "daemon.child"
 
 
 def _loginctl(*args: str) -> str:
@@ -257,6 +262,38 @@ def start_in_active_session_windows(args: list[str]) -> bool:
         kernel32.CloseHandle(token)
 
 
+def _pump_child_stream(stream, proc_name: str, level: int, log: logging.Logger) -> None:
+    """MOD-220: read one child output stream line by line and re-log every line
+    (stdout -> INFO, stderr -> WARNING) with the process name, so child output
+    lands in the daemon log ring buffer. Runs in a daemon thread: the pipes never
+    block the child and the daemon never waits for the process to end."""
+    try:
+        for line in iter(stream.readline, ""):
+            line = line.rstrip("\r\n")
+            if line:
+                log.log(level, "%s: %s", proc_name, line)
+    except Exception as exc:
+        log.warning("%s: output stream ended with %s", proc_name, exc)
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
+def spawn_output_pumps(proc, proc_name: str) -> list[threading.Thread]:
+    """MOD-220: attach line-reading daemon threads to the child's stdout/stderr pipes."""
+    child_logger = logging.getLogger(CHILD_LOGGER_NAME)
+    threads: list[threading.Thread] = []
+    for stream, level in ((getattr(proc, "stdout", None), logging.INFO), (getattr(proc, "stderr", None), logging.WARNING)):
+        if stream is None:
+            continue
+        t = threading.Thread(target=_pump_child_stream, args=(stream, proc_name, level, child_logger), daemon=True)
+        t.start()
+        threads.append(t)
+    return threads
+
+
 def start_gui_in_active_session(args: list[str]) -> str | None:
     """Start a GUI process in the active graphical session.
     Returns None on success, or an error code ("no_active_session") when no
@@ -270,12 +307,14 @@ def start_gui_in_active_session(args: list[str]) -> str | None:
         return "no_active_session"
     uid = active_session_uid()
     try:
-        kwargs: dict = {"close_fds": True, "env": env}
+        kwargs: dict = {"close_fds": True, "env": env, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
         if uid is not None:
             # MOD-110: run the client as the logged-in session user, not as the
             # system-service user of the daemon (Popen user= does setuid/setgid)
             kwargs["user"] = uid
-        subprocess.Popen(args, **kwargs)
+        proc = subprocess.Popen(args, **kwargs)
+        # MOD-220: pipe the child's stdout/stderr into the daemon log (ring buffer)
+        spawn_output_pumps(proc, os.path.basename(args[0]) if args else "child")
         return None
     except OSError as exc:
         logger.error("failed to start %s in the active session: %s", args, exc)
