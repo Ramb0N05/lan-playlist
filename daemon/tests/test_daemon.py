@@ -662,3 +662,109 @@ async def test_no_beat_when_only_position_changes():
     await _drive_loop(clock, sends, cfg, PosControl(clock), max_beats=2, max_steps=40)
     assert len(sends) == 2
     assert sends[1]["t"] - sends[0]["t"] >= 1.0  # position alone never triggers an immediate beat
+
+
+# --- MOD-020: spotify_volume command (client-internal volume channel) ---
+
+
+class FakeControlSpotifyVolume:
+    SPOTIFY_VOLUME_SUPPORTED = True
+
+    def __init__(self):
+        self.calls = []
+
+    def play(self):
+        return True
+
+    def pause(self):
+        return True
+
+    def set_volume(self, percent):
+        self.calls.append(("volume", percent))
+        return True
+
+    def set_spotify_volume(self, percent):
+        self.calls.append(("spotify_volume", percent))
+        return True
+
+    def get_state(self):
+        return {"playing": True, "title": "Song", "artist": "Artist"}
+
+
+class FakeControlUnsupported:
+    SPOTIFY_VOLUME_SUPPORTED = False
+
+    def play(self):
+        return True
+
+    def pause(self):
+        return True
+
+    def set_volume(self, percent):
+        return True
+
+    def get_state(self):
+        return {"playing": True}
+
+
+def test_spotify_volume_command_forwards_percent(listener_client):
+    client, config = listener_client
+    control = FakeControlSpotifyVolume()
+    app = create_listener(config, control, FakeDevices())
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "spotify_volume", "args": {"percent": 80}}, headers={"X-Device-Token": config.device_token})
+    body = r.json()
+    assert body["ok"] is True
+    assert control.calls == [("spotify_volume", 80)]  # MOD-020
+
+
+def test_spotify_volume_unsupported_platform(listener_client):
+    client, config = listener_client
+    app = create_listener(config, FakeControlUnsupported(), FakeDevices())
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "spotify_volume", "args": {"percent": 80}}, headers={"X-Device-Token": config.device_token})
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "unsupported_platform"  # MOD-020
+
+
+def test_linux_spotify_volume_is_unsupported():
+    from daemon.control import linux as control
+
+    assert control.SPOTIFY_VOLUME_SUPPORTED is False  # MPRIS Volume broken in the Linux client
+    assert control.set_spotify_volume(50) is False
+
+
+def test_windows_spotify_volume_uses_per_app_session(monkeypatch):
+    import sys as _sys
+    import types
+
+    from daemon.control import windows as control
+
+    assert control.SPOTIFY_VOLUME_SUPPORTED is True
+    set_calls = []
+
+    class FakeVolume:
+        def SetMasterVolumeLevelScalar(self, level, ctx):
+            set_calls.append(level)
+
+    class FakeCtl:
+        def QueryInterface(self, iface):
+            return FakeVolume()
+
+    class FakeSession:
+        Process = types.SimpleNamespace(name=lambda: "Spotify.exe")
+        _ctl = FakeCtl()
+
+    class FakeSessions(list):
+        pass
+
+    fake_pycaw = types.ModuleType("pycaw")
+    fake_pycaw_pycaw = types.ModuleType("pycaw.pycaw")
+    fake_pycaw_pycaw.AudioUtilities = types.SimpleNamespace(GetProcessSessions=lambda: [FakeSession()])
+    fake_pycaw_pycaw.ISimpleAudioVolume = object()
+    fake_pycaw.pycaw = fake_pycaw_pycaw
+    monkeypatch.setitem(_sys.modules, "pycaw", fake_pycaw)
+    monkeypatch.setitem(_sys.modules, "pycaw.pycaw", fake_pycaw_pycaw)
+    assert control.set_spotify_volume(30) is True
+    assert set_calls == [0.3]  # MOD-020: client-internal volume via ISimpleAudioVolume of spotify.exe

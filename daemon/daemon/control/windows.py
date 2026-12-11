@@ -10,6 +10,11 @@ logger = logging.getLogger(__name__)
 VK_MEDIA_PLAY_PAUSE = 0xB3
 VK_MEDIA_NEXT_TRACK = 0xB0
 
+# MOD-020: on Windows the Spotify desktop app's own volume is its CoreAudio
+# per-app session volume (ISimpleAudioVolume of spotify.exe), so the
+# client-internal axis is supported here
+SPOTIFY_VOLUME_SUPPORTED = True
+
 
 def _send_input_key(vk: int) -> bool:
     import ctypes
@@ -60,6 +65,23 @@ def set_volume(percent: int) -> bool:
             volume.SetMasterVolumeLevelScalar(max(0.0, min(1.0, percent / 100.0)), None)
             return True
     logger.warning("no spotify audio session found for volume change")
+    return False
+
+
+def set_spotify_volume(percent: int) -> bool:
+    """MOD-020: set the client-internal Spotify volume via the per-app CoreAudio
+    session volume of spotify.exe (ISimpleAudioVolume), the same control the
+    in-app volume slider drives on the Windows desktop client."""
+    from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
+
+    sessions = AudioUtilities.GetProcessSessions()
+    for session in sessions:
+        process = session.Process
+        if process and process.name().lower() == "spotify.exe":
+            volume = session._ctl.QueryInterface(ISimpleAudioVolume)
+            volume.SetMasterVolumeLevelScalar(max(0.0, min(1.0, percent / 100.0)), None)
+            return True
+    logger.warning("no spotify audio session found for spotify_volume")
     return False
 
 
