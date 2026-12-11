@@ -73,6 +73,7 @@ Linux (systemd):
 #    spotify_executable_path = "/usr/bin/spotify"
 #    restart_on_exit = true
 #    listener_port = 9753
+#    heartbeat_interval_sec = 1  # float, allowed range 0.5..30 (default 1)
 # then enable the service (the script prints the exact commands):
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now lan-playlist-daemon
@@ -91,7 +92,7 @@ the venv is never placed under `/root`) - otherwise systemd fails with
 
 Windows: build the onefile exe with PyInstaller (`pyinstaller daemon/daemon.spec` in `daemon/`), then run `lan-playlist-daemon.exe` with the same environment variables (or a `.env` file).
 
-The daemon sends a heartbeat every 30 s to `POST /api/device/heartbeat` and listens for commands on `DAEMON_LISTENER_PORT` (default 9753), authenticated with the device token.
+The daemon sends a heartbeat every `heartbeat_interval_sec` (default **1 s**, float, allowed range 0.5..30 s; TOML key `heartbeat_interval_sec` or env `DAEMON_HEARTBEAT_INTERVAL_SEC`, out-of-range values abort startup with a red error) to `POST /api/device/heartbeat` and listens for commands on `DAEMON_LISTENER_PORT` (default 9753), authenticated with the device token. Light beats carry only the process status and playback (playing, title, artist, position_ms); the heavy fields (audio devices, default device, listener address) are sent every 30th beat, on address change, or when the backend asks for them (HTTP 409). On Linux the playback position is read from MPRIS via a busctl -> gdbus -> dbus-send fallback chain.
 
 ## Pre-event checklist (NFR-015)
 
