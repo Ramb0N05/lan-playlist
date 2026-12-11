@@ -1,5 +1,5 @@
 // ANF-076..079: monitoring with action groups "Web API" and "Daemon", both volume axes, device dropdown, token status.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
@@ -22,7 +22,7 @@ export function MonitoringAdmin() {
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   type VolumeChannel = "webapi" | "daemon_os" | "daemon_spotify";
   const [volumeChannel, setVolumeChannel] = useState<VolumeChannel>("webapi");
-  // MOD-210: exactly one slider, one remembered value per channel; switching the
+  // MOD-210/MOD-320: exactly one slider, one remembered value per channel; switching the
   // channel shows that channel's last value without firing a request
   const [volumeValues, setVolumeValues] = useState<Record<VolumeChannel, number>>({ webapi: 50, daemon_os: 50, daemon_spotify: 50 });
   const [selectedDevice, setSelectedDevice] = useState("");
@@ -76,15 +76,54 @@ export function MonitoringAdmin() {
     if (typeof vol === "number") setVolumeValues((v) => ({ ...v, webapi: vol }));
   }, [m?.watchdog?.volume_percent]);
 
-  // MOD-210: the single slider commits the value of the selected channel, on mouse AND touch release
-  const commitVolume = () => {
-    const percent = volumeValues[volumeChannel];
-    if (volumeChannel === "webapi") {
+  // MOD-320: the slider controls immediately on every value change (mouse drag,
+  // keyboard arrows, touch) via onChange. Coalescing: the first change sends at
+  // once, further changes inside a 150 ms window are merged to the latest value
+  // and the final value is guaranteed to be sent within at most 150 ms.
+  const VOLUME_COALESCE_MS = 150;
+  const lastVolumeSentRef = useRef(0);
+  const volumePendingRef = useRef<{ channel: VolumeChannel; percent: number } | null>(null);
+  const volumeTimerRef = useRef<number | undefined>(undefined);
+
+  const sendVolume = (channel: VolumeChannel, percent: number) => {
+    if (channel === "webapi") {
       run.mutate({ path: "/api/admin/playback/webapi/volume", body: { args: { percent, device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } });
     } else {
-      run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/${volumeChannel === "daemon_os" ? "volume" : "spotify_volume"}`, body: { args: { percent } } });
+      // MOD-310: daemon_spotify -> daemon command "volume" (Spotify sink-input / per-app session),
+      // daemon_os -> daemon command "device_volume" (default output device)
+      run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/${channel === "daemon_spotify" ? "volume" : "device_volume"}`, body: { args: { percent } } });
     }
   };
+
+  const flushVolume = () => {
+    volumeTimerRef.current = undefined;
+    const pending = volumePendingRef.current;
+    volumePendingRef.current = null;
+    if (pending) {
+      lastVolumeSentRef.current = Date.now();
+      sendVolume(pending.channel, pending.percent);
+    }
+  };
+
+  const handleVolumeChange = (value: number) => {
+    const channel = volumeChannel;
+    setVolumeValues((v) => ({ ...v, [channel]: value }));
+    const now = Date.now();
+    if (now - lastVolumeSentRef.current >= VOLUME_COALESCE_MS) {
+      lastVolumeSentRef.current = now;
+      sendVolume(channel, value);
+    } else {
+      volumePendingRef.current = { channel, percent: value };
+      if (volumeTimerRef.current === undefined) {
+        volumeTimerRef.current = window.setTimeout(flushVolume, VOLUME_COALESCE_MS - (now - lastVolumeSentRef.current));
+      }
+    }
+  };
+
+  useEffect(() => () => {
+    if (volumeTimerRef.current !== undefined) window.clearTimeout(volumeTimerRef.current);
+  }, []);
+
   const volumeDisabled = volumeChannel === "webapi" ? !webApiOnline : !daemonOnline;
 
   return (
@@ -121,6 +160,36 @@ export function MonitoringAdmin() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Aktionen</h2>
+        {/* MOD-320: the volume block is its own full-width block above both action groups */}
+        <div className="mb-4 flex flex-wrap items-end gap-4" data-testid="volume-control">
+          <div>
+            <label className="text-sm" htmlFor="volume-channel">Lautstärke-Kanal:</label>
+            <Select
+              id="volume-channel"
+              value={volumeChannel}
+              onChange={(e) => setVolumeChannel(e.target.value as VolumeChannel)}
+              data-testid="volume-channel"
+            >
+              <option value="webapi">Web API (Spotify-Connect)</option>
+              <option value="daemon_os">Daemon – Audiogerät</option>
+              <option value="daemon_spotify">Daemon – Spotify</option>
+            </Select>
+          </div>
+          <div className="min-w-64 flex-1">
+            {/* MOD-320: exactly one volume slider, bound to the selected channel, fires on every change */}
+            <label className="text-sm" htmlFor="volume-slider">
+              Lautstärke ({volumeChannel === "webapi" ? "Web-API-Achse / Spotify-Connect" : volumeChannel === "daemon_os" ? "Daemon-Achse / Audiogerät" : "Daemon-Achse / Spotify"}): {volumeValues[volumeChannel]} %
+            </label>
+            <input
+              id="volume-slider"
+              type="range" min={0} max={100} value={volumeValues[volumeChannel]}
+              data-testid="volume-slider"
+              onChange={(e) => handleVolumeChange(Number(e.target.value))}
+              disabled={volumeDisabled}
+              className="w-full"
+            />
+          </div>
+        </div>
         <div className="grid gap-4 md:grid-cols-2">
           <div data-testid="actions-webapi" className={webApiOnline ? "" : "opacity-40"}>
             <h3 className="mb-1 font-semibold">Web API</h3>
@@ -129,35 +198,6 @@ export function MonitoringAdmin() {
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/pause", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-pause">Pause</Button>
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/start_playlist", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-start">Playlist starten</Button>
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/next", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-next">Skip</Button>
-            </div>
-            <div className="mt-2">
-              <label className="text-sm" htmlFor="volume-channel">Lautstärke-Kanal:</label>
-              <Select
-                id="volume-channel"
-                value={volumeChannel}
-                onChange={(e) => setVolumeChannel(e.target.value as VolumeChannel)}
-                data-testid="volume-channel"
-              >
-                <option value="webapi">Web API (Spotify-Connect)</option>
-                <option value="daemon_os">Daemon – OS-Lautstärke</option>
-                <option value="daemon_spotify">Daemon – Spotify-intern</option>
-              </Select>
-            </div>
-            <div className="mt-2">
-              {/* MOD-210: exactly one volume slider, bound to the selected channel */}
-              <label className="text-sm" htmlFor="volume-slider">
-                Lautstärke ({volumeChannel === "webapi" ? "Web-API-Achse / Spotify-Connect" : volumeChannel === "daemon_os" ? "Daemon-Achse / OS-Mixer" : "Daemon-Achse / Spotify-intern"}): {volumeValues[volumeChannel]} %
-              </label>
-              <input
-                id="volume-slider"
-                type="range" min={0} max={100} value={volumeValues[volumeChannel]}
-                data-testid="volume-slider"
-                onChange={(e) => setVolumeValues((v) => ({ ...v, [volumeChannel]: Number(e.target.value) }))}
-                onMouseUp={commitVolume}
-                onTouchEnd={commitVolume}
-                disabled={volumeDisabled}
-                className="w-full"
-              />
             </div>
           </div>
           <div data-testid="actions-daemon" className={daemonOnline ? "" : "opacity-40"}>

@@ -360,14 +360,24 @@ def main() -> int:
             daemon = text_of("actions-daemon")
             assert "Web API" in web and "Play" in web and "Pause" in web
             assert "Daemon" in daemon
-            # MOD-210: exactly one volume slider in the whole monitoring view
+            # MOD-210/MOD-320: exactly one volume slider in the whole monitoring view
             sliders = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin'] input[type='range']")
             assert len(sliders) == 1, f"expected exactly one volume slider, got {len(sliders)}"
             assert sliders[0].get_attribute("data-testid") == "volume-slider"
-            assert has("volume-channel")  # MOD-020: volume channel selection
+            # MOD-320: the slider lives outside both action groups, in its own full-width block
+            outside = driver.execute_script(
+                """
+                const s = document.querySelector("[data-testid='volume-slider']");
+                const web = document.querySelector("[data-testid='actions-webapi']");
+                const dae = document.querySelector("[data-testid='actions-daemon']");
+                return !web.contains(s) && !dae.contains(s) && !!document.querySelector("[data-testid='volume-control']").contains(s);
+                """
+            )
+            assert outside, "volume-slider must be outside actions-webapi/actions-daemon in volume-control"
+            assert has("volume-channel")  # MOD-310: volume channel selection
             channel = driver.find_element(By.CSS_SELECTOR, "[data-testid='volume-channel']")
             labels = [o.text for o in channel.find_elements(By.TAG_NAME, "option")]
-            assert any("Web API" in l for l in labels) and any("OS-Lautst" in l for l in labels) and any("Spotify-intern" in l for l in labels)
+            assert any("Web API" in l for l in labels) and any("Daemon – Audiogerät" in l for l in labels) and any("Daemon – Spotify" in l for l in labels), f"channel labels: {labels}"
             # MOD-200: merged song display, never a raw 22-char track id; is_playing from the merge
             ct_text = text_of("monitoring-current-track")
             assert "Testlied" in ct_text and "Künstler" in ct_text
@@ -379,19 +389,20 @@ def main() -> int:
 
         check("admin-monitoring", c_monitoring)
 
-        # --- MOD-210: the single slider sends exactly the selected channel's request path ---
+        # --- MOD-310/MOD-320: the single slider sends exactly the selected channel's request path
+        # and fires immediately on the input event alone - no mouseup/touchend needed ---
         # (still logged in as admin on the monitoring tab from the admin-monitoring check;
         #  the fetch hook installed above records every /api/admin/playback/* request)
 
         def commit_slider(value: str) -> None:
+            # MOD-320: only an 'input' event (what React onChange listens to; keyboard
+            # arrows and drags produce it too) - no mouseup/touchend dispatched
             driver.execute_script(
                 """
                 const el = document.querySelector("[data-testid='volume-slider']");
                 const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                 setter.call(el, arguments[0]);
                 el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-                el.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
                 """,
                 value,
             )
@@ -422,13 +433,16 @@ def main() -> int:
             select_channel("daemon_os")
             commit_slider("70")
             p = volume_posts(n0)
-            assert any("/api/admin/playback/daemon/1/volume" in x for x in p), f"daemon_os must hit the daemon volume path: {p}"
+            # MOD-310: daemon_os ("Daemon – Audiogerät") -> new daemon command device_volume
+            assert any("/api/admin/playback/daemon/1/device_volume" in x for x in p), f"daemon_os must hit device_volume: {p}"
             assert not any("/webapi/volume" in x for x in p), f"daemon_os must never call the web api path: {p}"
             n1 = len(posts())
             select_channel("daemon_spotify")
             commit_slider("65")
             p = volume_posts(n1)
-            assert any("/api/admin/playback/daemon/1/spotify_volume" in x for x in p), f"daemon_spotify must hit spotify_volume: {p}"
+            # MOD-310: daemon_spotify ("Daemon – Spotify") -> daemon command volume (sink-input)
+            assert any("/api/admin/playback/daemon/1/volume" in x for x in p), f"daemon_spotify must hit the daemon volume path: {p}"
+            assert not any("spotify_volume" in x for x in p), f"spotify_volume must be gone: {p}"
             n2 = len(posts())
             select_channel("webapi")
             commit_slider("55")
@@ -442,6 +456,79 @@ def main() -> int:
             assert volume_posts(n3) == [], f"channel switch alone must not fire a request: {volume_posts(n3)}"
 
         check("volume-slider-single-per-channel", c_volume_slider_channels)
+
+        # --- MOD-320: immediate control on input alone (keyboard) + 150 ms coalescing on drag ---
+
+        def set_slider_value(value: str) -> None:
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='volume-slider']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(el, arguments[0]);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                """,
+                value,
+            )
+
+        def c_volume_slider_keyboard_immediate():
+            select_channel("webapi")
+            time.sleep(1.0)  # let any pending coalescing timer from earlier checks flush
+            n0 = len(posts())
+            slider = has("volume-slider")
+            slider.click()  # focus
+            from selenium.webdriver.common.keys import Keys
+
+            slider.send_keys(Keys.ARROW_RIGHT)  # keyboard change: fires input, no mouse release
+            time.sleep(0.8)
+            p = volume_posts(n0)
+            assert any("/api/admin/playback/webapi/volume" in x for x in p), f"keyboard change must fire immediately: {p}"
+
+        check("volume-slider-keyboard-immediate", c_volume_slider_keyboard_immediate)
+
+        def c_volume_slider_coalescing():
+            select_channel("daemon_spotify")
+            time.sleep(1.0)
+            n0 = len(posts())
+            # simulate a drag: 6 rapid changes inside one JS task (well below 150 ms apart)
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='volume-slider']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                for (const v of ['61','62','63','64','65','66']) {
+                  setter.call(el, v);
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                """
+            )
+            time.sleep(1.0)  # final value must be guaranteed sent within <= 150 ms after the window
+            p = volume_posts(n0)
+            assert any('"percent":66' in x and "/daemon/1/volume" in x for x in p), f"final drag value 66 must be sent: {p}"
+            assert len(p) <= 2, f"coalescing: at most immediate + final request per 150 ms window, got {len(p)}: {p}"
+
+        check("volume-slider-coalescing", c_volume_slider_coalescing)
+
+        # --- MOD-330: device dropdown shows the friendly name, set_device sends only the id ---
+
+        def c_device_dropdown_friendly_name():
+            dropdown = driver.find_element(By.CSS_SELECTOR, "[data-testid='device-dropdown']")
+            labels = [o.text for o in dropdown.find_elements(By.TAG_NAME, "option")]
+            assert any("Lautsprecher" in l for l in labels), f"dropdown must show the friendly name: {labels}"
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='device-dropdown']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+                setter.call(el, 'd1');
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                """
+            )
+            time.sleep(0.3)
+            n0 = len(posts())
+            has("device-set").click()
+            time.sleep(0.8)
+            p = [x for x in posts()[n0:] if "/set_device" in x]
+            assert any('"device_id":"d1"' in x for x in p), f"set_device must send the id only: {p}"
+
+        check("device-dropdown-friendly-name", c_device_dropdown_friendly_name)
 
         has("tab-audit").click()
         time.sleep(1)
