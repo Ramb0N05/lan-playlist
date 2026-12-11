@@ -217,6 +217,7 @@ def test_config_env_fallback_still_works(monkeypatch):
 def test_open_playlist_routes_uri_to_running_client(monkeypatch):
     from daemon import listener, session, supervisor
 
+    monkeypatch.setattr(session.sys, "platform", "linux")
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0"})  # no real loginctl
     monkeypatch.setattr(supervisor, "spotify_running", lambda: True)
     calls = []
@@ -237,6 +238,7 @@ def test_open_playlist_routes_uri_to_running_client(monkeypatch):
 def test_open_playlist_starts_client_when_not_running(monkeypatch):
     from daemon import listener, session, supervisor
 
+    monkeypatch.setattr(session.sys, "platform", "linux")
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0"})
     monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
     started = {}
@@ -911,6 +913,7 @@ def test_loginctl_no_active_session(monkeypatch):
 def test_start_client_uses_active_session_env(monkeypatch):
     from daemon import session, supervisor
 
+    monkeypatch.setattr(session.sys, "platform", "linux")  # force the Linux branch on any CI runner
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/run/user/1000"})
     popped = []
 
@@ -929,6 +932,7 @@ def test_start_client_uses_active_session_env(monkeypatch):
 def test_start_client_without_session_makes_no_popen(monkeypatch):
     from daemon import session, supervisor
 
+    monkeypatch.setattr(session.sys, "platform", "linux")
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: None)
 
     class BoomPopen:
@@ -945,6 +949,7 @@ def test_start_client_without_session_makes_no_popen(monkeypatch):
 def test_listener_client_start_returns_no_active_session(listener_client, monkeypatch):
     from daemon import session, supervisor
 
+    monkeypatch.setattr(session.sys, "platform", "linux")
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: None)
 
     class BoomPopen:
