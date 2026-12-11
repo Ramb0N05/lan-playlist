@@ -91,7 +91,14 @@ def create_listener(config, control, devices) -> FastAPI:
             elif cmd == "pause":
                 ok = control.pause()
             elif cmd == "volume":
-                ok = control.set_volume(int(args.get("percent", 50)))
+                result = control.set_volume(int(args.get("percent", 50)))
+                if isinstance(result, dict):
+                    # MOD-120 (Linux): {"ok": ..., "error": {"code": "no_audio_server"|"no_sink_input"}}
+                    ok = bool(result.get("ok"))
+                    if not ok:
+                        return {"ok": False, "error": result.get("error") or {"code": "command_failed", "message": "volume failed"}, "state": control.get_state() if hasattr(control, "get_state") else {}}
+                else:
+                    ok = bool(result)
             elif cmd == "spotify_volume":
                 if not getattr(control, "SPOTIFY_VOLUME_SUPPORTED", False):
                     return {"ok": False, "error": {"code": "unsupported_platform", "message": "client-internal Spotify volume is not supported on this platform"}}

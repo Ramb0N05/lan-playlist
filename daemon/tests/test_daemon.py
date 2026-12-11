@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import subprocess
 import sys
 
 import httpx
@@ -1246,3 +1247,162 @@ def test_cli_metadata_stage_fallback_busctl_fails_gdbus_works(monkeypatch):
     meta = control._mpris_call("org.mpris.MediaPlayer2.Player.Metadata")
     assert calls == ["busctl", "gdbus"]  # busctl exit code != 0 -> next stage (MOD-100)
     assert meta["xesam:title"] == "Testlied"
+
+
+# --- MOD-120: OS volume via pactl with the session env, robust sink-input match ---
+
+PIPEWIRE_SINK_INPUTS_FULL = """Sink Input #77
+	Driver: pipewire-pulse
+	Owner Module: n/a
+	Client: 91
+	Sink: 44
+	Sample Specification: float32le 2ch 48000Hz
+	Channel Map: front-left,front-right
+	Format: pcm, format.sample_format = "float32le" format.channels = "2"
+	Corked: no
+	Mute: no
+	Volume: front-left: 65536 / 100% / 0,00 dB,   front-right: 65536 / 100% / 0,00 dB
+	balance 0,00
+	Buffer Latency: 0 usec
+	Sink Latency: 0 usec
+	Resample method: n/a
+	Properties:
+		media.name = "Playback"
+		application.name = "Spotify"
+		application.process.id = "8801"
+		application.process.user = "alice"
+		application.process.binary = "spotify"
+		application.language = "en_US.UTF-8"
+		window.x11.display = ":1"
+Sink Input #80
+	Driver: pipewire-pulse
+	Properties:
+		media.name = "Playback"
+		application.name = "Vivaldi"
+		application.process.binary = "vivaldi-bin"
+"""
+
+PULSEAUDIO_SINK_INPUTS_FULL = """Sink Input #55
+	Driver: protocol-native.c
+	Owner Module: 11
+	Client: 12
+	Sink: 1
+	Sample Specification: s16le 2ch 44100Hz
+	Corked: no
+	Mute: no
+	Volume: front-left: 65536 / 100% / 0,00 dB
+	Properties:
+		media.name = "Spotify"
+		application.process.binary = ""
+		application.name = "Spotify"
+		application.process.id = "4242"
+Sink Input #60
+	Driver: protocol-native.c
+	Properties:
+		application.process.binary = "firefox"
+		application.name = "Firefox"
+"""
+
+SESSION_ENV = {"XDG_RUNTIME_DIR": "/run/user/1000", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus", "DISPLAY": ":1"}
+
+
+class _VolumeRunner:
+    """Fake subprocess for pactl: records env per call, serves fixtures per args."""
+
+    def __init__(self, full_output, short_output="", info_fails=False):
+        self.full_output = full_output
+        self.short_output = short_output
+        self.info_fails = info_fails
+        self.calls = []
+
+    def check_output(self, cmd, *a, **kw):
+        self.calls.append((cmd, kw.get("env")))
+        if cmd[1] == "info" and self.info_fails:
+            raise subprocess.CalledProcessError(1, cmd)
+        if cmd[1:4] == ["list", "sink-inputs", "short"]:
+            return self.short_output
+        if cmd[1:] == ["list", "sink-inputs"]:
+            return self.full_output
+        return "Server: PipeWire\n"
+
+    def check_call(self, cmd, *a, **kw):
+        self.calls.append((cmd, kw.get("env")))
+        return 0
+
+
+def _patch_pactl(monkeypatch, runner):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control.subprocess, "check_output", runner.check_output)
+    monkeypatch.setattr(control.subprocess, "check_call", runner.check_call)
+    monkeypatch.setattr(control, "_session_env", lambda: dict(SESSION_ENV))
+
+
+def test_set_volume_pipewire_full_output_sets_sink_input_volume(monkeypatch):
+    from daemon.control import linux as control
+
+    runner = _VolumeRunner(PIPEWIRE_SINK_INPUTS_FULL, "77\t44\tpipewire-pulse\tfloat32le 2ch 48000Hz\tspotify\n")
+    _patch_pactl(monkeypatch, runner)
+    result = control.set_volume(42)
+    assert result["ok"] is True
+    set_calls = [c for c in runner.calls if c[0][1] == "set-sink-input-volume"]
+    assert set_calls == [(["pactl", "set-sink-input-volume", "77", "42%"], SESSION_ENV)]  # MOD-120
+    assert all(env == SESSION_ENV for _, env in runner.calls)  # every pactl call uses the session env
+
+
+def test_set_volume_pulseaudio_matches_application_name(monkeypatch):
+    from daemon.control import linux as control
+
+    runner = _VolumeRunner(PULSEAUDIO_SINK_INPUTS_FULL)
+    _patch_pactl(monkeypatch, runner)
+    result = control.set_volume(80)
+    assert result["ok"] is True  # matched via application.name = "Spotify" (binary empty)
+    set_calls = [c for c in runner.calls if c[0][1] == "set-sink-input-volume"]
+    assert set_calls[0][0][2] == "55"
+
+
+def test_set_volume_no_sink_input_returns_code(monkeypatch):
+    from daemon.control import linux as control
+
+    runner = _VolumeRunner("Sink Input #80\n\tProperties:\n\t\tapplication.process.binary = \"vivaldi-bin\"\n\t\tapplication.name = \"Vivaldi\"\n", "80\t44\tpipewire-pulse\tfloat32le\tvivaldi-bin\n")
+    _patch_pactl(monkeypatch, runner)
+    result = control.set_volume(50)
+    assert result["ok"] is False
+    assert result["error"]["code"] == "no_sink_input"  # MOD-120
+
+
+def test_set_volume_no_audio_server_returns_code(monkeypatch):
+    from daemon.control import linux as control
+
+    runner = _VolumeRunner("", info_fails=True)
+    _patch_pactl(monkeypatch, runner)
+    result = control.set_volume(50)
+    assert result["ok"] is False
+    assert result["error"]["code"] == "no_audio_server"  # MOD-120
+
+
+def test_set_volume_short_output_supplementary_hint(monkeypatch):
+    from daemon.control import linux as control
+
+    # full output without a spotify match, but the short 5th column says spotify
+    runner = _VolumeRunner("Sink Input #9\n\tProperties:\n\t\tapplication.process.binary = \"cef\"\n", "9\t1\tprotocol-native.c\ts16le 2ch 44100Hz\tspotify\n")
+    _patch_pactl(monkeypatch, runner)
+    result = control.set_volume(10)
+    assert result["ok"] is True
+    assert runner.calls[-1][0][2] == "9"  # MOD-120: short output used as Zusatzinformation
+
+
+def test_listener_volume_returns_error_code_to_admin_ui(listener_client):
+    from daemon import listener
+
+    class VolumeFailControl(FakeControl):
+        def set_volume(self, percent):
+            return {"ok": False, "error": {"code": "no_sink_input", "message": "Kein Spotify-Sink-Input gefunden"}}
+
+    client, config = listener_client
+    app = create_listener(config, VolumeFailControl(), FakeDevices())
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "volume", "args": {"percent": 30}}, headers={"X-Device-Token": config.device_token})
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "no_sink_input"  # MOD-120: Admin-UI shows the cause
