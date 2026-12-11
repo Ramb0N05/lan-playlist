@@ -4,6 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 
 import httpx
 import pytest
@@ -1485,3 +1486,127 @@ async def test_heartbeat_loop_sends_log_delta_and_applies_ack():
         assert buf.entries_since(0) == []  # confirmed entries deleted in the daemon
     finally:
         log.removeHandler(buf)
+
+
+# --- MOD-220: child process stdout/stderr are piped into the daemon log ring buffer ---
+
+
+class _FakeStream:
+    def __init__(self, lines):
+        self._lines = list(lines)
+        self.closed = False
+
+    def readline(self):
+        if self._lines:
+            line = self._lines.pop(0)
+            return line if line.endswith("\n") else line + "\n"
+        return ""
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeChildProc:
+    def __init__(self, stdout_lines=(), stderr_lines=()):
+        self.stdout = _FakeStream(stdout_lines)
+        self.stderr = _FakeStream(stderr_lines)
+
+
+def test_mod220_child_stderr_lands_in_ring_buffer_as_warning():
+    import logging as _logging
+
+    from daemon import session
+    from daemon.logbuffer import LogRingBuffer
+
+    buf = LogRingBuffer(secrets=("test-token",))
+    buf.setFormatter(_logging.Formatter("%(message)s"))
+    root = _logging.getLogger()
+    root.addHandler(buf)
+    old_level = root.level
+    root.setLevel(_logging.INFO)
+    try:
+        proc = _FakeChildProc(
+            stdout_lines=["spotify started"],
+            stderr_lines=["Authorization required, but no authorization protocol specified", "device token test-token leaked"],
+        )
+        threads = session.spawn_output_pumps(proc, "spotify")
+        for t in threads:
+            t.join(timeout=5)
+        entries = buf.entries_since(0)
+        by_level = {}
+        for e in entries:
+            by_level.setdefault(e["level"], []).append(e)
+        assert any("Authorization required, but no authorization protocol specified" in e["message"] for e in by_level.get("WARNING", [])), entries
+        assert all(e["logger"] == session.CHILD_LOGGER_NAME for e in entries)
+        assert all(e["message"].startswith("spotify: ") for e in entries)  # child process name in the message
+        assert any("spotify started" in e["message"] for e in by_level.get("INFO", []))
+        # secret redaction applies to child output too
+        assert all("test-token" not in e["message"] for e in entries)
+        assert any("***" in e["message"] for e in by_level.get("WARNING", []))
+    finally:
+        root.removeHandler(buf)
+        root.setLevel(old_level)
+
+
+def test_mod220_no_child_output_no_entries():
+    import logging as _logging
+
+    from daemon import session
+    from daemon.logbuffer import LogRingBuffer
+
+    buf = LogRingBuffer()
+    buf.setFormatter(_logging.Formatter("%(message)s"))
+    root = _logging.getLogger()
+    root.addHandler(buf)
+    old_level = root.level
+    root.setLevel(_logging.INFO)
+    try:
+        proc = _FakeChildProc()  # silent child
+        threads = session.spawn_output_pumps(proc, "spotify")
+        for t in threads:
+            t.join(timeout=5)
+        assert buf.entries_since(0) == []
+    finally:
+        root.removeHandler(buf)
+        root.setLevel(old_level)
+
+
+def test_mod220_start_gui_pipes_child_output(monkeypatch):
+    from daemon import session, supervisor
+
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    monkeypatch.setattr(
+        session, "active_graphical_session_env",
+        lambda: {"DISPLAY": ":1", "XAUTHORITY": "/run/user/1000/Xauthority", "XDG_RUNTIME_DIR": "/run/user/1000"},
+    )
+    monkeypatch.setattr(session, "active_session_uid", lambda: 1000)
+    popped = []
+
+    def fake_popen(args, **kw):
+        popped.append((args, kw))
+        return _FakeChildProc(stderr_lines=["Authorization required, but no authorization protocol specified"])
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    import logging as _logging
+    from daemon.logbuffer import LogRingBuffer
+
+    buf = LogRingBuffer()
+    buf.setFormatter(_logging.Formatter("%(message)s"))
+    root = _logging.getLogger()
+    root.addHandler(buf)
+    old_level = root.level
+    root.setLevel(_logging.INFO)
+    try:
+        assert supervisor.start_client("/usr/bin/spotify") is True
+        args, kw = popped[0]
+        assert kw["stdout"] is subprocess.PIPE and kw["stderr"] is subprocess.PIPE  # MOD-220: pipes
+        for _ in range(100):
+            entries = buf.entries_since(0)
+            if any("Authorization required" in e["message"] for e in entries):
+                break
+            time.sleep(0.05)
+        entries = buf.entries_since(0)
+        assert any(e["level"] == "WARNING" and "Authorization required, but no authorization protocol specified" in e["message"] and e["message"].startswith("spotify: ") for e in entries), entries
+    finally:
+        root.removeHandler(buf)
+        root.setLevel(old_level)
