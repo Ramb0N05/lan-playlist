@@ -222,3 +222,48 @@ async def test_generic_4xx_raises_spotify_error():
     client = make_client(handler)
     with pytest.raises(SpotifyError):
         await client.get_track("missing", token="tok")
+
+
+async def test_start_playback_uses_put_not_post():
+    # Spotify play endpoint is PUT /v1/me/player/play; POST returns 405
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        return httpx.Response(204)
+
+    client = make_client(handler)
+    await client.start_playback("tok", context_uri="spotify:playlist:pl1", device_id="dev1")
+    assert seen["method"] == "PUT"
+    assert seen["url"].startswith("https://api.spotify.com/v1/me/player/play")
+
+
+async def test_2xx_with_empty_body_returns_none():
+    # pause/next can return 200 with an empty body (not 204) - must not raise
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"")
+
+    client = make_client(handler)
+    assert await client.pause_playback("tok") is None
+    assert await client.next_track("tok") is None
+
+
+async def test_429_huge_retry_after_raises_without_sleeping(monkeypatch):
+    # Retry-After of hours must not block a scheduler job: raise immediately
+    calls = {"n": 0}
+    slept = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(429, headers={"Retry-After": "41066"})
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("app.spotify.client.asyncio.sleep", fake_sleep)
+    client = make_client(handler)
+    with pytest.raises(RateLimitedError):
+        await client.get_playlist_items("pl", "tok")
+    assert calls["n"] == 1
+    assert slept == []

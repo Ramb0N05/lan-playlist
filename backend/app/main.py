@@ -117,9 +117,12 @@ async def lifespan(app: FastAPI):
     init_db()
     seed_first_admin()
     settings = get_settings()
-    scheduler.add_job(_run_event_window, "interval", minutes=1, id="event_window", replace_existing=True)
-    scheduler.add_job(_run_resets, "interval", minutes=1, id="sunrise_reset", replace_existing=True)
-    scheduler.add_job(_run_watchdog, "interval", seconds=settings.watchdog_interval_sec, id="watchdog", replace_existing=True)
+    # watchdog interval is configurable via WATCHDOG_INTERVAL_SEC, minimum 1s (NFR-005);
+    # coalesce + max_instances keep ticks from piling up when one run is slow (e.g. 429)
+    watchdog_sec = max(1, settings.watchdog_interval_sec)
+    scheduler.add_job(_run_event_window, "interval", minutes=1, id="event_window", replace_existing=True, coalesce=True, max_instances=2, misfire_grace_time=30)
+    scheduler.add_job(_run_resets, "interval", minutes=1, id="sunrise_reset", replace_existing=True, coalesce=True, max_instances=2, misfire_grace_time=30)
+    scheduler.add_job(_run_watchdog, "interval", seconds=watchdog_sec, id="watchdog", replace_existing=True, coalesce=True, max_instances=3, misfire_grace_time=watchdog_sec)
     scheduler.start()
     logger.info("Scheduler started (sunrise, watchdog, event window)")
     yield

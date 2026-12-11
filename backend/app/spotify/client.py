@@ -12,7 +12,7 @@ Spotify endpoint may be called from anywhere in the codebase:
   PUT    /v1/playlists/{id}/items
   GET    /v1/me/player
   GET    /v1/me/player/currently-playing
-  POST   /v1/me/player/play
+  PUT    /v1/me/player/play
   PUT    /v1/me/player/pause
   PUT    /v1/me/player/volume
   POST   /v1/me/player/next
@@ -109,7 +109,9 @@ class SpotifyClient:
             response = await client.request(method, url, headers=headers, params=params, json=json)
             if response.status_code == 429:
                 retry_after = float(response.headers.get("Retry-After", "5"))
-                if attempt < self._max_retries:
+                if attempt < self._max_retries and retry_after <= 120:
+                    # cap the retry sleep: Retry-After can be hours and must never
+                    # block a scheduler job for that long
                     attempt += 1
                     logger.warning("Spotify 429 on %s %s, retrying once after %.1fs", method, path, retry_after)
                     await asyncio.sleep(retry_after)
@@ -128,7 +130,11 @@ class SpotifyClient:
                     f"Spotify error {response.status_code}: {response.text[:200]}",
                     status=response.status_code,
                 )
-            return response.json()
+            try:
+                return response.json()
+            except ValueError:
+                # 2xx with empty/non-JSON body (e.g. 200 on pause/next): success, no payload
+                return None
 
     # --- Track metadata & search (admin account token) ---
 
@@ -209,7 +215,8 @@ class SpotifyClient:
     async def start_playback(self, token: str, context_uri: str | None = None, device_id: str | None = None) -> Any:
         params = {"device_id": device_id} if device_id else None
         body = {"context_uri": context_uri} if context_uri else {}
-        return await self._request("POST", "/me/player/play", token=token, params=params, json=body or None)
+        # PUT, not POST: the play endpoint is PUT /v1/me/player/play (POST returns 405)
+        return await self._request("PUT", "/me/player/play", token=token, params=params, json=body or None)
 
     async def pause_playback(self, token: str, device_id: str | None = None) -> Any:
         params = {"device_id": device_id} if device_id else None
