@@ -179,6 +179,10 @@ async def watchdog_tick(
     currently = state.get("item") if state else None
     if state is not None:
         result["volume_percent"] = (state.get("device") or {}).get("volume_percent")
+        result["active_device_id"] = (state.get("device") or {}).get("id")
+        result["active_device_name"] = (state.get("device") or {}).get("name")
+        result["context_uri"] = context.get("uri") if state else None
+        result["foreign_context"] = bool(state) and context.get("uri") != f"spotify:playlist:{event.active_playlist_id}"
     if currently and state.get("is_playing"):
         result["playing"] = True
         result["current_track"] = currently.get("id")

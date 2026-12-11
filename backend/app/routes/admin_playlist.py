@@ -33,8 +33,11 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
     user_roles = {u.id: u.role for u in db.execute(select(User)).scalars().all()}
     from ..models import Role
 
-    default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
-    default_role_name = default_role.name if default_role else "user"
+    try:
+        default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
+        default_role_name = default_role.name if default_role else "user"
+    except Exception:
+        default_role_name = "user"
     client = SpotifyClient()
     token = await get_valid_token(db, "admin")
     playlist_info = {"name": None, "public": None, "total_tracks": None}

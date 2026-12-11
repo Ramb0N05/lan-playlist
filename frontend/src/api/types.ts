@@ -27,6 +27,9 @@ export interface PublicStatus {
   default_role: string;
   current_track_id: string | null;
   volume_percent: number | null;
+  active_device_name: string | null;
+  foreign_context: boolean;
+  sunrise_source: string;
 }
 
 export interface PublicStats {
@@ -86,6 +89,7 @@ export interface AdminUser {
   display_name: string | null;
   role: string;
   login_disabled: boolean;
+  is_admin_role: boolean;
   created_at: string;
   gaming_sessions: number;
 }

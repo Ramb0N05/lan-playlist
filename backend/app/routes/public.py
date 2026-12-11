@@ -30,8 +30,17 @@ def public_status(db: Session = Depends(get_db)):
     ).scalars().all()
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     roles_map = {u.id: u.role for u in db.execute(select(User)).scalars().all()}
-    default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
-    default_role_name = default_role.name if default_role else "user"
+    try:
+        default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
+        default_role_name = default_role.name if default_role else "user"
+    except Exception:
+        default_role_name = "user"
+    # keep positions consistent on read
+    from ..services.playlist import renumber_positions
+
+    renumber_positions(db, event.id)
+    db.commit()
+    cfg = db.get(__import__("app.models", fromlist=["EventConfig"]).EventConfig, event.id)
     covers = {c.spotify_track_id: c.cover_url for c in db.execute(select(TrackCache)).scalars().all()}
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
@@ -78,6 +87,9 @@ def public_status(db: Session = Depends(get_db)):
         "default_role": default_role_name,
         "current_track_id": watchdog.get("current_track"),
         "volume_percent": watchdog.get("volume_percent"),
+        "active_device_name": watchdog.get("active_device_name"),
+        "foreign_context": bool(watchdog.get("foreign_context")),
+        "sunrise_source": cfg.sunrise_source if cfg else "api",
     }
 
 

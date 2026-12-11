@@ -60,14 +60,13 @@ install() {
   echo "[install] desktop user: $DESKTOP_USER (uid $DESKTOP_UID)"
 
   UNIT_TMP="$(mktemp)"
+  # rewrite ExecStart/User and inject the user's PulseAudio environment INTO the
+  # [Service] section (appending at the end would land in [Install] -> systemd
+  # warns "Unknown key 'Environment' in section [Install]" and may exit 203)
   sed -e "s|^ExecStart=.*|ExecStart=$VENV_DIR/bin/lan-playlist-daemon|" \
       -e "s|^User=.*|User=$DESKTOP_USER|" \
+      -e "s|^RestartSec=.*|RestartSec=5\nEnvironment=XDG_RUNTIME_DIR=/run/user/$DESKTOP_UID\nEnvironment=PULSE_SERVER=unix:/run/user/$DESKTOP_UID/pulse/native|" \
       "$UNIT_SRC" > "$UNIT_TMP"
-  # the user's PulseAudio socket lives in /run/user/<uid>
-  cat >> "$UNIT_TMP" <<EOF
-Environment=XDG_RUNTIME_DIR=/run/user/$DESKTOP_UID
-Environment=PULSE_SERVER=unix:/run/user/$DESKTOP_UID/pulse/native
-EOF
 
   if [ "$(id -u)" = "0" ] || sudo -n true 2>/dev/null; then
     sudo cp "$UNIT_TMP" "$UNIT_DST"

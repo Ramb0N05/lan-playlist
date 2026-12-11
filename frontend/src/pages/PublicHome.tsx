@@ -56,15 +56,23 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 <span data-testid="current-progress">
                   {formatDuration(s.current.progress_ms)} von {formatDuration(s.current.duration_ms)}
                 </span>
+                {s.active_device_name && (
+                  <span data-testid="current-device"> · auf „{s.active_device_name}“</span>
+                )}
               </div>
             ) : (
               <div>Zurzeit läuft kein Song.</div>
+            )}
+            {s.foreign_context && (
+              <div className="text-amber-400" data-testid="foreign-context-warning">
+                Hinweis: Es wird gerade eine fremde Playlist abgespielt (nicht die Veranstaltungs-Playlist).
+              </div>
             )}
             <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
             <div>
               Nächster Reset (Sonnenaufgang):{" "}
               {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
-              {showSunrise && <SunriseAttribution />}
+              {showSunrise && s.sunrise_source === "api" && <SunriseAttribution />}
             </div>
             {s.playlist_url && (
               <div className="flex flex-wrap items-center gap-2" data-testid="playlist-link-box">
