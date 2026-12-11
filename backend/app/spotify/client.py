@@ -91,6 +91,29 @@ class SpotifyClient:
             await self._http.aclose()
             self._http = None
 
+    @staticmethod
+    def _log_429(method: str, path: str, response: httpx.Response, retry_after: float, outcome: str) -> None:
+        """MOD-358: log every 429 with method, path, Retry-After (seconds) and the
+        exact reason from the response body when present (both the retry path and
+        the RateLimitedError raise path)."""
+        reason = None
+        try:
+            body = response.json()
+            err = body.get("error") if isinstance(body, dict) else None
+            if isinstance(err, dict):
+                reason = err.get("message") or err.get("reason")
+            elif isinstance(err, str):
+                reason = err
+        except ValueError:
+            pass
+        if not reason and response.text:
+            reason = response.text[:200]
+        logger.warning(
+            "Spotify 429 on %s %s, Retry-After %.1fs, %s%s",
+            method, path, retry_after, outcome,
+            f", reason: {reason}" if reason else "",
+        )
+
     async def _request(
         self,
         method: str,
@@ -113,9 +136,10 @@ class SpotifyClient:
                     # cap the retry sleep: Retry-After can be hours and must never
                     # block a scheduler job for that long
                     attempt += 1
-                    logger.warning("Spotify 429 on %s %s, retrying once after %.1fs", method, path, retry_after)
+                    self._log_429(method, path, response, retry_after, "retrying once after the wait")
                     await asyncio.sleep(retry_after)
                     continue
+                self._log_429(method, path, response, retry_after, "giving up, raising RateLimitedError")
                 raise RateLimitedError(retry_after)
             if response.status_code == 403:
                 raise ForbiddenError()
