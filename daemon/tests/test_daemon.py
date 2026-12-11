@@ -303,6 +303,7 @@ def test_mpris_call_raises_without_any_binding(monkeypatch):
 
     monkeypatch.setattr(control, "_HAS_PYDBUS", False)
     monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: None)  # MOD-030: no CLI tools either
     with __import__("pytest").raises(RuntimeError):
         control._mpris_call("Play")
 
@@ -768,3 +769,111 @@ def test_windows_spotify_volume_uses_per_app_session(monkeypatch):
     monkeypatch.setitem(_sys.modules, "pycaw.pycaw", fake_pycaw_pycaw)
     assert control.set_spotify_volume(30) is True
     assert set_calls == [0.3]  # MOD-020: client-internal volume via ISimpleAudioVolume of spotify.exe
+
+
+# --- MOD-030: D-Bus variant detection + CLI control fallback ---
+
+
+def test_detect_dbus_backend_prefers_pydbus(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", True)
+    monkeypatch.setattr(control, "_HAS_DBUS", True)
+    assert control.detect_dbus_backend() == "pydbus"
+
+
+def test_detect_dbus_backend_dbus_python(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", True)
+    assert control.detect_dbus_backend() == "dbus-python"
+
+
+def test_detect_dbus_backend_cli_when_no_library(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: "/usr/bin/busctl" if tool == "busctl" else None)
+    assert control.detect_dbus_backend() == "cli"
+
+
+def test_detect_dbus_backend_none(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: None)
+    assert control.detect_dbus_backend() is None
+
+
+def test_control_via_busctl_when_no_library(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool == "busctl" else None)
+    calls = []
+
+    def fake_run(cmd, *a, **kw):
+        calls.append(cmd)
+        return FakeProc(0, "")
+
+    monkeypatch.setattr(control.subprocess, "run", fake_run)
+    assert control.play() is True
+    assert control.pause() is True
+    assert all(c[0] == "busctl" and c[1:4] == ("--user", "call", control.MPRIS_NAME) for c in calls)
+    assert calls[0][-1] == "Play" and calls[1][-1] == "Pause"  # MOD-030
+
+
+def test_control_cli_fallback_busctl_fails_gdbus_works(monkeypatch):
+    from daemon.control import linux as control
+
+    control._position_stage_logged.clear()
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool in ("busctl", "gdbus") else None)
+    calls = []
+
+    def fake_run(cmd, *a, **kw):
+        calls.append(cmd[0])
+        return FakeProc(1, "error") if cmd[0] == "busctl" else FakeProc(0, "")
+
+    monkeypatch.setattr(control.subprocess, "run", fake_run)
+    assert control.toggle() is True
+    assert calls == ["busctl", "gdbus"]  # busctl failed -> gdbus took over (MOD-030)
+
+
+def test_no_binding_message_names_both_package_names_and_cause(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    monkeypatch.setattr(control.shutil, "which", lambda tool: None)
+    monkeypatch.setattr(control.sys, "prefix", "/opt/lan-playlist-daemon/venv")
+    monkeypatch.setattr(control.sys, "base_prefix", "/usr")
+    with __import__("pytest").raises(RuntimeError) as exc:
+        control._mpris_call("Play")
+    msg = str(exc.value)
+    assert "python-dbus" in msg and "python3-dbus" in msg  # Arch/CachyOS + Debian package names
+    assert "python-gobject" in msg and "python3-gi" in msg
+    assert "virtualenv" in msg and "/opt/lan-playlist-daemon/venv" in msg  # diagnosed venv cause (MOD-030)
+
+
+def test_dbus_backend_name_logged_variant(monkeypatch):
+    from daemon import main as daemon_main
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "_HAS_PYDBUS", False)
+    monkeypatch.setattr(control, "_HAS_DBUS", True)
+    assert daemon_main.dbus_backend_name(control) == "dbus-python"
+    monkeypatch.setattr(control.shutil, "which", lambda tool: None)
+    monkeypatch.setattr(control, "_HAS_DBUS", False)
+    assert daemon_main.dbus_backend_name(control) == "none"
+
+    class NoDbus:
+        pass
+
+    assert daemon_main.dbus_backend_name(NoDbus()) == "n/a (platform without D-Bus)"  # Windows control module

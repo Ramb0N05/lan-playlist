@@ -28,6 +28,15 @@ def load_platform_modules():
     return control, devices
 
 
+def dbus_backend_name(control) -> str:
+    """MOD-030: name of the active D-Bus variant for status/metadata, position
+    chain and control commands (logged at startup)."""
+    detector = getattr(control, "detect_dbus_backend", None)
+    if detector is None:
+        return "n/a (platform without D-Bus)"
+    return detector() or "none"
+
+
 async def run() -> None:
     config = DaemonConfig.from_env()
     control, devices = load_platform_modules()
@@ -47,7 +56,10 @@ async def run() -> None:
             supervisor.supervise_tick(config)
             await asyncio.sleep(10)
 
-    logger.info("daemon starting on port %s (platform=%s, version=%s)", config.listener_port, sys.platform, get_version())
+    logger.info(
+        "daemon starting on port %s (platform=%s, version=%s, dbus_backend=%s)",
+        config.listener_port, sys.platform, get_version(), dbus_backend_name(control),
+    )
     await asyncio.gather(
         server.serve(),
         supervision_loop(),
