@@ -47,6 +47,19 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     if payload.get("listener_address"):
         device.listener_address = payload["listener_address"]
     db.commit()
+    # MOD-357: a changed playback title/artist (song change) triggers an immediate
+    # watchdog tick in the background (own DB session, in-flight guarded), so the
+    # context check (foreign_context, manual queue) follows within seconds instead
+    # of waiting for the next scheduled tick; the heartbeat path never blocks
+    new_playback = payload.get("playback") or {}
+    prev_playback = previous.get("playback") or {}
+    song_changed = bool(new_playback.get("title")) and (
+        new_playback.get("title"), new_playback.get("artist"), bool(new_playback.get("playing"))
+    ) != (prev_playback.get("title"), prev_playback.get("artist"), bool(prev_playback.get("playing")))
+    if song_changed:
+        from ..scheduler.jobs import request_watchdog_tick
+
+        request_watchdog_tick()
     if "audio_devices" not in merged:
         # ask the daemon for the heavy payload on its next beat
         raise HTTPException(409, {"error": {"code": "heavy_payload_requested", "message": "Schweres Payload (audio_devices) anfordern"}})

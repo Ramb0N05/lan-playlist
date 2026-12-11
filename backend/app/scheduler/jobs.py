@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -30,6 +31,47 @@ from ..timeutil import parse_iso, to_iso, utcnow_iso
 logger = logging.getLogger(__name__)
 
 SUNRISE_HORIZON_DAYS = 14
+
+# MOD-357: in-flight guard for heartbeat-triggered immediate watchdog ticks
+# (analog to the scheduler's max_instances/coalesce: no tick piles up)
+_watchdog_trigger_lock = threading.Lock()
+# tests disable the background thread via this flag (S-03: no real Spotify call)
+_watchdog_trigger_enabled = True
+
+
+def request_watchdog_tick() -> bool:
+    """MOD-357: schedule a watchdog tick in the background (song change reported by a
+    daemon heartbeat). Non-blocking: returns False when disabled or when a tick is
+    already in flight. The tick runs with its own DB session in a daemon thread, so
+    the heartbeat path never blocks; watchdog_last stays consistent because only
+    one triggered tick can run at a time."""
+    if not _watchdog_trigger_enabled:
+        return False
+    if not _watchdog_trigger_lock.acquire(blocking=False):
+        return False
+
+    def _run() -> None:
+        try:
+            import asyncio
+
+            from ..db import get_session_factory
+            from ..spotify.client import SpotifyClient
+
+            async def _tick() -> None:
+                db = get_session_factory()()
+                try:
+                    await watchdog_tick(db, SpotifyClient())
+                finally:
+                    db.close()
+
+            asyncio.run(_tick())
+        except Exception:
+            logger.exception("immediate watchdog tick failed")
+        finally:
+            _watchdog_trigger_lock.release()
+
+    threading.Thread(target=_run, daemon=True, name="watchdog-immediate").start()
+    return True
 
 
 def _get_setting(db: Session, key: str) -> str | None:
