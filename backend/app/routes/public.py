@@ -50,6 +50,8 @@ async def public_status(db: Session = Depends(get_db)):
     from ..services.playback import build_current_playback_state
 
     playback_state = build_current_playback_state(db)
+    from ..services.playback import compute_queue_state
+
     current = None
     if playback_state["title"]:
         track_id = playback_state["track_id"]
@@ -79,6 +81,7 @@ async def public_status(db: Session = Depends(get_db)):
             "source": playback_state["source"],
             "track_id": track_id,
             "cover_url": (covers.get(track_id) if track_id else None) or playback_state["cover_url"],
+            "queue_state": compute_queue_state(db, playback_state, watchdog),  # MOD-364: identical classification as monitoring
         }
     queue = [
         {
