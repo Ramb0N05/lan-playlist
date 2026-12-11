@@ -13,6 +13,7 @@ import { AuditAdmin } from "./pages/admin/AuditAdmin";
 import { StatsAdmin } from "./pages/admin/StatsAdmin";
 import { RolesAdmin } from "./pages/admin/RolesAdmin";
 import { Button, Card, Input } from "./components/ui";
+import { APP_VERSION } from "./version";
 
 type View = "public" | "user" | "admin";
 
@@ -22,6 +23,7 @@ const VIEW_KEY = "lan-playlist-view";
 export default function App() {
   const queryClient = useQueryClient();
   const me = useQuery<Me>({ queryKey: ["me"], queryFn: () => api.get("/api/auth/me"), retry: false });
+  const status = useQuery<{ server_version?: string }>({ queryKey: ["public-status-nav"], queryFn: () => api.get("/api/public/status"), retry: false });
   // persist the current page across reloads (all views, not only the admin tab)
   const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) as View) || "public");
   const [showLogin, setShowLogin] = useState(false);
@@ -87,6 +89,9 @@ export default function App() {
     <div className="min-h-screen">
       <nav className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2">
         <span className="font-bold">LAN-Playlist</span>
+        <span className="text-xs text-neutral-400" data-testid="nav-version">
+          v{APP_VERSION} · Backend v{status.data?.server_version ?? "?"}
+        </span>
         <Button variant="ghost" onClick={() => setView("public")} testId="nav-public">Startseite</Button>
         {role && <Button variant="ghost" onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
         {isStaff && <Button variant="ghost" onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}

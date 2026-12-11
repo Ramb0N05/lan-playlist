@@ -182,6 +182,18 @@ class SpotifyClient:
             json=body,
         )
 
+    async def get_playlist_items(self, playlist_id: str, token: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
+        """GET /v1/playlists/{id}/items - paginated track listing per the official
+        read-playlists tutorial (paginate via offset/next until next is null)."""
+        return await self._request(
+            "GET", f"/playlists/{playlist_id}/items", token=token,
+            params={
+                "limit": min(100, limit),
+                "offset": max(0, offset),
+                "fields": "total,next,items(track(id,uri,duration_ms,name,artists(name),album(images)))",
+            },
+        )
+
     async def get_current_user_profile(self, token: str) -> dict[str, Any]:
         """GET /v1/me - identity (id/display_name/email) of the authorized Spotify user."""
         return await self._request("GET", "/me", token=token)

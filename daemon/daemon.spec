@@ -8,7 +8,7 @@ a = Analysis(
     ["daemon/main.py"],
     pathex=["."],
     binaries=[],
-    datas=[],
+    datas=[("VERSION", ".")],
     hiddenimports=["uvicorn", "fastapi", "psutil", "httpx"],
     hookspath=[],
     runtime_hooks=[],

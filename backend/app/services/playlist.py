@@ -254,20 +254,20 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     """
     if not admin_token:
         return {"synced": False, "reason": "no admin token"}
-    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
-    tracks = playlist.get("tracks", {})
-    total = tracks.get("total", 0)
-    items = list(tracks.get("items", []))
-    offset = len(items)
-    while offset < total:
-        page = await spotify_client.get_playlist(event.active_playlist_id, admin_token, offset=offset, limit=100)
-        page_items = page.get("tracks", {}).get("items", [])
-        if not page_items:
-            break
+    # read playlist items via GET /v1/playlists/{id}/items, paginated via next/offset
+    # (official read-playlists tutorial; the playlist object alone is not reliable)
+    items: list[dict] = []
+    offset = 0
+    raw_total = None
+    while True:
+        page = await spotify_client.get_playlist_items(event.active_playlist_id, admin_token, offset=offset, limit=100)
+        page_items = page.get("items", [])
         items.extend(page_items)
+        raw_total = page.get("total", raw_total)
+        if not page.get("next") or not page_items:
+            break
         offset += len(page_items)
 
-    raw_total = tracks.get("total")
     raw_items = len(items)
     spotify_order: list[str] = []
     for item in items:

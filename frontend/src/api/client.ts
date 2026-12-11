@@ -1,9 +1,17 @@
+let lastBackendVersion: string | null = null;
+
+export function getBackendVersion(): string | null {
+  return lastBackendVersion;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     headers: { "Content-Type": "application/json" },
     credentials: "same-origin",
     ...init,
   });
+  const versionHeader = response.headers.get("X-App-Version");
+  if (versionHeader) lastBackendVersion = versionHeader;
   if (!response.ok) {
     let body: any = null;
     try {

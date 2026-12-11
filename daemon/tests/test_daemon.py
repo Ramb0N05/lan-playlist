@@ -246,3 +246,21 @@ def test_open_playlist_starts_client_when_not_running(monkeypatch):
     cfg = FakeConfig()
     assert listener._open_playlist(cfg, "spotify:playlist:abc") is True
     assert started["uri"] == "spotify:playlist:abc"
+
+
+def test_version_read_only_from_version_file():
+    from pathlib import Path
+
+    from daemon.version import get_version
+
+    expected = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+    assert get_version() == expected
+    assert expected != "0.0.0-unknown"
+
+
+def test_listener_app_carries_version():
+    from daemon.listener import create_listener
+    from daemon.version import get_version
+
+    app = create_listener(FakeConfig(), FakeControl(), FakeDevices())
+    assert app.version == get_version()

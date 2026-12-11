@@ -127,7 +127,15 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="lan-playlist", version="0.1.0", lifespan=lifespan)
+    from .version import get_version
+
+    app = FastAPI(title="lan-playlist", version=get_version(), lifespan=lifespan)
+
+    @app.middleware("http")
+    async def add_version_header(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-App-Version"] = get_version()
+        return response
 
     for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, device):
         app.include_router(module.router)
