@@ -150,7 +150,7 @@ async def webapi_action(db: Session, action: str, spotify_client, actor_id: int 
         await spotify_client.next_track(token, device_id=device_id)
     else:
         return {"ok": False, "error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}}
-    audit.log_action(db, "playback_command", {"channel": "web_api", "action": action, "args": args}, actor_user_id=actor_id)
+    audit.log_action(db, "playback_command", {"channel": "web_api", "action": action, "args": args, "device_id": device_id}, actor_user_id=actor_id)  # MOD-140: device_id where present
     db.commit()
     return {"ok": True, "state": {"action": action, "device_id": device_id}}
 

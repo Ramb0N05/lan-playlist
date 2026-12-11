@@ -114,7 +114,9 @@ def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depen
     event = db.get(Event, event_id)
     if event is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
-    for field in ("name", "start_ts", "end_ts", "latest_add_time", "active_playlist_id", "timezone"):
+    fields = ("name", "start_ts", "end_ts", "latest_add_time", "active_playlist_id", "timezone")
+    old_values = {f: getattr(event, f) for f in fields}  # MOD-140: for the audit payload
+    for field in fields:
         value = getattr(payload, field)
         if value is not None:
             if field == "active_playlist_id":
@@ -130,7 +132,14 @@ def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depen
     if parse_iso(event.start_ts) >= parse_iso(event.end_ts):
         raise HTTPException(422, {"error": {"code": "invalid_window", "message": "start_ts muss vor end_ts liegen"}})
     changes = {k: v for k, v in payload.model_dump(exclude_none=True).items()}
-    audit.log_action(db, "config_change", {"event_id": event_id, "changes": changes}, actor_user_id=admin.id)
+    # MOD-140: config_change carries key/old_value/new_value (single change) for the audit view
+    change_payload: dict = {"event_id": event_id, "changes": changes}
+    if len(changes) == 1:
+        key = next(iter(changes))
+        change_payload.update({"key": key, "old_value": old_values.get(key), "new_value": changes[key]})
+    else:
+        change_payload["keys"] = sorted(changes)
+    audit.log_action(db, "config_change", change_payload, actor_user_id=admin.id)
     db.commit()
     return {"ok": True}
 
@@ -140,13 +149,22 @@ def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session 
     config = db.get(EventConfig, event_id)
     if config is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Config nicht gefunden"}})
-    for field, value in payload.model_dump(exclude_none=True).items():
+    changed_fields = payload.model_dump(exclude_none=True)
+    old_config = {k: getattr(config, k) for k in changed_fields}  # MOD-140: capture before mutation
+    for field, value in changed_fields.items():
         if field in ("add_after_sunrise", "gaming_required"):
             setattr(config, field, 1 if value else 0)
         else:
             setattr(config, field, value)
-    changes = {k: v for k, v in payload.model_dump(exclude_none=True).items()}
-    audit.log_action(db, "config_change", {"event_id": event_id, "config_changes": changes}, actor_user_id=admin.id)
+    changes = changed_fields
+    # MOD-140: config_change carries key/old_value/new_value (single change) for the audit view
+    change_payload = {"event_id": event_id, "config_changes": changes}
+    if len(changes) == 1:
+        key = next(iter(changes))
+        change_payload.update({"key": key, "old_value": old_config.get(key), "new_value": changes[key]})
+    else:
+        change_payload["keys"] = sorted(changes)
+    audit.log_action(db, "config_change", change_payload, actor_user_id=admin.id)
     db.commit()
     return {"ok": True}
 

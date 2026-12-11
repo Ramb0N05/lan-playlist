@@ -57,3 +57,83 @@ def test_no_delete_path_exists():
         assert "AuditLog).delete" not in text
         assert "delete(AuditLog" not in text
         assert "PlayHistory).delete" not in text
+
+
+# --- MOD-140: concrete audit payloads + secret redaction everywhere ---
+
+
+def test_secret_redaction_in_payload_and_log_line(db, caplog):
+    import logging
+
+    payload = {
+        "device_token": "tok-123",
+        "nested": {"access_token": "at-999", "refresh_token": "rt-888", "client_secret": "cs-777"},
+        "password": "pw-555",
+        "session_id": "sess-444",
+        "keep": "value",
+        "song_id": 5,
+    }
+    with caplog.at_level(logging.INFO, logger="lan-playlist.audit"):
+        entry = audit.log_action(db, "device_token_rotate", payload, actor_user_id=None)
+    stored = json.loads(entry.payload_json)
+    assert stored["device_token"] == "***"
+    assert stored["nested"] == {"access_token": "***", "refresh_token": "***", "client_secret": "***"}
+    assert stored["password"] == "***" and stored["session_id"] == "***"
+    assert stored["keep"] == "value" and stored["song_id"] == 5  # non-secret keys untouched
+    log_text = "\n".join(r.getMessage() for r in caplog.records)
+    for secret in ("tok-123", "at-999", "rt-888", "cs-777", "pw-555", "sess-444"):
+        assert secret not in log_text  # MOD-140: no secret in any log line
+
+
+def test_secret_chain_token_rotate_login_playback_command(db, caplog):
+    import logging
+
+    from sqlalchemy import select as _select
+
+    with caplog.at_level(logging.INFO, logger="lan-playlist.audit"):
+        audit.log_action(db, "device_token_rotate", {"device_id": 1, "device_token": "rotate-me-1"}, actor_user_id=None)
+        audit.log_action(db, "login", {"username": "alice", "access_token": "leak-alpha"}, actor_user_id=1)
+        audit.log_action(db, "playback_command", {"channel": "daemon", "device_id": 1, "action": "volume", "args": {"percent": 5, "refresh_token": "leak-beta"}}, actor_user_id=1)
+    db.commit()
+    all_payloads = " ".join(e.payload_json for e in db.execute(_select(AuditLog)).scalars().all())
+    log_text = "\n".join(r.getMessage() for r in caplog.records)
+    for secret in ("rotate-me-1", "leak-alpha", "leak-beta"):
+        assert secret not in all_payloads  # payload_json (what the API returns) is clean
+        assert secret not in log_text
+    # revert keys stay intact after enrichment (revert in admin_audit reads them)
+    entry = audit.log_action(db, "song_add", {"event_id": 9, "song_id": 3, "user_id": 1, "title": "T", "artist": "A", "added_by_user_id": 1, "added_by": "alice"})
+    payload = json.loads(entry.payload_json)
+    assert payload["song_id"] == 3 and payload["event_id"] == 9 and payload["user_id"] == 1
+    db.commit()
+
+
+async def test_song_add_audit_payload_enriched_with_title_artist_user(db, user, event):
+    from app.models import AuditLog, EventConfig, display_name_of
+    from app.services import playlist
+
+    class FakeSpotify:
+        async def add_items(self, *a, **k):
+            return {"snapshot_id": "snap"}
+
+        async def get_playlist(self, *a, **k):
+            return {"tracks": {"total": 0}, "snapshot_id": "snap"}
+
+        async def get_track(self, track_id, token):
+            return {"name": "Titel X", "artists": [{"name": "Künstler Y"}], "duration_ms": 60000, "album": {"images": []}}
+
+    song = await playlist.add_song(db, FakeSpotify(), event, db.get(EventConfig, event.id), "a" * 22, "tok", user=user)
+    db.commit()
+    entry = db.execute(_select_all_latest()).scalars().first()
+    payload = json.loads(entry.payload_json)
+    assert entry.action == "song_add"
+    assert payload["title"] == "Titel X" and payload["artist"] == "Künstler Y"  # MOD-140: title/artist
+    assert payload["added_by_user_id"] == user.id and payload["added_by"] == display_name_of(user)  # MOD-140: user mapping
+    assert payload["song_id"] == song.id and payload["event_id"] == event.id  # revert keys intact
+
+
+def _select_all_latest():
+    from sqlalchemy import select
+
+    from app.models import AuditLog
+
+    return select(AuditLog).order_by(AuditLog.id.desc())
