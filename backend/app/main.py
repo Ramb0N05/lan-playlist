@@ -25,6 +25,7 @@ from .models import Event, User
 from .routes import (
     admin_audit,
     admin_event,
+    admin_logs,
     admin_playback,
     admin_playlist,
     admin_roles,
@@ -42,6 +43,12 @@ from .timeutil import utcnow_iso
 
 logger = logging.getLogger("lan-playlist")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+# MOD-130: ring buffer on the root logger for the Backend-Log admin view
+# (container STDOUT logging stays unchanged)
+from .services import logstore as _logstore  # noqa: E402
+
+_logstore.attach_backend_handler()
 
 scheduler = AsyncIOScheduler()
 
@@ -140,7 +147,7 @@ def create_app() -> FastAPI:
         response.headers["X-App-Version"] = get_version()
         return response
 
-    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, device):
+    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, admin_logs, device):
         app.include_router(module.router)
 
     from .spotify.auth import auth_states

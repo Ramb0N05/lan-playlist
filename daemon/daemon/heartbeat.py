@@ -44,14 +44,17 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None) -> dict:
-    """Light payload always; heavy fields only when include_heavy is set."""
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None) -> dict:
+    """Light payload always; heavy fields only when include_heavy is set.
+    MOD-130: the optional "log" field carries daemon log entries (max 100)."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
         "spotify_process_status": process_status,
         "playback": playback,
     }
+    if log_entries:
+        payload["log"] = log_entries
     if include_heavy:
         audio_devices = _safe(devices.list_devices, [])
         payload["listener_address"] = f"{lan_ip()}:{config.listener_port}"
@@ -67,8 +70,9 @@ async def send_heartbeat(
     process_status: str,
     include_heavy: bool = True,
     playback: dict | None = None,
+    log_entries: list | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries)
     async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.post(
             f"{config.app_url}/api/device/heartbeat",
@@ -85,14 +89,17 @@ async def send_heartbeat(
     return response.json()
 
 
-async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None) -> None:
+async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None, log_buffer=None) -> None:
     """Send a heartbeat every heartbeat_interval_sec; immediate (throttled) extra
     beat on playing/title/artist change. `send`, `sleep` and `monotonic` are
-    injectable for tests."""
+    injectable for tests. MOD-130: when a log_buffer is given, each beat carries
+    the daemon log entries since the backend's last log_ack; a "log_ack" in the
+    response confirms and deletes them in the buffer."""
     send = send or send_heartbeat
     sleep = sleep or asyncio.sleep
     monotonic = monotonic or time.monotonic
     interval = float(config.heartbeat_interval_sec)
+    last_log_ack = 0
     poll = min(interval, MIN_IMMEDIATE_BEAT_GAP_SEC)
     beat_count = 0
     last_sent = monotonic() - interval  # first beat goes out immediately
@@ -110,9 +117,16 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
             listener = f"{lan_ip()}:{config.listener_port}"
             include_heavy = beat_count % HEAVY_BEAT_EVERY == 0 or listener != last_listener or heavy_requested
             try:
-                result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback)
+                log_entries = log_buffer.entries_since(last_log_ack) if log_buffer is not None else None
+                if log_entries is not None:
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, log_entries=log_entries)
+                else:
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback)
                 err_code = (result.get("error") or {}).get("code") if isinstance(result, dict) else None
                 heavy_requested = err_code == "heavy_payload_requested"
+                if log_buffer is not None and isinstance(result, dict) and isinstance(result.get("log_ack"), int):
+                    last_log_ack = result["log_ack"]
+                    log_buffer.ack(last_log_ack)  # MOD-130: backend confirmed -> delete locally
                 last_sent = monotonic()
                 last_key = key
                 last_listener = listener

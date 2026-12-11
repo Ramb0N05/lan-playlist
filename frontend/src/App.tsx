@@ -10,6 +10,7 @@ import { UsersAdmin } from "./pages/admin/UsersAdmin";
 import { PlaylistAdmin } from "./pages/admin/PlaylistAdmin";
 import { MonitoringAdmin } from "./pages/admin/MonitoringAdmin";
 import { AuditAdmin } from "./pages/admin/AuditAdmin";
+import { LogsAdmin } from "./pages/admin/LogsAdmin";
 import { StatsAdmin } from "./pages/admin/StatsAdmin";
 import { RolesAdmin } from "./pages/admin/RolesAdmin";
 import { Button, Card, Input } from "./components/ui";
@@ -82,6 +83,8 @@ export default function App() {
           ["playlist", "Playlist"],
           ["monitoring", "Monitoring"],
           ["audit", "Audit-Log"],
+          ["logs-backend", "Backend-Log"],
+          ["logs-daemon", "Daemon-Log"],
           ["stats", "Statistik"],
         ];
 
@@ -155,6 +158,8 @@ export default function App() {
           {adminTab === "playlist" && <PlaylistAdmin />}
           {adminTab === "monitoring" && role === "admin" && <MonitoringAdmin />}
           {adminTab === "audit" && role === "admin" && <AuditAdmin />}
+          {adminTab === "logs-backend" && role === "admin" && <LogsAdmin source="backend" />}
+          {adminTab === "logs-daemon" && role === "admin" && <LogsAdmin source="daemon" />}
           {adminTab === "stats" && role === "admin" && <StatsAdmin />}
         </div>
       )}

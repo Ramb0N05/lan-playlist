@@ -110,6 +110,24 @@ def set_daemon_playback(playing: bool, position_ms: int) -> None:
     db.close()
 
 
+def post_daemon_log() -> None:
+    """Seed the daemon log store via a real heartbeat (MOD-130)."""
+    httpx.post(
+        f"{BACKEND_URL}/api/device/heartbeat",
+        json={
+            "spotify_process_status": "running",
+            "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000},
+            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+            "log": [
+                {"seq": 1, "boot_id": "ui-boot", "ts": to_iso(datetime.now(timezone.utc)), "level": "INFO", "logger": "daemon", "message": "Daemon gestartet"},
+                {"seq": 2, "boot_id": "ui-boot", "ts": to_iso(datetime.now(timezone.utc)), "level": "ERROR", "logger": "daemon.control.linux", "message": "pactl Testfehler"},
+            ],
+        },
+        headers={"X-Device-Token": "tok"},
+        timeout=5,
+    )
+
+
 def start_backend() -> subprocess.Popen:
     env = dict(os.environ)
     proc = subprocess.Popen(
@@ -129,6 +147,7 @@ def start_backend() -> subprocess.Popen:
 def main() -> int:
     seed()
     proc = start_backend()
+    post_daemon_log()
     failures: list[str] = []
     try:
         from selenium import webdriver
@@ -358,6 +377,32 @@ def main() -> int:
             assert has("revert-1")  # song_add entry is revertible (ANF-131)
 
         check("admin-audit", c_audit)
+
+        has("tab-logs-backend").click()
+        time.sleep(1)
+
+        def c_backend_log():
+            assert has("logs-admin-backend")
+            entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-backend']")
+            assert entries, "backend log entries expected (startup logs)"
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid^='log-level-']")  # MOD-130: level-colored
+
+        check("admin-backend-log", c_backend_log)
+
+        has("tab-logs-daemon").click()
+        time.sleep(1)
+
+        def c_daemon_log():
+            assert has("logs-admin-daemon")
+            entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-daemon']")
+            assert len(entries) == 2  # seeded via heartbeat log field (MOD-130)
+            lvl = driver.find_element(By.CSS_SELECTOR, "[data-testid='log-level-ERROR']")
+            assert "text-red-400" in (lvl.get_attribute("class") or "")  # ERROR red
+            lvl_w = driver.find_element(By.CSS_SELECTOR, "[data-testid='log-level-INFO']")
+            assert lvl_w  # present, neutral color
+            assert "pactl Testfehler" in driver.find_element(By.CSS_SELECTOR, "[data-testid='log-list-daemon']").text
+
+        check("admin-daemon-log", c_daemon_log)
 
         has("tab-stats").click()
         time.sleep(1)
