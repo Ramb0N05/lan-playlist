@@ -410,20 +410,93 @@ def toggle() -> bool:
     return _safe(lambda: _mpris_call("PlayPause") or True, False)
 
 
-def set_volume(percent: int) -> bool:
-    """Set the PulseAudio/PipeWire sink-input level of the Spotify process (ANF-104)."""
+def _session_env() -> dict | None:
+    """MOD-120: environment of the active graphical session, so pactl reaches
+    the PipeWire/Pulse server of the logged-in user (unix socket in
+    $XDG_RUNTIME_DIR), not the daemon service user's (empty) server."""
+    try:
+        from .. import session
 
-    def _do() -> bool:
-        out = subprocess.check_output(["pactl", "list", "sink-inputs", "short"], text=True)
-        for line in out.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 5 and "spotify" in parts[4].lower():
-                subprocess.check_call(["pactl", "set-sink-input-volume", parts[0], f"{max(0, min(100, percent))}%"])
-                return True
-        logger.warning("no spotify sink-input found")
-        return False
+        return session.active_graphical_session_env()
+    except Exception as exc:
+        logger.warning("session env unavailable for pactl: %s", exc)
+        return None
 
-    return _safe(_do, False)
+
+def _find_spotify_sink_input(full_output: str) -> str | None:
+    """MOD-120: parse the full `pactl list sink-inputs` output block-wise and
+    match on application.process.binary / application.name (both are standard
+    PulseAudio/PipeWire stream properties, also present under PipeWire's
+    pulse server). Returns the sink-input index or None."""
+    current_id: str | None = None
+    binary = ""
+    name = ""
+
+    def _flush() -> str | None:
+        if current_id is not None and binary and "spotify" in binary.lower():
+            return current_id
+        if current_id is not None and name and "spotify" in name.lower():
+            return current_id
+        return None
+
+    for line in full_output.splitlines():
+        m = re.match(r"\s*Sink Input #(\d+)", line)
+        if m:
+            found = _flush()
+            if found is not None:
+                return found
+            current_id = m.group(1)
+            binary = ""
+            name = ""
+            continue
+        m = re.search(r'application\.process\.binary\s*=\s*"([^"]*)"', line)
+        if m:
+            binary = m.group(1)
+        m = re.search(r'application\.name\s*=\s*"([^"]*)"', line)
+        if m:
+            name = m.group(1)
+    return _flush()
+
+
+def set_volume(percent: int) -> dict:
+    """Set the PulseAudio/PipeWire sink-input level of the Spotify process (ANF-104).
+
+    MOD-120: runs pactl with the active session's environment (the audio server
+    socket lives in the session user's $XDG_RUNTIME_DIR) and searches the full
+    sink-input list by application.process.binary/application.name; the short
+    output is only a supplementary hint. Returns {"ok": True} or
+    {"ok": False, "error": {"code": "no_audio_server"|"no_sink_input", ...}}.
+    Sources: pactl(1) (list [short], --server; short = tabular script output)
+    https://man.archlinux.org/man/pactl.1 ; PipeWire stream properties
+    https://docs.pipewire.org/page_man_pipewire-props_7.html"""
+
+    def _do() -> dict:
+        env = _session_env()
+        try:
+            subprocess.check_output(["pactl", "info"], text=True, timeout=5, env=env)
+        except Exception as exc:
+            logger.warning("audio server not reachable with session env: %s", exc)
+            return {"ok": False, "error": {"code": "no_audio_server", "message": "Audio-Server des Sitzungsbenutzers nicht erreichbar"}}
+        full = subprocess.check_output(["pactl", "list", "sink-inputs"], text=True, timeout=5, env=env)
+        sink_id = _find_spotify_sink_input(full)
+        if sink_id is None:
+            # supplementary: the short tabular output (5th column) as an extra hint
+            try:
+                short = subprocess.check_output(["pactl", "list", "sink-inputs", "short"], text=True, timeout=5, env=env)
+                for line in short.splitlines():
+                    parts = line.split("\t")
+                    if len(parts) >= 5 and "spotify" in parts[4].lower():
+                        sink_id = parts[0]
+                        break
+            except Exception:
+                pass
+        if sink_id is None:
+            logger.warning("no spotify sink-input found")
+            return {"ok": False, "error": {"code": "no_sink_input", "message": "Kein Spotify-Sink-Input gefunden"}}
+        subprocess.check_call(["pactl", "set-sink-input-volume", sink_id, f"{max(0, min(100, percent))}%"], env=env)
+        return {"ok": True}
+
+    return _safe(_do, {"ok": False, "error": {"code": "command_failed", "message": "volume failed"}})
 
 
 def set_spotify_volume(percent: int) -> bool:
