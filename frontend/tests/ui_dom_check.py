@@ -213,7 +213,7 @@ def main() -> int:
         # count /api/public/status requests from here on (PLA-031/052)
         driver.execute_cdp_cmd(
             "Page.addScriptToEvaluateOnNewDocument",
-            {"source": "window.__statusCalls = 0; const of = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/public/status')) window.__statusCalls++; return of(...a); };"},
+            {"source": "window.__statusCalls = 0; window.__posts = []; const of = window.fetch; window.fetch = (...a) => { const u = String(a[0]); if (u.includes('/api/public/status')) window.__statusCalls++; if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : '')); return of(...a); };"},
         )
 
         # --- PLA-030/031: progress ticks locally every second without new status requests ---
@@ -380,24 +380,8 @@ def main() -> int:
         check("admin-monitoring", c_monitoring)
 
         # --- MOD-210: the single slider sends exactly the selected channel's request path ---
-        driver.execute_cdp_cmd(
-            "Page.addScriptToEvaluateOnNewDocument",
-            {"source": "window.__posts = []; const of = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/admin/playback/')) window.__posts.push(String(a[0]) + ' ' + (a[1] && a[1].body ? String(a[1].body) : '')); return of(...a); };"},
-        )
-        driver.get(BACKEND_URL + "/")  # reload so the fetch hook is installed before the app runs
-        driver.delete_all_cookies()  # drop the previous admin session so the login button shows
-        driver.get(BACKEND_URL)
-        time.sleep(1.5)
-        has("login-button").click()
-        time.sleep(0.5)
-        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
-        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
-        driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
-        time.sleep(1.5)
-        has("nav-admin").click()
-        time.sleep(1)
-        has("tab-monitoring").click()
-        time.sleep(1.5)
+        # (still logged in as admin on the monitoring tab from the admin-monitoring check;
+        #  the fetch hook installed above records every /api/admin/playback/* request)
 
         def commit_slider(value: str) -> None:
             driver.execute_script(
@@ -428,30 +412,34 @@ def main() -> int:
         def posts() -> list:
             return driver.execute_script("return window.__posts") or []
 
+        def volume_posts(since: int) -> list:
+            # only volume/daemon command requests, not the monitoring status polls
+            return [x for x in posts()[since:] if "/volume" in x or "/daemon/" in x]
+
         def c_volume_slider_channels():
             assert has("volume-slider")
             n0 = len(posts())
             select_channel("daemon_os")
             commit_slider("70")
-            p = [x for x in posts()[n0:] if "/playback/" in x]
+            p = volume_posts(n0)
             assert any("/api/admin/playback/daemon/1/volume" in x for x in p), f"daemon_os must hit the daemon volume path: {p}"
             assert not any("/webapi/volume" in x for x in p), f"daemon_os must never call the web api path: {p}"
             n1 = len(posts())
             select_channel("daemon_spotify")
             commit_slider("65")
-            p = [x for x in posts()[n1:] if "/playback/" in x]
+            p = volume_posts(n1)
             assert any("/api/admin/playback/daemon/1/spotify_volume" in x for x in p), f"daemon_spotify must hit spotify_volume: {p}"
             n2 = len(posts())
             select_channel("webapi")
             commit_slider("55")
-            p = [x for x in posts()[n2:] if "/playback/" in x]
+            p = volume_posts(n2)
             assert any("/api/admin/playback/webapi/volume" in x for x in p), f"webapi must hit the web api volume path: {p}"
             assert not any("/daemon/" in x for x in p), f"webapi must never call a daemon path: {p}"
-            # channel switch alone fires no request
+            # channel switch alone fires no volume/daemon request
             n3 = len(posts())
             select_channel("daemon_os")
             time.sleep(1.0)
-            assert len(posts()) == n3, f"channel switch alone must not fire a request: {posts()[n3:]}"
+            assert volume_posts(n3) == [], f"channel switch alone must not fire a request: {volume_posts(n3)}"
 
         check("volume-slider-single-per-channel", c_volume_slider_channels)
 
