@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..auth.dependencies import require_any_user
 from ..db import get_db
-from ..services.playback import get_account_token
+from ..services.playback import get_valid_token
 from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api", tags=["search"])
@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api", tags=["search"])
 
 @router.get("/search")
 async def search(q: str = Query(min_length=1), offset: int = Query(default=0, ge=0), user=Depends(require_any_user), db: Session = Depends(get_db)):
-    token = get_account_token(db, "admin")
+    token = await get_valid_token(db, "admin")
     if not token:
         raise HTTPException(503, {"error": {"code": "no_token", "message": "Kein Admin-Token vorhanden"}})
     client = SpotifyClient()

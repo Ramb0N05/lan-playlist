@@ -89,6 +89,7 @@ async def add_song(
         event=event, config=config, state=state,
         track_duration_ms=track.duration_ms,
         duplicate=duplicate_in_playlist(db, event.id, track_id),
+        privileged=user is None,
     )
     try:
         fired = run_chain(db, ctx, overrides=overrides if user is None or overrides else overrides)
@@ -136,8 +137,9 @@ async def add_song(
 
 
 async def _next_position(db: Session, spotify_client, event: Event, admin_token: str) -> int:
+    # positions are stored 1-based in the app (ANF-043): the appended song is last
     playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
-    return (playlist.get("tracks", {}).get("total") or 0) - 1
+    return (playlist.get("tracks", {}).get("total") or 0) + 1
 
 
 def _current_day_index(db: Session, event: Event) -> int:
@@ -182,10 +184,12 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
 async def reorder_song(db: Session, spotify_client, event: Event, song: Song, new_position: int, admin_token: str, actor: User) -> None:
     playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
     snapshot = playlist.get("snapshot_id")
+    # app stores 1-based positions; the Spotify API uses 0-based indexes
+    old_pos = song.position_in_playlist
     response = await spotify_client.reorder_items(
         event.active_playlist_id,
-        range_start=song.position_in_playlist,
-        insert_before=new_position,
+        range_start=old_pos - 1,
+        insert_before=new_position - 1 if new_position < old_pos else new_position,
         token=admin_token,
         snapshot_id=snapshot,
     )

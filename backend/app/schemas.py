@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_RULE_TEXT = f"Mindestens {PASSWORD_MIN_LENGTH} Zeichen"
+
+
+def validate_password_strength(value: str) -> str:
+    if len(value) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"Passwort muss mindestens {PASSWORD_MIN_LENGTH} Zeichen lang sein")
+    return value
 
 
 class LoginRequest(BaseModel):
@@ -12,7 +21,19 @@ class LoginRequest(BaseModel):
 
 class PasswordChangeRequest(BaseModel):
     old_password: str
-    new_password: str = Field(min_length=8)
+    new_password: str
+    new_password_repeat: str
+
+    @field_validator("new_password")
+    @classmethod
+    def _pw_strength(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+    @model_validator(mode="after")
+    def _pw_match(self):
+        if self.new_password != self.new_password_repeat:
+            raise ValueError("Die Passwörter stimmen nicht überein")
+        return self
 
 
 class EventCreateRequest(BaseModel):
@@ -62,13 +83,44 @@ class EventConfigUpdateRequest(BaseModel):
 
 class UserCreateRequest(BaseModel):
     username: str
-    password: str = Field(min_length=8)
-    role: str = "user"
+    password: str
+    password_repeat: str
+    role: str | None = None  # None -> default role from roles table
+
+    @field_validator("password")
+    @classmethod
+    def _pw_strength(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+    @model_validator(mode="after")
+    def _pw_match(self):
+        if self.password != self.password_repeat:
+            raise ValueError("Die Passwörter stimmen nicht überein")
+        return self
 
 
 class UserUpdateRequest(BaseModel):
-    password: str | None = Field(default=None, min_length=8)
+    password: str | None = None
+    password_repeat: str | None = None
     role: str | None = None
+    display_name: str | None = None
+
+    @field_validator("password")
+    @classmethod
+    def _pw_strength(cls, v: str | None) -> str | None:
+        if v is not None:
+            return validate_password_strength(v)
+        return v
+
+    @model_validator(mode="after")
+    def _pw_match(self):
+        if self.password is not None and self.password != self.password_repeat:
+            raise ValueError("Die Passwörter stimmen nicht überein")
+        return self
+
+
+class ProfileUpdateRequest(BaseModel):
+    display_name: str | None = None
 
 
 class LoginDisabledRequest(BaseModel):

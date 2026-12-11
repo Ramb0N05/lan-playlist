@@ -11,6 +11,7 @@ import { PlaylistAdmin } from "./pages/admin/PlaylistAdmin";
 import { MonitoringAdmin } from "./pages/admin/MonitoringAdmin";
 import { AuditAdmin } from "./pages/admin/AuditAdmin";
 import { StatsAdmin } from "./pages/admin/StatsAdmin";
+import { RolesAdmin } from "./pages/admin/RolesAdmin";
 import { Button, Card, Input } from "./components/ui";
 
 type View = "public" | "user" | "admin";
@@ -42,6 +43,8 @@ export default function App() {
     onSuccess: (data) => {
       setShowLogin(false);
       setLoginError(null);
+      setUsername("");  // clear the login dialog after successful login
+      setPassword("");
       queryClient.setQueryData(["me"], data);
       // admin and playlist_manager land in the staff area, plain users in their overview
       setView(data.role === "user" ? "user" : "admin");
@@ -73,6 +76,7 @@ export default function App() {
       : [
           ["events", "Veranstaltung"],
           ["users", "Nutzer"],
+          ["roles", "Rollen"],
           ["playlist", "Playlist"],
           ["monitoring", "Monitoring"],
           ["audit", "Audit-Log"],
@@ -129,7 +133,7 @@ export default function App() {
         </div>
       )}
 
-      {effectiveView === "public" && <PublicHome onLogin={() => setShowLogin(true)} />}
+      {effectiveView === "public" && <PublicHome onLogin={() => setShowLogin(true)} isLoggedIn={!!role} />}
       {effectiveView === "user" && <UserView />}
       {effectiveView === "admin" && isStaff && (
         <div className="mx-auto max-w-5xl space-y-4 p-4" data-testid="admin-ui">
@@ -142,6 +146,7 @@ export default function App() {
           </div>
           {adminTab === "events" && role === "admin" && <EventAdmin />}
           {adminTab === "users" && <UsersAdmin staffOnly={role === "playlist_manager"} />}
+          {adminTab === "roles" && role === "admin" && <RolesAdmin />}
           {adminTab === "playlist" && <PlaylistAdmin />}
           {adminTab === "monitoring" && role === "admin" && <MonitoringAdmin />}
           {adminTab === "audit" && role === "admin" && <AuditAdmin />}

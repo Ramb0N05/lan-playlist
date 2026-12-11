@@ -23,10 +23,50 @@ def get_account_token(db: Session, account: str) -> str | None:
     return acc.access_token if acc else None
 
 
+async def get_valid_token(db: Session, account: str, spotify_client=None) -> str | None:
+    """Return a usable access token, refreshing it first if expired (ANF-151).
+
+    On invalid_grant the account is marked as needing re-authorization
+    instead of looping or crashing (ANF-151, NFR-013).
+    """
+    from ..config import get_settings
+    from ..spotify.client import InvalidGrantError, SpotifyClient
+    from ..timeutil import parse_iso
+    from datetime import datetime, timezone
+
+    acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == account)).scalar_one_or_none()
+    if acc is None or not acc.access_token:
+        return None
+    if acc.expires_at:
+        try:
+            if parse_iso(acc.expires_at) > datetime.now(timezone.utc):
+                return acc.access_token
+        except Exception:
+            pass
+    if not acc.refresh_token:
+        return acc.access_token
+    client = spotify_client or SpotifyClient()
+    settings = get_settings()
+    try:
+        tokens = await client.refresh_token(acc.refresh_token, settings.spotify_client_id, settings.spotify_client_secret)
+    except InvalidGrantError:
+        acc.access_token = None  # force re-auth (ANF-081/151)
+        db.commit()
+        return None
+    from datetime import timedelta
+
+    acc.access_token = tokens["access_token"]
+    if tokens.get("refresh_token"):
+        acc.refresh_token = tokens["refresh_token"]
+    acc.expires_at = (datetime.now(timezone.utc) + timedelta(seconds=tokens.get("expires_in", 3600))).isoformat()
+    db.commit()
+    return acc.access_token
+
+
 async def webapi_action(db: Session, action: str, spotify_client, actor_id: int | None, args: dict | None = None) -> dict:
     """Web API control channel with the playback account token (ANF-109)."""
     args = args or {}
-    token = get_account_token(db, "playback")
+    token = await get_valid_token(db, "playback", spotify_client)
     if not token:
         return {"ok": False, "error": {"code": "no_token", "message": "Kein Playback-Token vorhanden"}}
     event = db.execute(select(Event).where(Event.status == "active")).scalars().first()

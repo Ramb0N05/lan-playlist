@@ -10,13 +10,13 @@ from collections import Counter
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import AuditLog, Event, Song, User, UserEventState
+from ..models import AuditLog, Event, Song, User, UserEventState, display_name_of
 
 
 def live_stats(db: Session, event_id: int) -> dict:
     songs = db.execute(select(Song).where(Song.event_id == event_id)).scalars().all()
     states = db.execute(select(UserEventState).where(UserEventState.event_id == event_id)).scalars().all()
-    users = {u.id: u.username for u in db.execute(select(User)).scalars().all()}
+    users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     per_user = {}
     for s in songs:
         if s.added_by_user_id is None:
@@ -70,7 +70,7 @@ def export_event(db: Session, event: Event, fmt: str) -> tuple[str, str]:
     """CSV/JSON export, only allowed after end_ts (ANF-142)."""
     stats = live_stats(db, event.id)
     songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
-    users = {u.id: u.username for u in db.execute(select(User)).scalars().all()}
+    users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     if fmt == "json":
         payload = {
             "event": {"id": event.id, "name": event.name, "start_ts": event.start_ts, "end_ts": event.end_ts, "status": event.status},

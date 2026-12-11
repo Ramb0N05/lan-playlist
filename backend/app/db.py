@@ -51,10 +51,56 @@ def get_engine():
     return _engine
 
 
+def _migrate(engine) -> None:
+    """Small SQLite migrations: add users.display_name, drop the fixed role CHECK
+    (roles are dynamic via the roles table now), seed built-in roles."""
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        cols = [r[1] for r in conn.execute(text("PRAGMA table_info(users)"))]
+        if "display_name" not in cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN display_name TEXT"))
+        sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'")).scalar()
+        if sql and "ck_users_role" in sql:
+            # rebuild users table without the role CHECK constraint
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+            conn.execute(text(
+                "CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, "
+                "role TEXT NOT NULL, password_hash TEXT NOT NULL, login_disabled INTEGER NOT NULL DEFAULT 0, "
+                "display_name TEXT, created_at TEXT NOT NULL)"
+            ))
+            conn.execute(text(
+                "INSERT INTO users_new (id, username, role, password_hash, login_disabled, display_name, created_at) "
+                "SELECT id, username, role, password_hash, login_disabled, display_name, created_at FROM users"
+            ))
+            conn.execute(text("DROP TABLE users"))
+            conn.execute(text("ALTER TABLE users_new RENAME TO users"))
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+        # seed built-in roles
+        from .models import ALL_PERMISSIONS
+        import json as _json
+
+        builtin = [
+            ("admin", "Admin", ALL_PERMISSIONS, 0, 1),
+            ("playlist_manager", "Playlist-Manager", {p: True for p in ["playlist.edit", "budget.correct", "gaming.confirm"]}, 0, 0),
+            ("user", "Nutzer", {}, 1, 0),
+        ]
+        for name, dn, perms, is_default, is_admin in builtin:
+            exists = conn.execute(text("SELECT name FROM roles WHERE name=:n"), {"n": name}).first()
+            if not exists:
+                conn.execute(
+                    text("INSERT INTO roles (name, display_name, permissions, is_default, is_admin_role) VALUES (:n,:d,:p,:df,:a)"),
+                    {"n": name, "d": dn, "p": _json.dumps(perms), "df": is_default, "a": is_admin},
+                )
+        conn.commit()
+
+
 def init_db() -> None:
     from . import models  # noqa: F401  (register all models)
 
-    Base.metadata.create_all(bind=get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(bind=engine)
+    _migrate(engine)
 
 
 def get_db() -> Generator[Session, None, None]:

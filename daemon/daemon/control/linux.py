@@ -22,53 +22,44 @@ def _mpris_call(method: str, *args) -> object:
     return getattr(proxy, method)(*args)
 
 
-def play() -> bool:
+def _safe(fn, fallback):
     try:
-        _mpris_call("Play")
-        return True
+        return fn()
     except Exception as exc:
-        logger.warning("MPRIS play failed: %s", exc)
-        return False
+        logger.warning("%s failed: %s", getattr(fn, "__name__", "call"), exc)
+        return fallback
+
+
+def play() -> bool:
+    return _safe(lambda: _mpris_call("Play") or True, False)
 
 
 def pause() -> bool:
-    try:
-        _mpris_call("Pause")
-        return True
-    except Exception as exc:
-        logger.warning("MPRIS pause failed: %s", exc)
-        return False
+    return _safe(lambda: _mpris_call("Pause") or True, False)
 
 
 def toggle() -> bool:
-    try:
-        _mpris_call("PlayPause")
-        return True
-    except Exception as exc:
-        logger.warning("MPRIS playpause failed: %s", exc)
-        return False
+    return _safe(lambda: _mpris_call("PlayPause") or True, False)
 
 
 def set_volume(percent: int) -> bool:
     """Set the PulseAudio/PipeWire sink-input level of the Spotify process (ANF-104)."""
-    try:
-        # find spotify sink-input
+
+    def _do() -> bool:
         out = subprocess.check_output(["pactl", "list", "sink-inputs", "short"], text=True)
         for line in out.splitlines():
             parts = line.split("\t")
             if len(parts) >= 5 and "spotify" in parts[4].lower():
-                sink_input = parts[0]
-                subprocess.check_call(["pactl", "set-sink-input-volume", sink_input, f"{max(0, min(100, percent))}%"])
+                subprocess.check_call(["pactl", "set-sink-input-volume", parts[0], f"{max(0, min(100, percent))}%"])
                 return True
         logger.warning("no spotify sink-input found")
         return False
-    except Exception as exc:
-        logger.warning("pactl volume failed: %s", exc)
-        return False
+
+    return _safe(_do, False)
 
 
 def get_state() -> dict:
-    try:
+    def _do() -> dict:
         status = _mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus")
         metadata = _mpris_call("org.mpris.MediaPlayer2.Player.Metadata")
         return {
@@ -76,6 +67,5 @@ def get_state() -> dict:
             "title": str(metadata.get("xesam:title", "")),
             "artist": str(metadata.get("xesam:artist", [""])[0]) if metadata.get("xesam:artist") else "",
         }
-    except Exception as exc:
-        logger.warning("MPRIS state read failed: %s", exc)
-        return {"playing": False, "title": None, "artist": None}
+
+    return _safe(_do, {"playing": False, "title": None, "artist": None, "error": "unavailable"})

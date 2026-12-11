@@ -15,6 +15,8 @@ export function UserView() {
   const [searchOffset, setSearchOffset] = useState("0");
   const [oldPw, setOldPw] = useState("");
   const [newPw, setNewPw] = useState("");
+  const [newPwRepeat, setNewPwRepeat] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [message, setMessage] = useState<string | null>(null);
 
   const search = usePollingQuery<SearchResult>(
@@ -40,8 +42,22 @@ export function UserView() {
   });
 
   const changePw = useMutation({
-    mutationFn: (body: { old_password: string; new_password: string }) => api.post("/api/auth/password", body),
-    onSuccess: () => setMessage("Passwort geändert."),
+    mutationFn: (body: { old_password: string; new_password: string; new_password_repeat: string }) => api.post("/api/auth/password", body),
+    onSuccess: () => {
+      setMessage("Passwort geändert.");
+      setOldPw("");
+      setNewPw("");
+      setNewPwRepeat("");
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+
+  const setProfile = useMutation({
+    mutationFn: (body: { display_name: string }) => api.put("/api/me/profile", body),
+    onSuccess: () => {
+      setMessage("Anzeigename gespeichert.");
+      queryClient.invalidateQueries({ queryKey: ["me"] });
+    },
     onError: (e: any) => setMessage(e.message),
   });
 
@@ -121,7 +137,7 @@ export function UserView() {
             o.songs.map((s) => (
               <li key={s.id} className="flex items-center justify-between gap-2">
                 <span>
-                  {s.position + 1}. {s.title} – {s.artist} ({formatDuration(s.duration_ms)})
+                  {s.position}. {s.title} – {s.artist} ({formatDuration(s.duration_ms)})
                 </span>
                 {s.removable && (
                   <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`remove-${s.id}`}>
@@ -137,17 +153,33 @@ export function UserView() {
       </Card>
 
       <Card>
+        <h2 className="mb-2 text-lg font-semibold">Anzeigename</h2>
+        <div className="flex flex-wrap items-center gap-2" data-testid="display-name-box">
+          <Input placeholder="Anzeigename (optional)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} data-testid="display-name" />
+          <Button onClick={() => setProfile.mutate({ display_name: displayName })} testId="display-name-save">
+            Anzeigename speichern
+          </Button>
+        </div>
+        <div className="mt-1 text-xs text-neutral-500">Fallback: dein Benutzername</div>
+      </Card>
+
+      <Card>
         <h2 className="mb-2 text-lg font-semibold">Passwort ändern</h2>
         <div className="space-y-2" data-testid="password-box">
-          <Input type="password" placeholder="Altes Passwort" value={oldPw} onChange={(e) => setOldPw(e.target.value)} />
-          <Input type="password" placeholder="Neues Passwort" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+          <Input type="password" placeholder="Altes Passwort" value={oldPw} onChange={(e) => setOldPw(e.target.value)} data-testid="old-password" />
+          <Input type="password" placeholder="Neues Passwort" value={newPw} onChange={(e) => setNewPw(e.target.value)} data-testid="new-password" />
+          <Input type="password" placeholder="Neues Passwort wiederholen" value={newPwRepeat} onChange={(e) => setNewPwRepeat(e.target.value)} data-testid="new-password-repeat" />
+          <div className="text-xs text-neutral-500" data-testid="password-rules">Passwort-Regeln: mindestens 8 Zeichen; Wiederholung muss exakt übereinstimmen</div>
           <Button
-            onClick={() => changePw.mutate({ old_password: oldPw, new_password: newPw })}
-            disabled={!oldPw || !newPw}
+            onClick={() => changePw.mutate({ old_password: oldPw, new_password: newPw, new_password_repeat: newPwRepeat })}
+            disabled={!oldPw || !newPw || newPw !== newPwRepeat}
             testId="password-change"
           >
             Passwort speichern
           </Button>
+          {newPw && newPwRepeat && newPw !== newPwRepeat && (
+            <div className="text-sm text-red-400" data-testid="password-mismatch">Die Passwörter stimmen nicht überein</div>
+          )}
         </div>
       </Card>
 

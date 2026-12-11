@@ -8,9 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.dependencies import require_admin
+from ..auth.dependencies import require_permission
 from ..db import get_db
-from ..models import AuditLog, Event, Song, User, UserEventState
+from ..models import AuditLog, Event, Song, User, UserEventState, display_name_of
 from ..services import audit, budget
 from ..services.playlist import remove_song_async, song_played
 from ..spotify.client import SpotifyClient
@@ -26,7 +26,7 @@ def list_audit(
     from_ts: str | None = None,
     to_ts: str | None = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("audit.view")),
 ):
     stmt = select(AuditLog)
     if user is not None:
@@ -38,7 +38,7 @@ def list_audit(
     if to_ts:
         stmt = stmt.where(AuditLog.ts <= parse_iso(to_ts).isoformat())
     entries = db.execute(stmt.order_by(AuditLog.ts.desc(), AuditLog.id.desc())).scalars().all()
-    users = {u.id: u.username for u in db.execute(select(User)).scalars().all()}
+    users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     return {
         "entries": [
             {
@@ -54,7 +54,7 @@ def list_audit(
 
 
 @router.post("/{entry_id}/revert")
-async def revert_entry(entry_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+async def revert_entry(entry_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("audit.view"))):
     entry = db.get(AuditLog, entry_id)
     if entry is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Eintrag nicht gefunden"}})

@@ -40,6 +40,7 @@ class ChainContext:
     state: UserEventState | None
     track_duration_ms: int
     duplicate: bool
+    privileged: bool = False  # privileged songs bypass the config-gated steps (ANF-038)
     now: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -141,6 +142,10 @@ def run_chain(db: Session, ctx: ChainContext, overrides: set[str] | None = None)
     overrides = overrides or set()
     fired: list[str] = []
     for name, check, overridable in CHAIN_STEPS:
+        # privileged songs are exempt from the config-gated steps (ANF-016/020 etc.);
+        # only the event window itself (step 1) still applies
+        if ctx.privileged and name != "event_window":
+            continue
         try:
             if name == "add_after_sunrise":
                 check(ctx, db)

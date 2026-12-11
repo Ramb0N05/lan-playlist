@@ -50,6 +50,8 @@ from app.models import (  # noqa: E402
     User,
 )
 from app.services.playback import hash_token  # noqa: E402
+import json as _json  # noqa: E402
+from app.models import ALL_PERMISSIONS, Role  # noqa: E402
 from app.timeutil import to_iso  # noqa: E402
 
 
@@ -67,6 +69,9 @@ def seed() -> None:
     admin = User(username="admin", role="admin", password_hash=hash_password("admin-password-123"), login_disabled=0, created_at=to_iso(now))
     user = User(username="bob", role="user", password_hash=hash_password("bob-password-123"), login_disabled=0, created_at=to_iso(now))
     db.add_all([admin, user])
+    db.add(Role(name="admin", display_name="Admin", permissions=_json.dumps(ALL_PERMISSIONS), is_default=0, is_admin_role=1))
+    db.add(Role(name="playlist_manager", display_name="Playlist-Manager", permissions=_json.dumps({p: True for p in ["playlist.edit", "budget.correct", "gaming.confirm"]}), is_default=0, is_admin_role=0))
+    db.add(Role(name="user", display_name="Nutzer", permissions="{}", is_default=1, is_admin_role=0))
     db.commit()
     event = Event(
         name="Probelauf", start_ts=to_iso(now - timedelta(hours=1)), end_ts=to_iso(now + timedelta(days=2)),
@@ -275,6 +280,27 @@ def main() -> int:
             assert has("export-csv") and has("export-json")
 
         check("admin-stats", c_stats)
+
+        has("tab-roles").click()
+        time.sleep(1)
+
+        def c_roles():
+            assert has("roles-admin")
+            assert has("role-admin")
+            assert has("role-user")
+            assert has("role-create-btn")
+
+        check("admin-roles", c_roles)
+
+        # login button hidden on public page while logged in
+        driver.get(BACKEND_URL)
+        time.sleep(1.5)
+
+        def c_no_login_btn():
+            assert "login-button" not in driver.page_source
+            assert has("logout-button")
+
+        check("login-button-hidden-when-logged-in", c_no_login_btn)
 
         # German umlauts present (NFR-010)
         def c_umlauts():

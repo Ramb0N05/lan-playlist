@@ -17,6 +17,7 @@ export function PlaylistAdmin() {
   const [message, setMessage] = useState<string | null>(null);
   const [lastError, setLastError] = useState<{ code: string; message: string } | null>(null);
   const [overrideComment, setOverrideComment] = useState("");
+  const [assignedUser, setAssignedUser] = useState("");
 
   // steps the admin/playlist_manager may override individually (ANF-034/036)
   const OVERRIDABLE = new Set(["add_after_sunrise", "latest_add_time", "gaming_required", "duplicate", "max_song_min", "budget"]);
@@ -80,7 +81,21 @@ export function PlaylistAdmin() {
             <input type="checkbox" checked={privileged} onChange={(e) => setPrivileged(e.target.checked)} data-testid="privileged-toggle" />
             privileged (kein Nutzerbudget, keine Gaming-Session nötig)
           </label>
-          <Button onClick={() => addSong.mutate({ link, privileged })} disabled={!link} testId="admin-add">
+          {!privileged && (
+            <Select value={assignedUser} onChange={(e) => setAssignedUser(e.target.value)} data-testid="add-user-select">
+              <option value="">Nutzer wählen…</option>
+              {users.data?.users?.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.display_name || u.username}
+                </option>
+              ))}
+            </Select>
+          )}
+          <Button
+            onClick={() => addSong.mutate({ link, privileged, added_by_user_id: privileged ? null : Number(assignedUser) })}
+            disabled={!link || (!privileged && !assignedUser)}
+            testId="admin-add"
+          >
             Hinzufügen
           </Button>
         </div>
@@ -98,7 +113,7 @@ export function PlaylistAdmin() {
               <Button
                 variant="danger"
                 disabled={!overrideComment}
-                onClick={() => addSong.mutate({ link, privileged, overrides: [lastError.code], override_comment: overrideComment })}
+                onClick={() => addSong.mutate({ link, privileged, added_by_user_id: privileged ? null : Number(assignedUser), overrides: [lastError.code], override_comment: overrideComment })}
                 testId="add-override"
               >
                 Trotzdem hinzufügen (Admin-Übersteuerung)
@@ -124,16 +139,16 @@ export function PlaylistAdmin() {
           <tbody>
             {p?.songs?.map((s, idx) => (
               <tr key={s.id} data-testid={`song-row-${s.id}`}>
-                <td>{s.position + 1}</td>
+                <td>{s.position}</td>
                 <td>{s.title}</td>
                 <td>{s.artist}</td>
                 <td>{formatDuration(s.duration_ms)}</td>
                 <td>{s.added_by ?? "privileged"}</td>
                 <td className="flex flex-wrap gap-1">
-                  <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(0, idx - 1) })} testId={`up-${s.id}`}>
+                  <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(1, s.position - 1) })} testId={`up-${s.id}`}>
                     ↑
                   </Button>
-                  <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: idx + 1 })} testId={`down-${s.id}`}>
+                  <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: s.position + 1 })} testId={`down-${s.id}`}>
                     ↓
                   </Button>
                   <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`del-${s.id}`}>

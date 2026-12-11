@@ -63,6 +63,16 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
     }
 
 
+@router.put("/profile")
+def update_profile(payload: dict, user: User = Depends(require_any_user), db: Session = Depends(get_db)):
+    """User sets their own display name (fallback to username if empty)."""
+    from ..models import display_name_of
+
+    user.display_name = (payload.get("display_name") or "").strip() or None
+    db.commit()
+    return {"display_name": display_name_of(user)}
+
+
 @router.get("/songs")
 def my_songs(user: User = Depends(require_any_user), db: Session = Depends(get_db)):
     event = _active_event(db)
@@ -87,9 +97,9 @@ async def submit_song(payload: dict, user: User = Depends(require_any_user), db:
         track_id = resolve_track_id(req.spotify_track_id or req.link or "")
     except PlaylistError as exc:
         raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
-    from ..services.playback import get_account_token
+    from ..services.playback import get_valid_token
 
-    admin_token = get_account_token(db, "admin") or ""
+    admin_token = await get_valid_token(db, "admin") or ""
     try:
         song = await add_song(
             db, _spotify_client(), event, config, track_id, admin_token,
@@ -108,10 +118,10 @@ async def remove_my_song(song_id: int, user: User = Depends(require_any_user), d
     song = db.get(Song, song_id) if event else None
     if song is None or event is None or song.event_id != event.id:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
-    from ..services.playback import get_account_token
+    from ..services.playback import get_valid_token
 
     try:
-        await remove_song_async(db, _spotify_client(), event, song, get_account_token(db, "admin") or "", actor=user, via_user=True)
+        await remove_song_async(db, _spotify_client(), event, song, await get_valid_token(db, "admin") or "", actor=user, via_user=True)
     except PlaylistError as exc:
         raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
     return {"ok": True}

@@ -27,7 +27,9 @@ export interface MeOverview {
 export interface Me {
   id: number;
   username: string;
-  role: "admin" | "playlist_manager" | "user";
+  display_name?: string;
+  role: string;
+  role_display_name?: string;
 }
 
 export interface SearchResult {
@@ -57,6 +59,7 @@ export interface PlaylistView {
 export interface AdminUser {
   id: number;
   username: string;
+  display_name: string | null;
   role: string;
   login_disabled: boolean;
   created_at: string;

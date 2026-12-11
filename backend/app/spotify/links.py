@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-TRACK_URL_RE = re.compile(r"^https?://open\.spotify\.com/track/([A-Za-z0-9]+)/?$")
+TRACK_URL_RE = re.compile(r"^https?://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[A-Za-z]{2})?/)?track/([A-Za-z0-9]+)/?$")
 TRACK_URI_RE = re.compile(r"^spotify:track:([A-Za-z0-9]+)$")
 SPOTIFY_HOST_RE = re.compile(r"^(open\.spotify\.com|spotify\.com)$")
 
@@ -56,13 +56,14 @@ def parse_track_link(link: str) -> str:
     parsed = urlparse(text)
     if parsed.scheme in ("http", "https") and SPOTIFY_HOST_RE.match(parsed.netloc or ""):
         path = parsed.path
-        if path.startswith("/track/"):
-            match = TRACK_URL_RE.match(text.split("?")[0].rstrip("/") if "?" in text else text)
-            segment = path.split("/")[2] if len(path.split("/")) > 2 else ""
-            if re.fullmatch(r"[A-Za-z0-9]+", segment or ""):
-                return segment
+        url_match = TRACK_URL_RE.match(f"{parsed.scheme}://{parsed.netloc}{path}")
+        if url_match:
+            return url_match.group(1)
         # Recognised Spotify link but not a track: report the actual type.
         parts = [p for p in path.split("/") if p]
+        # skip locale segment like intl-de when naming the type
+        if parts and parts[0].startswith("intl-"):
+            parts = parts[1:]
         link_type = parts[0] if parts else "unknown"
         raise LinkParseError(
             f"unsupported link type '{link_type}': only track links are accepted"

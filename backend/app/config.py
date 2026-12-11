@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     spotify_client_id: str = ""
     spotify_client_secret: str = ""
     spotify_redirect_uri: str = "http://127.0.0.1:8000/callback"
+    # comma-separated list of allowed redirect URIs (all must be registered in the
+    # Spotify app; LAN-local URIs like http://192.168.1.42:8000/callback enable the
+    # direct /callback flow instead of the manual copy-back)
+    spotify_redirect_uris: str = ""
 
     watchdog_interval_sec: int = 60  # NFR-005
     heartbeat_expected_interval_sec: int = 30  # NFR-006

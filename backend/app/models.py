@@ -35,9 +35,47 @@ class User(Base):
     role: Mapped[str] = mapped_column(String, nullable=False)
     password_hash: Mapped[str] = mapped_column(String, nullable=False)
     login_disabled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    display_name: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
 
-    __table_args__ = (CheckConstraint("role IN ('admin','playlist_manager','user')", name="ck_users_role"),)
+
+class Role(Base):
+    """Custom roles with display name and granular permission matrix.
+
+    The built-in 'admin' role always has all permissions and cannot be
+    deleted; exactly one role is the default role for new users.
+    """
+
+    __tablename__ = "roles"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    permissions: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # JSON map perm -> bool
+    is_default: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_admin_role: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+# all permission keys of the granular matrix
+PERMISSIONS = [
+    "events.manage",
+    "users.manage",
+    "lockdown",
+    "playlist.edit",
+    "budget.correct",
+    "gaming.confirm",
+    "monitoring.control",
+    "audit.view",
+    "stats.view",
+    "device.manage",
+    "spotify.auth",
+    "roles.manage",
+]
+
+ALL_PERMISSIONS = {p: True for p in PERMISSIONS}
+
+
+def display_name_of(user: User) -> str:
+    return (user.display_name or "").strip() or user.username
 
 
 class AppSetting(Base):

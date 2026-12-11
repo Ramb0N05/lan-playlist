@@ -30,12 +30,20 @@ def lan_ip() -> str:
 
 
 async def send_heartbeat(config, control, devices, process_status: str) -> dict:
+    def _safe(fn, fallback):
+        try:
+            return fn()
+        except Exception as exc:
+            logger.warning("heartbeat component failed: %s", exc)
+            return fallback
+
+    audio_devices = _safe(devices.list_devices, [])
     payload = {
         "spotify_process_status": process_status,
-        "playback": control.get_state(),
+        "playback": _safe(control.get_state, {"playing": False, "error": "unavailable"}),
         "listener_address": f"{lan_ip()}:{config.listener_port}",
-        "audio_devices": devices.list_devices(),
-        "default_device": next((d["id"] for d in devices.list_devices() if d.get("is_default")), None),
+        "audio_devices": audio_devices,
+        "default_device": next((d["id"] for d in audio_devices if d.get("is_default")), None),
     }
     async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.post(

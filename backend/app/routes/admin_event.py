@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.dependencies import require_admin
+from ..auth.dependencies import require_admin, require_permission
 from ..db import get_db
 from ..models import Event, EventConfig, SpotifyAccount, User
 from ..schemas import AuthorizeRequest, EventConfigUpdateRequest, EventCreateRequest, EventUpdateRequest
@@ -29,13 +29,13 @@ def _validate_event_times(start_ts: str, end_ts: str) -> None:
 
 
 @router.get("/events")
-def list_events(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def list_events(db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     events = db.execute(select(Event).order_by(Event.id.desc())).scalars().all()
     return {"events": [{ "id": e.id, "name": e.name, "start_ts": e.start_ts, "end_ts": e.end_ts, "status": e.status, "active_playlist_id": e.active_playlist_id, "timezone": e.timezone, "latest_add_time": e.latest_add_time, "location_lat": e.location_lat, "location_lng": e.location_lng} for e in events]}
 
 
 @router.post("/events", status_code=201)
-def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     _validate_event_times(payload.start_ts, payload.end_ts)
     if not payload.timezone or payload.location_lat is None or payload.location_lng is None:
         raise HTTPException(422, {"error": {"code": "missing_fields", "message": "Zeitzone und Koordinaten sind Pflicht (ANF-001)"}})
@@ -84,7 +84,7 @@ def create_event(payload: EventCreateRequest, db: Session = Depends(get_db), adm
 
 
 @router.put("/events/{event_id}")
-def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     event = db.get(Event, event_id)
     if event is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
@@ -109,7 +109,7 @@ def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depen
 
 
 @router.put("/events/{event_id}/config")
-def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     config = db.get(EventConfig, event_id)
     if config is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Config nicht gefunden"}})
@@ -124,7 +124,7 @@ def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session 
 
 
 @router.post("/events/{event_id}/finish")
-def finish_event(event_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def finish_event(event_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     event = db.get(Event, event_id)
     if event is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
@@ -134,8 +134,21 @@ def finish_event(event_id: int, db: Session = Depends(get_db), admin: User = Dep
     return {"ok": True, "status": event.status}
 
 
+@router.delete("/events/{event_id}")
+def delete_event(event_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+    event = db.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
+    if event.status == "active":
+        raise HTTPException(409, {"error": {"code": "active_event", "message": "Aktive Veranstaltung kann nicht gelöscht werden – zuerst abschließen"}})
+    audit.log_action(db, "event_status_change", {"event_id": event_id, "deleted": True}, actor_user_id=admin.id)
+    db.delete(event)
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/spotify/status")
-def spotify_status(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def spotify_status(db: Session = Depends(get_db), admin: User = Depends(require_permission("spotify.auth"))):
     from ..spotify.auth import SCOPES
     from ..timeutil import utcnow_iso
 
@@ -155,28 +168,74 @@ def spotify_status(db: Session = Depends(get_db), admin: User = Depends(require_
 
 
 @router.get("/spotify/authorize")
-def spotify_authorize(account: str, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def spotify_authorize(account: str, redirect_uri: str | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("spotify.auth"))):
     from ..config import get_settings
 
     settings = get_settings()
-    state = auth_states.new_state(account)
-    url = build_authorize_url(settings.spotify_client_id, settings.spotify_redirect_uri, account, state)
-    return {"account": account, "state": state, "authorize_url": url}
+    # redirect_uri must be registered in the Spotify app; LAN-local URIs are allowed.
+    # default: the loopback URI (manual copy-back flow); LAN URI -> direct /callback handling.
+    allowed = [u.strip() for u in (settings.spotify_redirect_uris or settings.spotify_redirect_uri).split(",") if u.strip()]
+    redirect = redirect_uri if redirect_uri in allowed else allowed[0]
+    state = auth_states.new_state(account, redirect)
+    url = build_authorize_url(settings.spotify_client_id, redirect, account, state)
+    return {"account": account, "state": state, "authorize_url": url, "redirect_uri": redirect}
+
+
+@router.get("/callback", include_in_schema=False)
+async def spotify_callback(code: str | None = None, state: str | None = None, error: str | None = None, request=None, db: Session = Depends(get_db)):
+    """Direct callback handling (ANF-152): when the redirect URI points at this
+    server (e.g. a LAN IP registered in the Spotify app), the browser lands here
+    and the code is exchanged automatically; the manual URL copy-back in the
+    AdminUI remains as fallback."""
+    from fastapi.responses import HTMLResponse
+
+    from ..config import get_settings
+
+    if error:
+        return HTMLResponse(f"<h1>Autorisierung fehlgeschlagen</h1><p>{error}</p>", status_code=400)
+    if not code or not state:
+        return HTMLResponse("<h1>Ungültiger Callback</h1>", status_code=400)
+    entry = auth_states.pop(state)
+    if entry is None:
+        return HTMLResponse("<h1>Ungültiger state</h1>", status_code=400)
+    account, redirect_uri = entry
+    settings = get_settings()
+    client = SpotifyClient()
+    try:
+        tokens = await client.exchange_code(code, redirect_uri, settings.spotify_client_id, settings.spotify_client_secret)
+    except Exception as exc:
+        return HTMLResponse(f"<h1>Token-Austausch fehlgeschlagen</h1><p>{exc}</p>", status_code=502)
+    from datetime import datetime, timedelta, timezone
+
+    from ..spotify.auth import SCOPES
+    from ..timeutil import utcnow_iso
+
+    acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == account)).scalar_one_or_none()
+    if acc is None:
+        acc = SpotifyAccount(account=account, authorized_at=utcnow_iso(), scopes=SCOPES[account])
+        db.add(acc)
+    acc.access_token = tokens["access_token"]
+    acc.refresh_token = tokens.get("refresh_token", acc.refresh_token)
+    acc.expires_at = (datetime.now(timezone.utc) + timedelta(seconds=tokens.get("expires_in", 3600))).isoformat()
+    acc.authorized_at = utcnow_iso()
+    db.commit()
+    return HTMLResponse("<h1>Autorisierung erfolgreich</h1><p>Dieses Fenster kann geschlossen werden.</p>")
 
 
 @router.post("/spotify/authorize")
-async def spotify_authorize_callback(payload: AuthorizeRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+async def spotify_authorize_callback(payload: AuthorizeRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("spotify.auth"))):
     from ..config import get_settings
     from ..spotify.client import InvalidGrantError
 
     settings = get_settings()
     code, state = parse_redirected_url(payload.redirected_url)
     expected = auth_states.pop(state)
-    if expected is None or expected != payload.account:
+    if expected is None or expected[0] != payload.account:
         raise HTTPException(400, {"error": {"code": "bad_state", "message": "Ungültiger state (ANF-152)"}})
+    redirect_uri = expected[1] or settings.spotify_redirect_uri
     client = SpotifyClient()
     try:
-        tokens = await client.exchange_code(code, settings.spotify_redirect_uri, settings.spotify_client_id, settings.spotify_client_secret)
+        tokens = await client.exchange_code(code, redirect_uri, settings.spotify_client_id, settings.spotify_client_secret)
     except InvalidGrantError:
         raise HTTPException(400, {"error": {"code": "invalid_grant", "message": "Code ungültig oder abgelaufen"}})
     acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == payload.account)).scalar_one_or_none()

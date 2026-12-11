@@ -12,24 +12,38 @@ def _pactl(*args: str) -> str:
     return subprocess.check_output(["pactl", *args], text=True)
 
 
-def list_devices() -> list[dict]:
-    """pactl list short sinks with the current default sink marked."""
-    devices: list[dict] = []
-    default = ""
+def _safe(fn, fallback):
     try:
-        default = _pactl("get-default-sink").strip()
-    except Exception:
-        pass
-    for line in _pactl("list", "short", "sinks").splitlines():
-        parts = line.split("\t")
-        if len(parts) >= 2:
-            devices.append({"id": parts[0], "name": parts[1], "is_default": parts[1] == default})
-    return devices
+        return fn()
+    except Exception as exc:
+        logger.warning("pactl call failed: %s", exc)
+        return fallback
+
+
+def list_devices() -> list[dict]:
+    """pactl list short sinks with the current default sink marked. Never raises:
+    without PulseAudio/PipeWire an empty list is returned."""
+
+    def _do() -> list[dict]:
+        devices: list[dict] = []
+        default = ""
+        try:
+            default = _pactl("get-default-sink").strip()
+        except Exception:
+            pass
+        for line in _pactl("list", "short", "sinks").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                devices.append({"id": parts[0], "name": parts[1], "is_default": parts[1] == default})
+        return devices
+
+    return _safe(_do, [])
 
 
 def set_default_device(device_name: str) -> bool:
-    """Set default sink and move running spotify streams (ANF-105)."""
-    try:
+    """Set default sink and move running spotify streams (ANF-105). Never raises."""
+
+    def _do() -> bool:
         _pactl("set-default-sink", device_name)
         try:
             out = _pactl("list", "short", "sink-inputs")
@@ -40,6 +54,5 @@ def set_default_device(device_name: str) -> bool:
         except Exception as exc:
             logger.warning("moving spotify sink-input failed: %s", exc)
         return True
-    except Exception as exc:
-        logger.error("set-default-sink failed: %s", exc)
-        return False
+
+    return _safe(_do, False)

@@ -71,3 +71,11 @@ def test_parse_playlist_id_rejects_track_link():
 
     with pytest.raises(LinkParseError):
         parse_playlist_id("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC")
+
+
+def test_intl_locale_track_link():
+    assert parse_track_link("https://open.spotify.com/intl-de/track/1M6eFjlWSWEQzwbGany5aY?si=16aee525ed594699") == "1M6eFjlWSWEQzwbGany5aY"
+
+
+def test_intl_locale_track_link_no_query():
+    assert parse_track_link("https://open.spotify.com/intl-de/track/1M6eFjlWSWEQzwbGany5aY") == "1M6eFjlWSWEQzwbGany5aY"
