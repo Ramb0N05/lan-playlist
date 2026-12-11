@@ -395,10 +395,12 @@ def main() -> int:
             # MOD-351: daemon button starts the event playlist, no URI from the frontend
             daemon_open = has("daemon-open")
             assert daemon_open.text == "Playlist starten"
-            n_open = len(posts())
+            all_posts = driver.execute_script("return window.__posts") or []
+            n_open = len(all_posts)
             daemon_open.click()
             time.sleep(1.0)
-            p_open = [x for x in posts()[n_open:] if "/open_playlist" in x]
+            all_posts = driver.execute_script("return window.__posts") or []
+            p_open = [x for x in all_posts[n_open:] if "/open_playlist" in x]
             assert p_open, f"open_playlist must be requested: {posts()[n_open:]}"
             assert all("playlist_uri" not in x for x in p_open), f"frontend must not send a playlist_uri: {p_open}"
             # MOD-354: monitoring shows the position like the public page ("m:ss von m:ss")
