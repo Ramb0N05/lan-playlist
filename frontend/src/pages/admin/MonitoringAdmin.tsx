@@ -1,10 +1,11 @@
 // ANF-076..079: monitoring with action groups "Web API" and "Daemon", both volume axes, device dropdown, token status.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
-import { usePollingQuery, useTrackProgress } from "../../hooks/polling";
+import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useTrackProgress } from "../../hooks/polling";
 import type { MonitoringStatus } from "../../api/types";
 import { Button, Card, Select, formatDuration } from "../../components/ui";
+import { CurrentSongLine, QueueStateHint } from "../../components/CurrentSong";
 import { copyText } from "../../lib/clipboard";
 
 interface DeviceItem {
@@ -18,7 +19,8 @@ interface DeviceItem {
 
 export function MonitoringAdmin() {
   const queryClient = useQueryClient();
-  const status = usePollingQuery<MonitoringStatus>(["monitoring"], "/api/admin/playback/status");
+  // MOD-363: same 5 s poll as the public page (progress itself ticks locally every second)
+  const status = usePollingQuery<MonitoringStatus>(["monitoring"], "/api/admin/playback/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   type VolumeChannel = "webapi" | "daemon_os" | "daemon_spotify";
   const [volumeChannel, setVolumeChannel] = useState<VolumeChannel>("webapi");
@@ -95,16 +97,32 @@ export function MonitoringAdmin() {
     };
   }, [volumeChannel, daemonOnline, device?.id]);
 
-  // MOD-354: local 1 s interpolation of the current song position (frozen while paused)
-  const trackProgress = useTrackProgress(
-    m?.current_track?.title
-      ? {
-          position_ms: m.current_track.position_ms ?? null,
-          is_playing: !!m.current_track.is_playing,
-          duration_ms: m.current_track.duration_ms ?? 0,
-        }
-      : null
+  // MOD-363: memoized progress source - a new object identity only on real data
+  // updates, so receivedAt (and with it the interpolation start) is not reset per render
+  const progressSource = useMemo(
+    () =>
+      m?.current_track?.title
+        ? {
+            position_ms: m.current_track.position_ms ?? null,
+            is_playing: !!m.current_track.is_playing,
+            duration_ms: m.current_track.duration_ms ?? 0,
+          }
+        : null,
+    [m?.current_track?.title, m?.current_track?.position_ms, m?.current_track?.is_playing, m?.current_track?.duration_ms]
   );
+
+  // MOD-354: local 1 s interpolation of the current song position (frozen while paused)
+  const trackProgress = useTrackProgress(progressSource);
+
+  // MOD-363: one-shot refetch at the expected song end (same pattern as the public page)
+  useEffect(() => {
+    const ct = m?.current_track;
+    if (!ct?.title || !ct.is_playing || !ct.duration_ms || ct.duration_ms <= 0) return;
+    const remaining = ct.duration_ms - (ct.position_ms ?? 0);
+    if (remaining <= 0) return;
+    const id = setTimeout(() => status.refetch(), Math.min(remaining, 30_000));
+    return () => clearTimeout(id);
+  }, [m?.current_track?.title, m?.current_track?.position_ms, m?.current_track?.is_playing, m?.current_track?.duration_ms, status]);
 
   // MOD-320: the slider controls immediately on every value change (mouse drag,
   // keyboard arrows, touch) via onChange. Coalescing: the first change sends at
@@ -163,17 +181,19 @@ export function MonitoringAdmin() {
         <div className="space-y-1 text-sm" data-testid="monitoring-status">
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
           <div data-testid="monitoring-current-track">
-            {/* MOD-200: title/artist only from the merged playback state, never a raw track id */}
-            Aktuell gespielt: {m?.current_track?.title ? `${m.current_track.title} – ${m.current_track.artist}` : "Zurzeit läuft kein Song"}
-            {m?.current_track?.title && (
-              <span data-testid="monitoring-progress">
-                {" · "}
-                {formatDuration(trackProgress)} von {formatDuration(m.current_track.duration_ms ?? 0)}
-              </span>
-            )}
-            {(m?.watchdog as any)?.active_device_name && (
-              <span data-testid="monitoring-device-name"> · auf „{(m?.watchdog as any).active_device_name}“</span>
-            )}
+            {/* MOD-365: shared line, identical to the public page (MOD-200: never a raw track id) */}
+            <CurrentSongLine
+              title={m?.current_track?.title ?? null}
+              artist={m?.current_track?.artist ?? null}
+              addedBy={m?.current_track?.added_by ?? null}
+              isPlaying={!!m?.current_track?.is_playing}
+              paused={!m?.current_track?.is_playing && !!m?.current_track?.title}
+              progressMs={trackProgress}
+              durationMs={m?.current_track?.duration_ms ?? 0}
+              deviceName={(m?.watchdog as any)?.active_device_name ?? null}
+              progressTestId="monitoring-progress"
+              deviceTestId="monitoring-device-name"
+            />
           </div>
           {m?.current_track?.title && (
             <div data-testid="playback-source" className="text-xs text-gray-400">
@@ -183,16 +203,8 @@ export function MonitoringAdmin() {
               {m.watchdog?.ts ? ` · letzter Web-API-Abruf ${new Date(m.watchdog.ts).toLocaleTimeString("de-DE")}` : ""}
             </div>
           )}
-          {(m?.watchdog as any)?.foreign_context && (
-            <div className="text-amber-400" data-testid="monitoring-foreign-context">
-              Hinweis: fremde Playlist aktiv (nicht die Veranstaltungs-Playlist).
-            </div>
-          )}
-          {m?.current_track?.title && m.current_track.in_queue === false && (
-            <div className="text-amber-400" data-testid="monitoring-manual-queue">
-              Hinweis: Der aktuelle Song ist nicht in der Veranstaltungs-Warteschlange (z. B. manuell über den Spotify-Client eingereiht).
-            </div>
-          )}
+          {/* MOD-364: same queue-state hint logic as the public page */}
+          <QueueStateHint state={m?.current_track?.queue_state} hasTrack={!!m?.current_track?.title} />
           <div>Spotify-Prozess: {device?.spotify_process_status ?? "unbekannt"}</div>
           <div data-testid="monitoring-playing">Wiedergabe läuft: {m?.current_track?.is_playing ? "ja" : "nein"}</div>
           {m?.watchdog?.warnings?.length ? (
@@ -210,7 +222,7 @@ export function MonitoringAdmin() {
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Aktionen</h2>
         {/* MOD-320: the volume block is its own full-width block above both action groups */}
-        <div className="mb-4 flex flex-wrap items-end gap-4" data-testid="volume-control">
+        <div className="mb-4 flex flex-wrap items-end gap-2" data-testid="volume-control">
           <div>
             <label className="text-sm" htmlFor="volume-channel">Lautstärke-Kanal:</label>
             <Select
@@ -239,10 +251,10 @@ export function MonitoringAdmin() {
             />
           </div>
         </div>
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-2 md:grid-cols-2">
           <div data-testid="actions-webapi" className={webApiOnline ? "" : "opacity-40"}>
             <h3 className="mb-1 font-semibold">Web API</h3>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-2">
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/play", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-play">Play</Button>
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/pause", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-pause">Pause</Button>
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/start_playlist", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-start">Playlist starten</Button>
@@ -251,7 +263,7 @@ export function MonitoringAdmin() {
           </div>
           <div data-testid="actions-daemon" className={daemonOnline ? "" : "opacity-40"}>
             <h3 className="mb-1 font-semibold">Daemon</h3>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-2">
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/play` })} disabled={!daemonOnline} testId="daemon-play">Play</Button>
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/pause` })} disabled={!daemonOnline} testId="daemon-pause">Pause</Button>
               {/* MOD-351: no URI from the frontend - the backend resolves the active event's playlist */}

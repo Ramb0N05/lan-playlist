@@ -15,6 +15,7 @@ export interface PublicStatus {
     source: "daemon" | "web_api";
     track_id: string | null;
     cover_url: string | null;
+    queue_state: "ok" | "foreign_playlist" | "manual_queue" | "unknown";
   } | null;
   queue: {
     position: number;
@@ -115,7 +116,7 @@ export interface AuditEntry {
 
 export interface MonitoringStatus {
   watchdog: { ts?: string; warnings: { code: string; message: string }[]; playing?: boolean; current_track?: string | null; volume_percent?: number | null; progress_ms?: number };
-  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean };
+  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean; queue_state?: "ok" | "foreign_playlist" | "manual_queue" | "unknown"; added_by?: string | null };
   devices: {
     id: number;
     name: string;

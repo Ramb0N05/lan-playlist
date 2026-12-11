@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { STATUS_POLL_INTERVAL_MS, usePlaybackProgress, usePollingQuery } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { SpotifyAttribution, SunriseAttribution } from "../components/Attribution";
+import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -60,29 +61,25 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
             <div>Veranstaltung: {s.event.name}</div>
             {s.current ? (
               <div data-testid="current-song">
-                {s.current.is_playing ? "Läuft gerade" : "Pausiert"}: {s.current.title} – {s.current.artist}
-                {s.current.added_by ? ` (von ${s.current.added_by})` : ""}
-                {s.current.paused && (
-                  <span data-testid="paused-marker" className="ml-1 rounded bg-amber-800 px-1 text-xs">
-                    pausiert
-                  </span>
-                )}
-                {" · "}
-                <span data-testid="current-progress">
-                  {formatDuration(progressMs)} von {formatDuration(s.current.duration_ms)}
-                </span>
-                {s.active_device_name && (
-                  <span data-testid="current-device"> · auf „{s.active_device_name}“</span>
-                )}
+                {/* MOD-365: shared line, identical to the monitoring page */}
+                <CurrentSongLine
+                  title={s.current.title}
+                  artist={s.current.artist}
+                  addedBy={s.current.added_by}
+                  isPlaying={s.current.is_playing}
+                  paused={s.current.paused}
+                  progressMs={progressMs}
+                  durationMs={s.current.duration_ms}
+                  deviceName={s.active_device_name}
+                />
               </div>
             ) : (
-              <div>Zurzeit läuft kein Song.</div>
-            )}
-            {s.foreign_context && (
-              <div className="text-amber-400" data-testid="foreign-context-warning">
-                Hinweis: Es wird gerade eine fremde Playlist abgespielt (nicht die Veranstaltungs-Playlist).
+              <div data-testid="current-song">
+                <CurrentSongLine title={null} artist={null} addedBy={null} isPlaying={false} paused={false} progressMs={0} durationMs={0} deviceName={null} />
               </div>
             )}
+            {/* MOD-364: same queue-state hint logic as the monitoring page */}
+            <QueueStateHint state={s.current?.queue_state} hasTrack={!!s.current} />
             <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
             <div>
               Nächster Reset (Sonnenaufgang):{" "}
