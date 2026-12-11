@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     # direct /callback flow instead of the manual copy-back)
     spotify_redirect_uris: str = ""
 
-    watchdog_interval_sec: int = 60  # NFR-005
+    watchdog_interval_sec: int = 60  # NFR-005 (clamped to >= 1s at scheduler setup)
     heartbeat_expected_interval_sec: int = 30  # NFR-006
 
     database_url: str = "sqlite:///./data/app.db"
