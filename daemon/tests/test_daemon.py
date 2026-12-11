@@ -118,7 +118,7 @@ def test_unknown_command_rejected(listener_client):
 
 
 def test_supervision_restarts_client_when_configured(monkeypatch):
-    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: False)
     started = {"n": 0}
 
     def fake_start(path, uri=None):
@@ -133,7 +133,7 @@ def test_supervision_restarts_client_when_configured(monkeypatch):
 
 
 def test_supervision_leaves_client_stopped_without_flag(monkeypatch):
-    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: False)
     monkeypatch.setattr(supervisor, "start_client", lambda *a, **k: False)
     config = FakeConfig()
     config.restart_on_exit = False
@@ -221,7 +221,7 @@ def test_open_playlist_routes_uri_to_running_client(monkeypatch):
 
     monkeypatch.setattr(session.sys, "platform", "linux")
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/Xauthority"})  # no real loginctl
-    monkeypatch.setattr(supervisor, "spotify_running", lambda: True)
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: True)
     calls = []
 
     class FakePopen:
@@ -242,7 +242,7 @@ def test_open_playlist_starts_client_when_not_running(monkeypatch):
 
     monkeypatch.setattr(session.sys, "platform", "linux")
     monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/Xauthority"})
-    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: False)
     started = {}
 
     def fake_start(path, uri=None):
@@ -1258,7 +1258,7 @@ def test_supervise_tick_throttles_after_two_immediate_crashes(monkeypatch):
 
     supervisor._reset_throttle()
     supervisor._last_start_ok_at = None
-    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: False)
     starts = {"n": 0}
 
     def fake_start(path, uri=None):
@@ -1281,7 +1281,7 @@ def test_supervise_tick_throttles_after_two_same_start_errors(monkeypatch):
 
     supervisor._reset_throttle()
     supervisor._last_start_ok_at = None
-    monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: False)
     starts = {"n": 0}
 
     def fake_start(path, uri=None):
@@ -2153,3 +2153,60 @@ def test_linux_get_state_includes_duration_ms_from_mpris_length(monkeypatch):
     _patch_run(monkeypatch, {"busctl": FakeProc(0, "x 5000000")})
     state = control.get_state()
     assert state["duration_ms"] == 200000  # MOD-353: mpris:length microseconds -> ms
+
+
+# --- MOD-360: robust client detection (name / exe / cmdline basename) ---
+
+
+class FakeProcInfo:
+    def __init__(self, info):
+        self.info = info
+
+
+def _patch_process_iter(monkeypatch, procs):
+    monkeypatch.setattr(supervisor.psutil, "process_iter", lambda attrs=None: [FakeProcInfo(p) for p in procs])
+
+
+def test_spotify_running_matches_process_name(monkeypatch):
+    _patch_process_iter(monkeypatch, [{"name": "Spotify", "exe": None, "cmdline": None}])
+    assert supervisor.spotify_running() is True
+
+
+def test_spotify_running_matches_exe_basename_of_configured_path(monkeypatch):
+    # e.g. wrapper installs: configured /usr/bin/spotify-launcher, real process exe differs
+    _patch_process_iter(monkeypatch, [{"name": "spotify-launcher", "exe": "/usr/bin/spotify-launcher", "cmdline": ["/usr/bin/spotify-launcher"]}])
+    assert supervisor.spotify_running("/usr/bin/spotify-launcher") is True
+    _patch_process_iter(monkeypatch, [{"name": "wrapper", "exe": None, "cmdline": ["/opt/spotify/spotify", "--flag"]}])
+    assert supervisor.spotify_running("/opt/spotify/spotify") is True  # cmdline basename matches too
+
+
+def test_spotify_running_matches_cmdline_basename_and_windows_exe(monkeypatch):
+    _patch_process_iter(monkeypatch, [{"name": "app", "exe": r"C:\Apps\Spotify\Spotify.exe", "cmdline": [r"C:\Apps\Spotify\Spotify.exe"]}])
+    assert supervisor.spotify_running() is True  # spotify.exe in default names
+    _patch_process_iter(monkeypatch, [{"name": "wrapper", "exe": None, "cmdline": ["/snap/bin/spotify", "--foo"]}])
+    assert supervisor.spotify_running("/snap/bin/spotify") is True
+
+
+def test_spotify_running_false_logs_throttled_diagnostic(monkeypatch, caplog):
+    supervisor._last_diag_log_at = -9999.0  # force the diagnostic line
+    _patch_process_iter(monkeypatch, [{"name": "bash", "exe": "/usr/bin/bash", "cmdline": ["/usr/bin/bash"]}])
+    with caplog.at_level("WARNING", logger="daemon.supervisor"):
+        assert supervisor.spotify_running("/usr/bin/spotify") is False
+    assert any("not recognized" in r.message and "bash" in r.message for r in caplog.records)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="daemon.supervisor"):
+        assert supervisor.spotify_running("/usr/bin/spotify") is False
+    assert not any("not recognized" in r.message for r in caplog.records)  # throttled
+
+
+def test_supervise_tick_passes_configured_exe_path(monkeypatch):
+    seen = {}
+
+    def fake_running(executable_path=None):
+        seen["path"] = executable_path
+        return True
+
+    monkeypatch.setattr(supervisor, "spotify_running", fake_running)
+    cfg = FakeConfig()
+    assert supervisor.supervise_tick(cfg) == "running"
+    assert seen["path"] == "/usr/bin/spotify"
