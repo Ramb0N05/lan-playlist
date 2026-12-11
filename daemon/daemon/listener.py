@@ -9,10 +9,11 @@ Command protocol (JSON over HTTP, also documented in README):
   POST /command  {"command": "play", "args": {...}}
   -> {"ok": true, "state": {...}}  or  {"ok": false, "error": {...}}
 
-Commands: play, pause, volume (args {"percent": 0-100}, OS mixer axis),
-spotify_volume (args {"percent": 0-100}, client-internal Spotify volume;
-on platforms without a supported mechanism the answer is
-{"ok": false, "error": {"code": "unsupported_platform"}}),
+Commands: play, pause, volume (args {"percent": 0-100}, Spotify stream axis:
+pactl sink-input on Linux, per-app CoreAudio session on Windows),
+device_volume (args {"percent": 0-100}, default output device axis:
+pactl set-sink-volume of the default sink on Linux, IAudioEndpointVolume of
+the default render endpoint on Windows),
 open_playlist (args {"playlist_uri": "spotify:playlist:{id}"}),
 client_start (args {"playlist_uri": ...}), client_restart,
 list_devices (response: device array with default marking),
@@ -34,7 +35,7 @@ from .version import get_version
 logger = logging.getLogger(__name__)
 
 ALLOWED_COMMANDS = {
-    "play", "pause", "volume", "spotify_volume", "open_playlist",
+    "play", "pause", "volume", "device_volume", "open_playlist",
     "client_start", "client_restart", "list_devices", "set_device",
 }
 
@@ -90,19 +91,16 @@ def create_listener(config, control, devices) -> FastAPI:
                 ok = control.play()
             elif cmd == "pause":
                 ok = control.pause()
-            elif cmd == "volume":
-                result = control.set_volume(int(args.get("percent", 50)))
+            elif cmd in ("volume", "device_volume"):
+                fn = control.set_volume if cmd == "volume" else control.set_device_volume
+                result = fn(int(args.get("percent", 50)))
                 if isinstance(result, dict):
-                    # MOD-120 (Linux): {"ok": ..., "error": {"code": "no_audio_server"|"no_sink_input"}}
+                    # MOD-120/MOD-310 (Linux): {"ok": ..., "error": {"code": "no_audio_server"|"no_sink_input"|...}}
                     ok = bool(result.get("ok"))
                     if not ok:
-                        return {"ok": False, "error": result.get("error") or {"code": "command_failed", "message": "volume failed"}, "state": control.get_state() if hasattr(control, "get_state") else {}}
+                        return {"ok": False, "error": result.get("error") or {"code": "command_failed", "message": f"{cmd} failed"}, "state": control.get_state() if hasattr(control, "get_state") else {}}
                 else:
                     ok = bool(result)
-            elif cmd == "spotify_volume":
-                if not getattr(control, "SPOTIFY_VOLUME_SUPPORTED", False):
-                    return {"ok": False, "error": {"code": "unsupported_platform", "message": "client-internal Spotify volume is not supported on this platform"}}
-                ok = control.set_spotify_volume(int(args.get("percent", 50)))
             elif cmd == "open_playlist":
                 uri = args.get("playlist_uri")
                 ok = _open_playlist(config, uri)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 
 logger = logging.getLogger(__name__)
@@ -20,21 +21,81 @@ def _safe(fn, fallback):
         return fallback
 
 
+def _parse_sinks(full_output: str) -> list[dict]:
+    """MOD-330: parse the full `pactl list sinks` output block-wise. Each sink
+    block starts with "Sink #<index>" and carries "Name:" plus a Properties
+    section with device.product.name / device.profile.description /
+    device.description (standard PulseAudio device properties, also present
+    under PipeWire's pulse server). Display name template:
+    "{device.product.name} {device.profile.description}"; if either property
+    is missing the chain falls back to device.description, then the sink name.
+    The id is the stable sink name (not the volatile index) - pactl
+    set-default-sink accepts the symbolic name."""
+    devices: list[dict] = []
+    current: dict | None = None
+    in_properties = False
+
+    def _flush() -> None:
+        nonlocal current
+        if current is None:
+            return
+        name = current.get("name", "")
+        product = current.get("device.product.name")
+        profile = current.get("device.profile.description")
+        if product and profile:
+            display = f"{product} {profile}"
+        elif current.get("device.description"):
+            display = current["device.description"]
+        else:
+            display = name
+        devices.append({"id": name, "name": display, "is_default": False, "_sink_name": name})
+        current = None
+
+    for line in full_output.splitlines():
+        if line.startswith("Sink #"):
+            _flush()
+            current = {}
+            in_properties = False
+            continue
+        if current is None:
+            continue
+        stripped = line.strip()
+        if stripped == "Properties:":
+            in_properties = True
+            continue
+        if in_properties and stripped and " = " not in stripped:
+            # property lines always look like `key = "value"`; anything else ends the section
+            in_properties = False
+        m = re.match(r"Name:\s*(.+)$", stripped)
+        if m:
+            current["name"] = m.group(1).strip()
+            continue
+        if in_properties:
+            m = re.match(r'([a-z0-9_.]+)\s*=\s*"([^"]*)"', stripped)
+            if m:
+                current[m.group(1)] = m.group(2)
+    _flush()
+    return devices
+
+
 def list_devices() -> list[dict]:
-    """pactl list short sinks with the current default sink marked. Never raises:
-    without PulseAudio/PipeWire an empty list is returned."""
+    """Full `pactl list sinks` parse: id = stable sink name, name = friendly
+    display name, is_default from `pactl get-default-sink`. Never raises:
+    without PulseAudio/PipeWire an empty list is returned.
+    Sources: pactl(1) list/get-default-sink/set-default-sink
+    https://man.archlinux.org/man/pactl.1 ; PipeWire pactl compatibility
+    https://docs.pipewire.org/page_module_protocol_pulse.html"""
 
     def _do() -> list[dict]:
-        devices: list[dict] = []
         default = ""
         try:
             default = _pactl("get-default-sink").strip()
         except Exception:
             pass
-        for line in _pactl("list", "short", "sinks").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 2:
-                devices.append({"id": parts[0], "name": parts[1], "is_default": parts[1] == default})
+        devices = _parse_sinks(_pactl("list", "sinks"))
+        for d in devices:
+            d["is_default"] = d["_sink_name"] == default
+            del d["_sink_name"]
         return devices
 
     return _safe(_do, [])

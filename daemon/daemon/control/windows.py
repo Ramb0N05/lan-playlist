@@ -10,10 +10,7 @@ logger = logging.getLogger(__name__)
 VK_MEDIA_PLAY_PAUSE = 0xB3
 VK_MEDIA_NEXT_TRACK = 0xB0
 
-# MOD-020: on Windows the Spotify desktop app's own volume is its CoreAudio
-# per-app session volume (ISimpleAudioVolume of spotify.exe), so the
-# client-internal axis is supported here
-SPOTIFY_VOLUME_SUPPORTED = True
+
 
 
 def _send_input_key(vk: int) -> bool:
@@ -68,21 +65,23 @@ def set_volume(percent: int) -> bool:
     return False
 
 
-def set_spotify_volume(percent: int) -> bool:
-    """MOD-020: set the client-internal Spotify volume via the per-app CoreAudio
-    session volume of spotify.exe (ISimpleAudioVolume), the same control the
-    in-app volume slider drives on the Windows desktop client."""
-    from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
+def set_device_volume(percent: int) -> bool:
+    """MOD-310: set the volume of the default render endpoint (standard audio
+    device) via pycaw: AudioUtilities.GetSpeakers() returns the default
+    speakers device and its EndpointVolume is the IAudioEndpointVolume of that
+    endpoint; SetMasterVolumeLevelScalar takes a 0.0..1.0 scalar.
+    Source: pycaw README/API docs https://andremiras.github.io/pycaw/ and
+    https://github.com/AndreMiras/pycaw"""
+    from pycaw.pycaw import AudioUtilities
 
-    sessions = AudioUtilities.GetProcessSessions()
-    for session in sessions:
-        process = session.Process
-        if process and process.name().lower() == "spotify.exe":
-            volume = session._ctl.QueryInterface(ISimpleAudioVolume)
-            volume.SetMasterVolumeLevelScalar(max(0.0, min(1.0, percent / 100.0)), None)
-            return True
-    logger.warning("no spotify audio session found for spotify_volume")
-    return False
+    try:
+        device = AudioUtilities.GetSpeakers()
+        volume = device.EndpointVolume
+        volume.SetMasterVolumeLevelScalar(max(0.0, min(1.0, percent / 100.0)), None)
+        return True
+    except Exception as exc:
+        logger.warning("set_device_volume failed: %s", exc)
+        return False
 
 
 def get_state() -> dict:
