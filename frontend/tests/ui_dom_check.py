@@ -385,6 +385,8 @@ def main() -> int:
             {"source": "window.__posts = []; const of = window.fetch; window.fetch = (...a) => { if (String(a[0]).includes('/api/admin/playback/')) window.__posts.push(String(a[0]) + ' ' + (a[1] && a[1].body ? String(a[1].body) : '')); return of(...a); };"},
         )
         driver.get(BACKEND_URL + "/")  # reload so the fetch hook is installed before the app runs
+        driver.delete_all_cookies()  # drop the previous admin session so the login button shows
+        driver.get(BACKEND_URL)
         time.sleep(1.5)
         has("login-button").click()
         time.sleep(0.5)
