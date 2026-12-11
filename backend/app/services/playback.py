@@ -156,7 +156,11 @@ async def webapi_action(db: Session, action: str, spotify_client, actor_id: int 
 
 
 async def daemon_action(db: Session, device_id: int, action: str, actor_id: int | None, args: dict | None = None) -> dict:
-    """Forward a command to the daemon listener with the device token (ANF-106)."""
+    """Forward a command to the daemon listener with the device token (ANF-106).
+
+    MOD-351: open_playlist gets the real URI of the active event's playlist here
+    (spotify:playlist:{event.active_playlist_id}); the frontend never sends a URI.
+    """
     device = db.get(PlaybackDevice, device_id)
     if device is None:
         return {"ok": False, "error": {"code": "no_device", "message": "Gerät unbekannt"}}
@@ -166,6 +170,13 @@ async def daemon_action(db: Session, device_id: int, action: str, actor_id: int 
     plain = get_runtime_token(db, device_id)
     if not plain:
         return {"ok": False, "error": {"code": "no_token", "message": "Kein Device-Token vorhanden (Token rotieren)"}}
+    args = dict(args or {})
+    if action == "open_playlist":
+        # MOD-351: resolve the active event's playlist server-side; defined error without an event
+        event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        if event is None:
+            return {"ok": False, "error": {"code": "no_event", "message": "Kein aktives Event"}}
+        args["playlist_uri"] = f"spotify:playlist:{event.active_playlist_id}"
     host, _, port = device.listener_address.partition(":")
     url = f"http://{host}:{port}/command"
     async with httpx.AsyncClient(timeout=10.0) as client:

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -258,3 +258,258 @@ def test_daemon_route_rejects_unknown_action(client, mdb):
     _login_admin(client)
     r = client.post("/api/admin/playback/daemon/1/not_a_command", json={})
     assert r.status_code == 422
+
+
+# --- MOD-351: open_playlist resolves the active event's playlist server-side ---
+
+
+def _device_with_token(mdb):
+    device = PlaybackDevice(
+        name="pc", device_token_hash=playback_svc.hash_token("tok"),
+        last_seen=to_iso(datetime.now(timezone.utc)), listener_address="10.0.0.9:9753",
+        spotify_process_status="running", restart_on_exit=1, created_at=to_iso(datetime.now(timezone.utc)),
+    )
+    mdb.add(device)
+    mdb.commit()
+    playback_svc.remember_device_token(device.id, "tok")
+    return device
+
+
+class _FakeDaemonResponse:
+    status_code = 200
+
+    def __init__(self, payload):
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+def _patch_daemon_http(monkeypatch, captured, payload):
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["json"] = json
+            return _FakeDaemonResponse(payload)
+
+    import app.services.playback as pb
+
+    monkeypatch.setattr(pb.httpx, "AsyncClient", FakeClient)
+
+
+def test_open_playlist_sends_active_event_playlist_uri(client, mdb, monkeypatch):
+    device = _device_with_token(mdb)
+    captured = {}
+    _patch_daemon_http(monkeypatch, captured, {"ok": True, "state": {}})
+    _login_admin(client)
+    r = client.post(f"/api/admin/playback/daemon/{device.id}/open_playlist", json={})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    # MOD-351: the real event playlist URI, not a frontend placeholder
+    assert captured["json"] == {"command": "open_playlist", "args": {"playlist_uri": "spotify:playlist:pl1"}}
+
+
+def test_open_playlist_without_active_event_returns_no_event(client, mdb, monkeypatch):
+    from app.models import Event
+
+    device = _device_with_token(mdb)
+    event = mdb.execute(select(Event)).scalars().first()
+    event.status = "finished"
+    mdb.commit()
+    captured = {}
+    _patch_daemon_http(monkeypatch, captured, {"ok": True, "state": {}})
+    _login_admin(client)
+    r = client.post(f"/api/admin/playback/daemon/{device.id}/open_playlist", json={})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False and body["error"]["code"] == "no_event"
+    assert "aktives Event" in body["error"]["message"]
+    assert "json" not in captured  # nothing forwarded to the daemon
+
+
+def test_daemon_route_whitelists_read_only_volume_commands(client, mdb, monkeypatch):
+    device = _device_with_token(mdb)
+    captured = {}
+    _patch_daemon_http(monkeypatch, captured, {"ok": True, "state": {"percent": 33}})
+    _login_admin(client)
+    for action in ("get_volume", "get_device_volume"):
+        r = client.post(f"/api/admin/playback/daemon/{device.id}/{action}", json={})
+        assert r.status_code == 200, action
+        assert captured["json"] == {"command": action, "args": {}}
+        assert r.json()["state"]["percent"] == 33
+
+
+# --- MOD-352: list_devices/set_device responses update last_report_json ---
+
+
+def test_set_device_response_updates_stored_devices_and_default(client, mdb, monkeypatch):
+    device = _device_with_token(mdb)
+    payload = {"ok": True, "state": {"devices": [
+        {"id": "d1", "name": "Alt", "is_default": False},
+        {"id": "d2", "name": "Neu", "is_default": True},
+    ]}}
+    _patch_daemon_http(monkeypatch, {}, payload)
+    _login_admin(client)
+    r = client.post(f"/api/admin/playback/daemon/{device.id}/set_device", json={"args": {"device_id": "d2"}})
+    assert r.json()["ok"] is True
+    report = json.loads(mdb.get(PlaybackDevice, device.id).last_report_json)
+    assert report["audio_devices"][1]["id"] == "d2"
+    assert report["default_device"] == "d2"  # "(Standard)" marker + reload preselect
+    mon = client.get("/api/admin/playback/status").json()
+    assert mon["devices"][0]["default_device"] == "d2"
+    assert mon["devices"][0]["audio_devices"][1]["is_default"] is True
+
+
+# --- MOD-353: duration fallback chain on the public status ---
+
+
+def test_public_status_duration_from_daemon_report_without_song_match(client, mdb):
+    # daemon reports a song that is not in the event queue; duration comes from mpris:length
+    _seed_device(mdb, {"playing": True, "title": "Externer Song", "artist": "Jemand", "position_ms": 5, "duration_ms": 123456}, age_sec=1)
+    pub = client.get("/api/public/status").json()
+    assert pub["current"]["title"] == "Externer Song"
+    assert pub["current"]["duration_ms"] == 123456  # not 0
+
+
+def test_resolve_current_track_fetches_api_exactly_once_on_cache_miss(mdb, monkeypatch):
+    import asyncio
+
+    from app.models import TrackCache
+    from app.services import playback as pb
+
+    calls = {"n": 0}
+
+    class FakeSpotifyClient:
+        async def get_track(self, track_id, token):
+            calls["n"] += 1
+            return {"id": track_id, "name": "Neu", "artists": [{"name": "Band"}], "duration_ms": 999000, "album": {"images": []}}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(pb, "get_valid_token", fake_token)
+    monkeypatch.setattr("app.spotify.client.SpotifyClient", FakeSpotifyClient)
+    first = asyncio.run(pb.resolve_current_track(mdb, "zz9"))
+    second = asyncio.run(pb.resolve_current_track(mdb, "zz9"))
+    assert calls["n"] == 1  # exactly one API call, then the cache serves it
+    assert first["duration_ms"] == second["duration_ms"] == 999000
+    assert mdb.get(TrackCache, "zz9") is not None
+
+
+# --- MOD-354/MOD-355: monitoring current_track duration_ms + in_queue ---
+
+
+def test_monitoring_current_track_duration_and_in_queue_matched(client, mdb):
+    _seed_song(mdb)
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000, "duration_ms": 200000}, age_sec=1)
+    _login_admin(client)
+    ct = client.get("/api/admin/playback/status").json()["current_track"]
+    assert ct["duration_ms"] == 200000  # MOD-354
+    assert ct["in_queue"] is True  # MOD-355
+
+
+def test_monitoring_manual_queue_detected_when_not_in_event_songs(client, mdb):
+    _seed_song(mdb)
+    _seed_device(mdb, {"playing": True, "title": "Manuell", "artist": "Jemand", "position_ms": 1000, "duration_ms": 5555}, age_sec=1)
+    _login_admin(client)
+    ct = client.get("/api/admin/playback/status").json()["current_track"]
+    assert ct["in_queue"] is False  # MOD-355: manually queued song
+    assert ct["duration_ms"] == 5555  # from the daemon report (no song match)
+
+
+# --- MOD-356: event list carries the cached playlist name ---
+
+
+def test_events_list_includes_playlist_name_once_then_cached(client, mdb, monkeypatch):
+    import app.routes.admin_event as admin_event_mod
+    import app.services.playback as pb
+
+    calls = {"n": 0}
+
+    class FakeSpotifyClient:
+        async def get_playlist(self, playlist_id, token, offset=0, limit=100):
+            calls["n"] += 1
+            return {"id": playlist_id, "name": "Party-Playlist"}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(pb, "get_valid_token", fake_token)
+    monkeypatch.setattr(admin_event_mod, "SpotifyClient", FakeSpotifyClient)
+    _login_admin(client)
+    r1 = client.get("/api/admin/events")
+    assert r1.status_code == 200
+    assert r1.json()["events"][0]["active_playlist_name"] == "Party-Playlist"
+    assert calls["n"] == 1
+    r2 = client.get("/api/admin/events")
+    assert r2.json()["events"][0]["active_playlist_name"] == "Party-Playlist"
+    assert calls["n"] == 1  # cached in AppSetting, no repeated Spotify call
+    assert mdb.get(AppSetting, "playlist_name_pl1").value == "Party-Playlist"
+
+
+def test_events_list_playlist_name_falls_back_to_none_without_token(client, mdb, monkeypatch):
+    import app.services.playback as pb
+
+    async def no_token(db, account, client=None):
+        return None
+
+    monkeypatch.setattr(pb, "get_valid_token", no_token)
+    _login_admin(client)
+    r = client.get("/api/admin/events")
+    assert r.status_code == 200
+    assert r.json()["events"][0]["active_playlist_name"] is None  # UI falls back to the id
+
+
+# --- MOD-357: heartbeat song change triggers an immediate watchdog tick ---
+
+
+def test_heartbeat_song_change_triggers_immediate_watchdog_tick(client, mdb, monkeypatch):
+    from app.scheduler import jobs
+
+    triggered = {"n": 0}
+    monkeypatch.setattr(jobs, "request_watchdog_tick", lambda: triggered.__setitem__("n", triggered["n"] + 1) or True)
+    device = PlaybackDevice(name="pc", device_token_hash=playback_svc.hash_token("tok"), created_at=to_iso(datetime.now(timezone.utc)))
+    mdb.add(device)
+    mdb.commit()
+    heavy = {"spotify_process_status": "running", "playback": {"playing": True, "title": "Song A", "artist": "X", "position_ms": 1},
+             "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}], "default_device": "d1"}
+    assert client.post("/api/device/heartbeat", json=heavy, headers={"X-Device-Token": "tok"}).status_code == 200
+    assert triggered["n"] == 1  # first report counts as a change (previous empty)
+    light = {"spotify_process_status": "running", "playback": {"playing": True, "title": "Song A", "artist": "X", "position_ms": 2}}
+    assert client.post("/api/device/heartbeat", json=light, headers={"X-Device-Token": "tok"}).status_code == 200
+    assert triggered["n"] == 1  # unchanged song -> no tick
+    changed = {"spotify_process_status": "running", "playback": {"playing": True, "title": "Song B", "artist": "X", "position_ms": 3}}
+    assert client.post("/api/device/heartbeat", json=changed, headers={"X-Device-Token": "tok"}).status_code == 200
+    assert triggered["n"] == 2  # MOD-357: song change -> immediate tick
+
+
+def test_request_watchdog_tick_runs_once_and_blocks_while_in_flight(monkeypatch):
+    import time as _time
+
+    from app.scheduler import jobs
+
+    calls = {"n": 0}
+
+    async def fake_tick(db, client, now=None):
+        calls["n"] += 1
+        _time.sleep(0.2)  # keep the tick in flight for a moment
+        return {"ts": "x", "warnings": []}
+
+    monkeypatch.setattr(jobs, "watchdog_tick", fake_tick)
+    monkeypatch.setattr(jobs, "_watchdog_trigger_enabled", True)  # undo the S-03 test stub
+    assert jobs.request_watchdog_tick() is True
+    assert jobs.request_watchdog_tick() is False  # in-flight guard: no tick pile-up
+    for _ in range(100):
+        if jobs._watchdog_trigger_lock.acquire(blocking=False):
+            jobs._watchdog_trigger_lock.release()
+            break
+        _time.sleep(0.05)
+    assert calls["n"] == 1
