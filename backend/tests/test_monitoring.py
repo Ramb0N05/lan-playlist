@@ -117,3 +117,54 @@ def test_device_token_survives_runtime_clear(mdb):
     # stored value is not plaintext
     row = mdb.get(AppSetting, f"device_token_enc_{device.id}")
     assert "plain-token-123" not in row.value
+
+
+# --- MOD-010: monitoring current track comes from the daemon-merge, not the watchdog alone ---
+
+
+def _seed_song(mdb, track_id="t1", title="Testlied", artist="K\u00fcnstler"):
+    from app.models import Song
+
+    mdb.add(Song(event_id=1, spotify_track_id=track_id, title=title, artist=artist, duration_ms=200000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    mdb.commit()
+
+
+def _seed_device(mdb, playback: dict, age_sec: float):
+    from app.models import PlaybackDevice
+
+    now = datetime.now(timezone.utc)
+    dev = PlaybackDevice(
+        name="pc", device_token_hash=playback_svc.hash_token("tok"),
+        last_seen=to_iso(now - timedelta(seconds=age_sec)),
+        spotify_process_status="running",
+        last_report_json=json.dumps({"playback": playback}, ensure_ascii=False),
+        restart_on_exit=1, listener_address="192.168.1.5:9753", created_at=to_iso(now),
+    )
+    mdb.add(dev)
+    mdb.commit()
+    return dev
+
+
+def test_monitoring_current_track_source_daemon_on_fresh_report(client, mdb):
+    _seed_song(mdb)
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "other", "progress_ms": 5, "warnings": []})))
+    mdb.commit()
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 42000}, age_sec=1)
+    _login_admin(client)
+    body = client.get("/api/admin/playback/status").json()
+    ct = body["current_track"]
+    assert ct["source"] == "daemon"  # MOD-010
+    assert ct["title"] == "Testlied" and ct["artist"] == "K\u00fcnstler" and ct["id"] == "t1"
+    assert ct["observed_at"] is not None and ct["position_ms"] == 42000 and ct["is_playing"] is True
+
+
+def test_monitoring_current_track_source_web_api_on_stale_report(client, mdb):
+    _seed_song(mdb, track_id="t9", title="Anderer", artist="Andere")
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "t9", "progress_ms": 777, "playing": True, "warnings": []})))
+    mdb.commit()
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 42000}, age_sec=600)
+    _login_admin(client)
+    body = client.get("/api/admin/playback/status").json()
+    ct = body["current_track"]
+    assert ct["source"] == "web_api"  # MOD-010
+    assert ct["id"] == "t9" and ct["title"] == "Anderer" and ct["position_ms"] == 777

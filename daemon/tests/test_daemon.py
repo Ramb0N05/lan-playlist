@@ -616,3 +616,49 @@ def test_get_state_includes_position_ms(monkeypatch):
     assert state["playing"] is True
     assert state["title"] == "Song"
     assert state["position_ms"] == 212172
+
+
+# --- MOD-010: immediate beat on artist change without title change ---
+
+
+class ArtistFlipControl:
+    """Title stays "A", artist flips from "X" to "Y" at flip_t."""
+
+    def __init__(self, clock, flip_t):
+        self.clock = clock
+        self.flip_t = flip_t
+
+    def get_state(self):
+        artist = "Y" if self.clock.t >= self.flip_t else "X"
+        return {"playing": True, "title": "A", "artist": artist, "position_ms": 1}
+
+
+async def test_immediate_beat_on_artist_change_without_title_change():
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 30.0
+    control = ArtistFlipControl(clock, flip_t=1000.4)  # artist flips 0.4 s after the first beat, title unchanged
+    sends = []
+    await _drive_loop(clock, sends, cfg, control, max_beats=2)
+    assert len(sends) == 2
+    gap = sends[1]["t"] - sends[0]["t"]
+    assert gap <= 0.75 and gap < cfg.heartbeat_interval_sec  # immediate beat, 250 ms throttle intact (MOD-010)
+    assert sends[1]["playback"]["artist"] == "Y"
+
+
+async def test_no_beat_when_only_position_changes():
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 1.0
+
+    class PosControl:
+        def __init__(self, clock):
+            self.clock = clock
+
+        def get_state(self):
+            return {"playing": True, "title": "A", "artist": "X", "position_ms": int(self.clock.t * 1000)}
+
+    sends = []
+    await _drive_loop(clock, sends, cfg, PosControl(clock), max_beats=2, max_steps=40)
+    assert len(sends) == 2
+    assert sends[1]["t"] - sends[0]["t"] >= 1.0  # position alone never triggers an immediate beat
