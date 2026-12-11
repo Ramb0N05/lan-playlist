@@ -216,11 +216,77 @@ def test_config_env_fallback_still_works(monkeypatch):
     assert cfg.device_token == "env-token"
 
 
-def test_open_playlist_routes_uri_to_running_client(monkeypatch):
-    from daemon import listener, session, supervisor
+class FakeControlOpenUri:
+    """MOD-370: records open_uri calls; get_state reports playing after a successful open."""
 
-    monkeypatch.setattr(session.sys, "platform", "linux")
-    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/Xauthority"})  # no real loginctl
+    def __init__(self, fail_for=()):
+        self.opened = []
+        self.fail_for = set(fail_for)
+        self.played = 0
+
+    def open_uri(self, uri):
+        self.opened.append(uri)
+        return uri not in self.fail_for
+
+    def get_state(self):
+        return {"playing": True, "title": "Song", "artist": "A", "position_ms": 0}
+
+    def play(self):
+        self.played += 1
+        return True
+
+
+def test_open_playlist_uses_mpris_openuri_track_context_on_linux(monkeypatch):
+    from daemon import listener, supervisor
+
+    monkeypatch.setattr(listener.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: True)
+    monkeypatch.setattr(listener.time, "sleep", lambda s: None)
+    ctl = FakeControlOpenUri()
+    cfg = FakeConfig()
+    ok, err = listener._open_playlist(cfg, ctl, "spotify:playlist:abc", "spotify:track:t1?context=spotify:playlist:abc")
+    assert (ok, err) == (True, None)
+    assert ctl.opened == ["spotify:track:t1?context=spotify:playlist:abc"]
+
+
+def test_open_playlist_falls_back_to_plain_playlist_uri(monkeypatch):
+    from daemon import listener, supervisor
+
+    monkeypatch.setattr(listener.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: True)
+    monkeypatch.setattr(listener.time, "sleep", lambda s: None)
+    track_uri = "spotify:track:t1?context=spotify:playlist:abc"
+    ctl = FakeControlOpenUri(fail_for={track_uri})
+    cfg = FakeConfig()
+    ok, err = listener._open_playlist(cfg, ctl, "spotify:playlist:abc", track_uri)
+    assert (ok, err) == (True, None)
+    assert ctl.opened == [track_uri, "spotify:playlist:abc"]
+    assert ctl.played == 1  # Play after the plain playlist OpenUri
+
+
+def test_open_playlist_open_uri_failure_returns_error_code(monkeypatch):
+    from daemon import listener, supervisor
+
+    monkeypatch.setattr(listener.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: True)
+    monkeypatch.setattr(listener.time, "sleep", lambda s: None)
+    ctl = FakeControlOpenUri(fail_for={"spotify:playlist:abc", "spotify:track:t1?context=spotify:playlist:abc"})
+    cfg = FakeConfig()
+    ok, err = listener._open_playlist(cfg, ctl, "spotify:playlist:abc", "spotify:track:t1?context=spotify:playlist:abc")
+    assert ok is False and err == "open_uri_failed"
+
+
+def test_open_playlist_no_uri(monkeypatch):
+    from daemon import listener
+
+    cfg = FakeConfig()
+    assert listener._open_playlist(cfg, FakeControlOpenUri(), None) == (False, "no_uri")
+
+
+def test_open_playlist_windows_hands_uri_to_running_client(monkeypatch):
+    from daemon import listener, supervisor
+
+    monkeypatch.setattr(listener.sys, "platform", "win32")
     monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: True)
     calls = []
 
@@ -232,16 +298,16 @@ def test_open_playlist_routes_uri_to_running_client(monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
     cfg = FakeConfig()
-    cfg.spotify_executable_path = "/usr/bin/spotify"
-    assert listener._open_playlist(cfg, "spotify:playlist:abc") is True
-    assert calls == [["/usr/bin/spotify", "spotify:playlist:abc"]]
+    cfg.spotify_executable_path = r"C:\Apps\Spotify\Spotify.exe"
+    ok, err = listener._open_playlist(cfg, FakeControlOpenUri(), "spotify:playlist:abc")
+    assert (ok, err) == (True, None)
+    assert calls == [[r"C:\Apps\Spotify\Spotify.exe", "spotify:playlist:abc"]]
 
 
 def test_open_playlist_starts_client_when_not_running(monkeypatch):
-    from daemon import listener, session, supervisor
+    from daemon import listener, supervisor
 
-    monkeypatch.setattr(session.sys, "platform", "linux")
-    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/Xauthority"})
+    monkeypatch.setattr(listener.sys, "platform", "linux")
     monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: False)
     started = {}
 
@@ -251,8 +317,34 @@ def test_open_playlist_starts_client_when_not_running(monkeypatch):
 
     monkeypatch.setattr(supervisor, "start_client", fake_start)
     cfg = FakeConfig()
-    assert listener._open_playlist(cfg, "spotify:playlist:abc") is True
+    ok, err = listener._open_playlist(cfg, FakeControlOpenUri(), "spotify:playlist:abc")
+    assert (ok, err) == (True, None)
     assert started["uri"] == "spotify:playlist:abc"
+
+
+def test_open_playlist_no_active_session_error_code(monkeypatch):
+    from daemon import listener, supervisor
+
+    monkeypatch.setattr(listener.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor, "spotify_running", lambda *a, **k: False)
+
+    def fake_start(path, uri=None):
+        supervisor.last_start_error = "no_active_session"
+        return False
+
+    monkeypatch.setattr(supervisor, "start_client", fake_start)
+    cfg = FakeConfig()
+    ok, err = listener._open_playlist(cfg, FakeControlOpenUri(), "spotify:playlist:abc")
+    assert ok is False and err == "no_active_session"
+
+
+def test_linux_open_uri_cli_stage_signatures():
+    from daemon.control import linux as control
+
+    stages = dict(control._cli_open_uri_stages("spotify:playlist:x"))
+    assert stages["busctl"][-2:] == ("s", "spotify:playlist:x")
+    assert stages["gdbus"][-1] == "spotify:playlist:x"
+    assert stages["dbus-send"][-1] == "string:spotify:playlist:x"
 
 
 def test_version_read_only_from_version_file():
@@ -2210,3 +2302,20 @@ def test_supervise_tick_passes_configured_exe_path(monkeypatch):
     cfg = FakeConfig()
     assert supervisor.supervise_tick(cfg) == "running"
     assert seen["path"] == "/usr/bin/spotify"
+
+
+# --- MOD-362: heartbeat HTTP request lines must not flood the daemon log ---
+
+
+def test_heartbeat_http_loggers_silenced_to_warning():
+    import logging
+
+    from daemon.main import silence_heartbeat_http_logging
+
+    silence_heartbeat_http_logging()
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+    # warnings/errors still propagate (level allows them, root handler at INFO transports them)
+    assert logging.getLogger("httpx").isEnabledFor(logging.WARNING)
+    assert logging.getLogger("httpx").isEnabledFor(logging.ERROR)
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
