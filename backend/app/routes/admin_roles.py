@@ -64,7 +64,7 @@ def create_role(payload: dict, db: Session = Depends(get_db), admin: User = Depe
     db.add(role)
     if payload.get("is_default"):
         _set_default(db, name)
-    audit.log_action(db, "config_change", {"role_created": name}, actor_user_id=admin.id)
+    audit.log_action(db, "config_change", {"role_created": name, "key": "role", "old_value": None, "new_value": name}, actor_user_id=admin.id)  # MOD-140
     db.commit()
     return _serialize(role)
 
@@ -82,7 +82,7 @@ def update_role(name: str, payload: dict, db: Session = Depends(get_db), admin: 
             role.permissions = json.dumps({p: bool(payload["permissions"].get(p)) for p in PERMISSIONS})
         if payload.get("is_default"):
             _set_default(db, name)
-    audit.log_action(db, "config_change", {"role_updated": name}, actor_user_id=admin.id)
+    audit.log_action(db, "config_change", {"role_updated": name, "key": "role", "old_value": name, "new_value": name}, actor_user_id=admin.id)  # MOD-140
     db.commit()
     return _serialize(role)
 
@@ -99,7 +99,7 @@ def delete_role(name: str, db: Session = Depends(get_db), admin: User = Depends(
     users_with_role = db.execute(select(User).where(User.role == name)).first()
     if users_with_role:
         raise HTTPException(409, {"error": {"code": "in_use", "message": "Rolle wird noch von Nutzern verwendet"}})
-    audit.log_action(db, "config_change", {"role_deleted": name}, actor_user_id=admin.id)
+    audit.log_action(db, "config_change", {"role_deleted": name, "key": "role", "old_value": name, "new_value": None}, actor_user_id=admin.id)  # MOD-140
     db.delete(role)
     db.commit()
     return {"ok": True}

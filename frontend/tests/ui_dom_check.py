@@ -89,8 +89,10 @@ def seed() -> None:
     db.add(AppSetting(key="watchdog_last", value='{"ts":"%s","warnings":[],"playing":true,"paused":false,"current_track":"t1","progress_ms":1000}' % to_iso(now)))
     from app.services import audit
 
-    audit.log_action(db, "song_add", {"event_id": event.id, "song_id": 1, "spotify_track_id": "t1"}, actor_user_id=user.id, spotify_snapshot_id="snap1")
-    audit.log_action(db, "config_change", {"event_id": event.id}, actor_user_id=admin.id)
+    audit.log_action(db, "song_add", {"event_id": event.id, "song_id": 1, "spotify_track_id": "t1", "title": "Testlied", "artist": "Künstler", "added_by_user_id": user.id, "added_by": "bob"}, actor_user_id=user.id, spotify_snapshot_id="snap1")
+    audit.log_action(db, "song_add", {"event_id": event.id, "song_id": 2, "spotify_track_id": "t2", "title": "Adminsong", "artist": "Admin-Band", "added_by_user_id": None, "added_by": None}, actor_user_id=admin.id)
+    audit.log_action(db, "config_change", {"event_id": event.id, "key": "name", "old_value": "Alt", "new_value": "Probelauf"}, actor_user_id=admin.id)
+    audit.log_action(db, "playback_command", {"channel": "daemon", "device_id": 1, "action": "volume", "args": {"percent": 30}}, actor_user_id=admin.id)
     db.commit()
     db.close()
 
@@ -375,6 +377,15 @@ def main() -> int:
             assert has("audit-admin")
             assert has("audit-filters")
             assert has("revert-1")  # song_add entry is revertible (ANF-131)
+            # MOD-140: concrete payload details rendered
+            d1 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-1']").text
+            assert "Testlied" in d1 and "Künstler" in d1 and "bob" in d1  # title, artist, user
+            d2 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-2']").text
+            assert "privilegiert" in d2  # no user assigned
+            d3 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-3']").text
+            assert "name" in d3 and "Alt" in d3 and "Probelauf" in d3  # config_change key old -> new
+            d4 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-4']").text
+            assert "volume" in d4 and "daemon" in d4  # playback_command: action, channel
 
         check("admin-audit", c_audit)
 

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Event, EventConfig, PlayHistory, Song, TrackCache, User, UserEventState
+from ..models import Event, EventConfig, PlayHistory, Song, TrackCache, User, UserEventState, display_name_of
 from ..spotify.links import LinkParseError, parse_track_link
 from ..timeutil import utcnow_iso
 from . import audit, budget
@@ -120,7 +120,14 @@ async def add_song(
     action = "song_add_override" if fired else "song_add"
     audit.log_action(
         db, action,
-        {"event_id": event.id, "song_id": None, "spotify_track_id": track_id, "user_id": user.id if user else None, "overridden_steps": fired},
+        {  # MOD-140: concrete details at write time (revert keys song_id/event_id/user_id unchanged)
+            "event_id": event.id, "song_id": None, "spotify_track_id": track_id,
+            "user_id": user.id if user else None,
+            "added_by_user_id": user.id if user else None,
+            "added_by": display_name_of(user) if user else None,
+            "title": track.title, "artist": track.artist,
+            "overridden_steps": fired,
+        },
         actor_user_id=user.id if user else None,
         spotify_snapshot_id=snapshot,
         comment=override_comment,

@@ -34,6 +34,25 @@ REVERTIBLE_ACTIONS = {
     "budget_correction", "bonus_grant", "song_assign", "song_unassign",
 }
 
+# MOD-140: secret redaction - no token/secret/password/session value may ever be
+# stored in an audit payload, returned by the audit API or written to a log line
+_SECRET_KEY_FRAGMENTS = ("token", "secret", "password", "passwd")
+_SECRET_KEY_NAMES = ("session", "session_id", "cookie")
+
+
+def _is_secret_key(key: str) -> bool:
+    k = key.lower()
+    return any(frag in k for frag in _SECRET_KEY_FRAGMENTS) or k in _SECRET_KEY_NAMES or k.endswith("_session")
+
+
+def redact_secrets(value):
+    """Deep-copy with secret-looking keys replaced by "***" (MOD-140)."""
+    if isinstance(value, dict):
+        return {k: ("***" if _is_secret_key(str(k)) else redact_secrets(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_secrets(v) for v in value]
+    return value
+
 
 def log_action(
     db: Session,
@@ -47,6 +66,7 @@ def log_action(
 ) -> AuditLog:
     if action not in ACTIONS and action != "revert":
         raise ValueError(f"unknown audit action: {action}")
+    payload = redact_secrets(payload)  # MOD-140: redact before storing AND before the log line
     entry = AuditLog(
         ts=utcnow_iso(),
         actor_user_id=actor_user_id,

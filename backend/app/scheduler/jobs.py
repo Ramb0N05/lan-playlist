@@ -88,7 +88,7 @@ def apply_due_resets(db: Session, now: datetime | None = None) -> list[int]:
                 budget.apply_reset(db, event, config, row)
                 last_applied = row.day_index
                 applied.append(row.day_index)
-                audit.log_action(db, "config_change", {"reset_day_index": row.day_index, "source": row.source}, actor_user_id=None)
+                audit.log_action(db, "config_change", {"reset_day_index": row.day_index, "source": row.source, "key": f"sunrise_applied_{event.id}", "old_value": None, "new_value": row.day_index}, actor_user_id=None)  # MOD-140
         _set_setting(db, f"sunrise_applied_{event.id}", str(last_applied))
     db.commit()
     return applied

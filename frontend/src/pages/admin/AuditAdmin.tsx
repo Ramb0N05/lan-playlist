@@ -6,6 +6,49 @@ import { usePollingQuery } from "../../hooks/polling";
 import type { AuditEntry } from "../../api/types";
 import { Button, Card, Input, Select } from "../../components/ui";
 
+// MOD-140: concrete payload details per action type (never the token for device_token_rotate).
+function PayloadDetails({ entry }: { entry: AuditEntry }) {
+  const p = (entry.payload ?? {}) as Record<string, any>;
+  if (entry.action === "playback_command") {
+    return (
+      <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+        {"Befehl: "}{p.action} · {"Kanal: "}{p.channel}
+        {p.device_id != null && <> · {"Gerät: "}{p.device_id}</>} · {"Args: "}{JSON.stringify(p.args ?? {})}
+      </span>
+    );
+  }
+  if (entry.action === "config_change") {
+    if (p.key !== undefined) {
+      return (
+        <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+          {String(p.key)}: {JSON.stringify(p.old_value)} → {JSON.stringify(p.new_value)}
+        </span>
+      );
+    }
+    const changes = (p.changes ?? p.config_changes) as Record<string, unknown> | undefined;
+    if (changes) {
+      return (
+        <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+          {Object.entries(changes).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")}
+        </span>
+      );
+    }
+    return <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>{JSON.stringify(p)}</span>;
+  }
+  if (entry.action === "song_add" || entry.action === "song_add_override") {
+    const userLabel = p.added_by ?? (p.added_by_user_id ?? p.user_id != null ? `Nutzer ${p.added_by_user_id ?? p.user_id}` : "privilegiert");
+    return (
+      <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+        {"Titel: "}{p.title ?? "–"} · {"Interpret: "}{p.artist ?? "–"} · {"Nutzer: "}{userLabel}
+      </span>
+    );
+  }
+  if (entry.action === "device_token_rotate") {
+    return <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>{"Gerät: "}{p.device_id}</span>; // never the token
+  }
+  return <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>{JSON.stringify(p)}</span>;
+}
+
 export function AuditAdmin() {
   const queryClient = useQueryClient();
   const [actionFilter, setActionFilter] = useState("");
@@ -39,9 +82,12 @@ export function AuditAdmin() {
         <ul className="space-y-1 text-sm" data-testid="audit-list">
           {entries.data?.entries?.map((e) => (
             <li key={e.id} className="flex items-center justify-between gap-2" data-testid={`audit-${e.id}`}>
-              <span>
-                {new Date(e.ts).toLocaleString("de-DE")} · {e.actor} · {e.action}
-                {e.reverted ? " · REVERTED" : ""}
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                <span>
+                  {new Date(e.ts).toLocaleString("de-DE")} · {e.actor} · {e.action}
+                  {e.reverted ? " · REVERTED" : ""}
+                </span>
+                <PayloadDetails entry={e} />
               </span>
               {e.revertible && !e.reverted && (
                 <Button variant="ghost" onClick={() => revert.mutate(e.id)} testId={`revert-${e.id}`}>
