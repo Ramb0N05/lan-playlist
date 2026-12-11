@@ -267,3 +267,75 @@ async def test_429_huge_retry_after_raises_without_sleeping(monkeypatch):
         await client.get_playlist_items("pl", "tok")
     assert calls["n"] == 1
     assert slept == []
+
+
+async def test_429_retry_path_logs_method_path_retry_after_and_reason(monkeypatch, caplog):
+    """MOD-358: the retry path must log method, path, Retry-After and the body reason."""
+    import logging
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "2"},
+                json={"error": {"status": 429, "message": "API rate limit exceeded", "reason": "rate_limited"}},
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr("app.spotify.client.asyncio.sleep", no_sleep)
+    client = make_client(handler)
+    with caplog.at_level(logging.WARNING, logger="app.spotify.client"):
+        result = await client.get_track("abc", token="tok")
+    assert result == {"ok": True}
+    msgs = [r.getMessage() for r in caplog.records if "429" in r.getMessage()]
+    assert msgs, "429 retry path must be logged"
+    assert any("GET" in m and "/tracks/abc" in m and "2.0" in m and "API rate limit exceeded" in m for m in msgs), msgs
+
+
+async def test_429_raise_path_logs_method_path_retry_after_and_reason(monkeypatch, caplog):
+    """MOD-358: the RateLimitedError raise path must be logged as well."""
+    import logging
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "30"},
+            json={"error": {"status": 429, "message": "quota exceeded for today"}},
+        )
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr("app.spotify.client.asyncio.sleep", no_sleep)
+    client = make_client(handler)
+    with caplog.at_level(logging.WARNING, logger="app.spotify.client"):
+        with pytest.raises(RateLimitedError):
+            await client.get_playlist_items("pl", "tok")
+    msgs = [r.getMessage() for r in caplog.records if "429" in r.getMessage()]
+    assert msgs, "429 raise path must be logged"
+    assert any("GET" in m and "/playlists/pl/items" in m and "30.0" in m and "quota exceeded for today" in m for m in msgs), msgs
+
+
+async def test_429_log_without_body_reason_still_logs(monkeypatch, caplog):
+    """MOD-358: a 429 without a JSON body must still log method/path/Retry-After."""
+    import logging
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "7"}, content=b"too many requests")
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr("app.spotify.client.asyncio.sleep", no_sleep)
+    client = make_client(handler)
+    with caplog.at_level(logging.WARNING, logger="app.spotify.client"):
+        with pytest.raises(RateLimitedError):
+            await client.get_track("abc", token="tok")
+    msgs = [r.getMessage() for r in caplog.records if "429" in r.getMessage()]
+    assert msgs and any("/tracks/abc" in m and "7.0" in m and "too many requests" in m for m in msgs), msgs
