@@ -115,7 +115,8 @@ device_token = "CHANGE_ME"            # from AdminUI -> Monitoring -> Device-Tok
 spotify_executable_path = "/usr/bin/spotify"
 restart_on_exit = true
 listener_port = 9753
-heartbeat_interval_sec = 30
+# heartbeat interval in seconds, float, allowed range 0.5..30 (default 1)
+heartbeat_interval_sec = 1
 TOML
     if mv "$CONFIG_FILE.tmp" "$CONFIG_FILE" 2>/dev/null; then
       echo "[install] config template written to $CONFIG_FILE - EDIT IT (app_url, device_token)"

@@ -7,6 +7,7 @@ the OS mixer axis is pactl.
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,69 @@ except ImportError:
 
 MPRIS_IFACE = "org.mpris.MediaPlayer2.Player"
 MPRIS_PATH = "/org/mpris/MediaPlayer2"
+
+# PLA-013: MPRIS Position is read via a three-stage CLI fallback chain
+# (busctl -> gdbus -> dbus-send) against the user's session bus. Output
+# formats verified against the real Spotify client (microseconds):
+#   busctl:    "x 53940000"
+#   gdbus:     "(<int64 53940000>,)"
+#   dbus-send: "variant       int64 53940000"  (whitespace varies -> regex)
+_POSITION_STAGES = (
+    (
+        "busctl",
+        ("busctl", "--user", "get-property", MPRIS_NAME, MPRIS_PATH, MPRIS_IFACE, "Position"),
+        re.compile(r"^\s*x\s+(\d+)\s*$", re.MULTILINE),
+    ),
+    (
+        "gdbus",
+        (
+            "gdbus", "call", "--session", "--dest", MPRIS_NAME,
+            "--object-path", MPRIS_PATH,
+            "--method", "org.freedesktop.DBus.Properties.Get", MPRIS_IFACE, "Position",
+        ),
+        re.compile(r"<int64\s+(\d+)\s*>"),
+    ),
+    (
+        "dbus-send",
+        (
+            "dbus-send", "--session", "--print-reply", f"--dest={MPRIS_NAME}", MPRIS_PATH,
+            "org.freedesktop.DBus.Properties.Get", f"string:{MPRIS_IFACE}", "string:Position",
+        ),
+        re.compile(r"variant\s+int64\s+(\d+)"),
+    ),
+)
+
+_position_stage_logged: set[str] = set()
+
+
+def _log_stage_skip(stage: str, reason: str) -> None:
+    if stage not in _position_stage_logged:
+        _position_stage_logged.add(stage)
+        logger.info("MPRIS Position stage %s skipped (%s), trying next stage", stage, reason)
+
+
+def read_position_ms() -> int | None:
+    """Read org.mpris.MediaPlayer2.Player.Position (microseconds) via the CLI
+    fallback chain and convert to whole milliseconds. Returns None when all
+    stages fail; never raises."""
+    for stage, cmd, pattern in _POSITION_STAGES:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        except FileNotFoundError:
+            _log_stage_skip(stage, "tool not installed")
+            continue
+        except Exception as exc:
+            _log_stage_skip(stage, f"{type(exc).__name__}: {exc}")
+            continue
+        if proc.returncode != 0:
+            _log_stage_skip(stage, f"exit code {proc.returncode}")
+            continue
+        match = pattern.search(proc.stdout or "")
+        if not match:
+            _log_stage_skip(stage, "unparseable output")
+            continue
+        return int(match.group(1)) // 1000
+    return None
 
 
 def _mpris_call_dbuspython(method: str, *args) -> object:
@@ -114,6 +178,7 @@ def get_state() -> dict:
             "playing": status == "Playing",
             "title": str(metadata.get("xesam:title", "")),
             "artist": str(metadata.get("xesam:artist", [""])[0]) if metadata.get("xesam:artist") else "",
+            "position_ms": read_position_ms(),
         }
 
-    return _safe(_do, {"playing": False, "title": None, "artist": None, "error": "unavailable"})
+    return _safe(_do, {"playing": False, "title": None, "artist": None, "position_ms": None, "error": "unavailable"})
