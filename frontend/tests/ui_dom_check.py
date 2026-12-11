@@ -224,8 +224,8 @@ def main() -> int:
         def c_progress_ticks_locally():
             assert has("current-song")
             assert "Läuft gerade" in text_of("current-song")
-            assert "Daemon" in text_of("playback-source")
-            assert "beobachtet um" in text_of("playback-source")
+            # MOD-355: the source hint lives on the monitoring page only, not here
+            assert "playback-source" not in driver.page_source
             p1 = text_of("current-progress")
             c1 = driver.execute_script("return window.__statusCalls")
             time.sleep(2.5)
@@ -267,7 +267,7 @@ def main() -> int:
             assert "pausiert" in text_of("paused-marker")
             assert "Zurzeit läuft kein Song" not in driver.page_source
             assert "Testlied" in text_of("current-song")
-            assert "Daemon" in text_of("playback-source")
+            assert "playback-source" not in driver.page_source  # MOD-355
             p1 = text_of("current-progress")
             time.sleep(2.2)
             p2 = text_of("current-progress")
@@ -325,6 +325,12 @@ def main() -> int:
             assert "Startdatum" in form_text and "Enddatum" in form_text
             assert has("event-start").get_attribute("type") == "datetime-local"
             assert has("timezone-select")
+            # MOD-356: playlist shown as a Spotify link (new tab); without a resolvable
+            # name the id is the fallback text (seed has no admin token)
+            plink = has("event-playlist-link-1")
+            assert "open.spotify.com/playlist/pl1" in plink.get_attribute("href")
+            assert plink.get_attribute("target") == "_blank"
+            assert plink.text == "pl1"
 
         check("admin-events", c_event_form)
 
@@ -386,8 +392,42 @@ def main() -> int:
             assert has("device-dropdown")
             assert has("device-token-box") and has("register-device")
             assert "Keine Abweichungen" in driver.page_source or "watchdog-warnings" in driver.page_source
+            # MOD-351: daemon button starts the event playlist, no URI from the frontend
+            daemon_open = has("daemon-open")
+            assert daemon_open.text == "Playlist starten"
+            n_open = len(posts())
+            daemon_open.click()
+            time.sleep(1.0)
+            p_open = [x for x in posts()[n_open:] if "/open_playlist" in x]
+            assert p_open, f"open_playlist must be requested: {posts()[n_open:]}"
+            assert all("playlist_uri" not in x for x in p_open), f"frontend must not send a playlist_uri: {p_open}"
+            # MOD-354: monitoring shows the position like the public page ("m:ss von m:ss")
+            prog = text_of("monitoring-progress")
+            assert " von " in prog, f"monitoring progress must read 'm:ss von m:ss': {prog!r}"
+            # MOD-355: source hint incl. observation time and last Web API fetch, monitoring only
+            src = text_of("playback-source")
+            assert "Quelle: Daemon" in src and "beobachtet um" in src and "letzter Web-API-Abruf" in src, f"source hint incomplete: {src!r}"
 
         check("admin-monitoring", c_monitoring)
+
+        # --- MOD-350: switching to a daemon channel initializes the slider read-only ---
+
+        def c_volume_init_read_only():
+            # MOD-350: channel switch fires exactly the read-only get_* call, no set request
+            n0 = len(posts())
+            select_channel("daemon_os")
+            time.sleep(1.0)
+            new = posts()[n0:]
+            assert any("/daemon/1/get_device_volume" in x for x in new), f"daemon_os must read get_device_volume: {new}"
+            assert volume_posts(n0) == [], f"initialization must not send a set request: {volume_posts(n0)}"
+            n1 = len(posts())
+            select_channel("daemon_spotify")
+            time.sleep(1.0)
+            new = posts()[n1:]
+            assert any("/daemon/1/get_volume" in x for x in new), f"daemon_spotify must read get_volume: {new}"
+            assert volume_posts(n1) == [], f"initialization must not send a set request: {volume_posts(n1)}"
+
+        check("volume-init-read-only", c_volume_init_read_only)
 
         # --- MOD-310/MOD-320: the single slider sends exactly the selected channel's request path
         # and fires immediately on the input event alone - no mouseup/touchend needed ---
@@ -424,8 +464,16 @@ def main() -> int:
             return driver.execute_script("return window.__posts") or []
 
         def volume_posts(since: int) -> list:
-            # only volume/daemon command requests, not the monitoring status polls
-            return [x for x in posts()[since:] if "/volume" in x or "/daemon/" in x]
+            # only volume/daemon SET commands, not status polls and not the
+            # MOD-350 read-only get_volume/get_device_volume initialization calls
+            return [
+                x for x in posts()[since:]
+                if ("/volume" in x or "/daemon/" in x)
+                and "get_volume" not in x and "get_device_volume" not in x
+            ]
+
+        def read_only_volume_posts(since: int) -> list:
+            return [x for x in posts()[since:] if "get_volume" in x or "get_device_volume" in x]
 
         def c_volume_slider_channels():
             assert has("volume-slider")
