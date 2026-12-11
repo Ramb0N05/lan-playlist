@@ -132,6 +132,60 @@ def create_app() -> FastAPI:
     for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, device):
         app.include_router(module.router)
 
+    from .spotify.auth import auth_states
+
+    @app.get("/callback", include_in_schema=False)
+    async def spotify_callback(code: str | None = None, state: str | None = None, error: str | None = None):
+        """App-level Spotify redirect target (ANF-152): exchanges the code directly
+        when the redirect URI points at this server (e.g. LAN IP); the manual
+        copy-back in the AdminUI remains as fallback."""
+        from datetime import datetime, timedelta, timezone
+
+        from fastapi.responses import HTMLResponse
+
+        from .models import SpotifyAccount
+        from .spotify.auth import SCOPES
+        from .spotify.client import SpotifyClient
+        from .timeutil import utcnow_iso
+        from sqlalchemy import select
+
+        if error:
+            return HTMLResponse(f"<h1>Autorisierung fehlgeschlagen</h1><p>{error}</p>", status_code=400)
+        if not code or not state:
+            return HTMLResponse("<h1>Ungültiger Callback</h1>", status_code=400)
+        entry = auth_states.pop(state)
+        if entry is None:
+            return HTMLResponse("<h1>Ungültiger state</h1>", status_code=400)
+        account, redirect_uri = entry
+        settings = get_settings()
+        client = SpotifyClient()
+        try:
+            tokens = await client.exchange_code(code, redirect_uri or settings.spotify_redirect_uri, settings.spotify_client_id, settings.spotify_client_secret)
+        except Exception as exc:
+            return HTMLResponse(f"<h1>Token-Austausch fehlgeschlagen</h1><p>{exc}</p>", status_code=502)
+        factory = get_session_factory()
+        db = factory()
+        try:
+            acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == account)).scalar_one_or_none()
+            if acc is None:
+                acc = SpotifyAccount(account=account, authorized_at=utcnow_iso(), scopes=SCOPES[account])
+                db.add(acc)
+            acc.access_token = tokens["access_token"]
+            acc.refresh_token = tokens.get("refresh_token", acc.refresh_token)
+            acc.expires_at = (datetime.now(timezone.utc) + timedelta(seconds=tokens.get("expires_in", 3600))).isoformat()
+            acc.authorized_at = utcnow_iso()
+            try:
+                profile = await client.get_current_user_profile(acc.access_token)
+                acc.spotify_user_id = profile.get("id")
+                acc.spotify_display_name = profile.get("display_name")
+                acc.spotify_email = profile.get("email")
+            except Exception:
+                pass
+            db.commit()
+        finally:
+            db.close()
+        return HTMLResponse("<h1>Autorisierung erfolgreich</h1><p>Dieses Fenster kann geschlossen werden. Zurück zur AdminUI.</p>")
+
     from fastapi.exceptions import RequestValidationError
 
     @app.exception_handler(RequestValidationError)

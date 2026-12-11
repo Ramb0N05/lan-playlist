@@ -117,8 +117,9 @@ async def test_remove_items_carries_uri_and_snapshot():
     await client.remove_items("pl1", "spotify:track:abc", "snap-1", token="tok")
     assert seen["method"] == "DELETE"
     assert seen["url"] == "https://api.spotify.com/v1/playlists/pl1/items"
-    assert seen["body"]["tracks"][0]["uri"] == "spotify:track:abc"
-    assert seen["body"]["tracks"][0]["snapshot_id"] == "snap-1"
+    # ANF-156: uri in tracks[], snapshot_id top-level (fixes Spotify 400 "No uris provided")
+    assert seen["body"]["tracks"] == [{"uri": "spotify:track:abc"}]
+    assert seen["body"]["snapshot_id"] == "snap-1"
 
 
 async def test_add_items_appends_without_position_by_default():
@@ -204,6 +205,7 @@ def test_only_whitelisted_endpoints_used():
         "/tracks/{track_id}", "/search", "/me/playlists", "/playlists/{playlist_id}",
         "/playlists/{playlist_id}/items", "/me/player", "/me/player/currently-playing",
         "/me/player/play", "/me/player/pause", "/me/player/volume", "/me/player/next",
+        "/me",  # GET /v1/me for the authorized account identity (shown in AdminUI)
     }
     path = pathlib.Path(__file__).resolve().parent.parent / "app" / "spotify" / "client.py"
     text = path.read_text(encoding="utf-8")

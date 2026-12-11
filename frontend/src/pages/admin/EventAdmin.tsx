@@ -16,6 +16,18 @@ interface EventItem {
   latest_add_time: string | null;
   location_lat: number;
   location_lng: number;
+  config: {
+    budget_day1_min: number;
+    budget_following_days_min: number;
+    max_song_min: number;
+    bonus_min_min: number;
+    bonus_max_min: number;
+    bonus_per_day: number;
+    add_after_sunrise: boolean;
+    gaming_required: boolean;
+    budget_reset_mode: string;
+    sunrise_source: string;
+  } | null;
 }
 
 // all IANA zones known to the browser (fallback: common list)
@@ -73,6 +85,20 @@ export function EventAdmin() {
         location_lat: String(activeEvent.location_lat),
         location_lng: String(activeEvent.location_lng),
         timezone: activeEvent.timezone,
+        ...(activeEvent.config
+          ? {
+              budget_day1_min: activeEvent.config.budget_day1_min,
+              budget_following_days_min: activeEvent.config.budget_following_days_min,
+              max_song_min: activeEvent.config.max_song_min,
+              bonus_min_min: activeEvent.config.bonus_min_min,
+              bonus_max_min: activeEvent.config.bonus_max_min,
+              bonus_per_day: activeEvent.config.bonus_per_day,
+              add_after_sunrise: activeEvent.config.add_after_sunrise,
+              gaming_required: activeEvent.config.gaming_required,
+              budget_reset_mode: activeEvent.config.budget_reset_mode,
+              sunrise_source: activeEvent.config.sunrise_source,
+            }
+          : {}),
       }));
     } else if (!activeEvent && editMode) {
       setEditMode(false);
@@ -119,6 +145,12 @@ export function EventAdmin() {
       window.open(data.authorize_url, "_blank");
       setAuthUrl({ account: data.account, url: data.authorize_url });
     },
+  });
+
+  const deleteAuth = useMutation({
+    mutationFn: (account: string) => api.del(`/api/admin/spotify/accounts/${account}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["spotify-status"] }),
+    onError: (e: any) => setMessage(e.message),
   });
 
   const submitAuth = useMutation({
@@ -226,7 +258,16 @@ export function EventAdmin() {
         </div>
         <div className="mt-2">
           <Button
-            onClick={() => (activeEvent ? update.mutate(form) : create.mutate(form))}
+            onClick={() => {
+              if (activeEvent) {
+                const ok = window.confirm(
+                  "Achtung: Du änderst die AKTIVE Veranstaltung. Budgets, Reset-Zeiten und Grenzwerte wirken sich sofort auf alle Nutzer aus. Trotzdem speichern?"
+                );
+                if (ok) update.mutate(form);
+              } else {
+                create.mutate(form);
+              }
+            }}
             testId="event-create"
           >
             {activeEvent ? "Veranstaltung speichern" : "Veranstaltung anlegen"}
@@ -286,11 +327,20 @@ export function EventAdmin() {
               <div key={account} className="flex items-center justify-between gap-2" data-testid={`account-${account}`}>
                 <span>
                   {account === "admin" ? "Admin-Konto" : "Wiedergabe-Konto"}:{" "}
-                  {info?.has_tokens ? `autorisiert am ${info.authorized_at}` : "nicht autorisiert"}
+                  {info?.has_tokens
+                    ? `autorisiert (${info.spotify_display_name || info.spotify_user_id || "unbekannt"}${info.spotify_email ? `, ${info.spotify_email}` : ""}) am ${info.authorized_at}`
+                    : "nicht autorisiert"}
                 </span>
-                <Button onClick={() => startAuth.mutate(account)} testId={`reauth-${account}`}>
-                  Re-Auth
-                </Button>
+                <span className="flex gap-1">
+                  <Button onClick={() => startAuth.mutate(account)} testId={`reauth-${account}`}>
+                    Re-Auth
+                  </Button>
+                  {info?.has_tokens && (
+                    <Button variant="danger" onClick={() => deleteAuth.mutate(account)} testId={`delauth-${account}`}>
+                      Autorisierung löschen
+                    </Button>
+                  )}
+                </span>
               </div>
             );
           })}

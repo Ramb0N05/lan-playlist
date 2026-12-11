@@ -95,6 +95,9 @@ class SpotifyAccount(Base):
     expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
     authorized_at: Mapped[str] = mapped_column(String, nullable=False)
     scopes: Mapped[str] = mapped_column(String, nullable=False)
+    spotify_user_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    spotify_display_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    spotify_email: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (CheckConstraint("account IN ('admin','playback')", name="ck_spotify_accounts_account"),)
 

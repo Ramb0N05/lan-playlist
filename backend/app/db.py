@@ -60,6 +60,10 @@ def _migrate(engine) -> None:
         cols = [r[1] for r in conn.execute(text("PRAGMA table_info(users)"))]
         if "display_name" not in cols:
             conn.execute(text("ALTER TABLE users ADD COLUMN display_name TEXT"))
+        acc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(spotify_accounts)"))]
+        for col in ("spotify_user_id", "spotify_display_name", "spotify_email"):
+            if col not in acc_cols:
+                conn.execute(text(f"ALTER TABLE spotify_accounts ADD COLUMN {col} TEXT"))
         sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'")).scalar()
         if sql and "ck_users_role" in sql:
             # rebuild users table without the role CHECK constraint

@@ -161,3 +161,55 @@ def test_admin_override_of_gaming_and_budget(db, event, user):
         run_chain(db, ctx)
     fired = run_chain(db, ctx, overrides={"gaming_required", "budget"})
     assert sorted(fired) == ["budget", "gaming_required"]
+
+
+async def test_sync_playlist_picks_up_external_changes(db, event, user):
+    import asyncio
+
+    from app.models import Song
+    from app.services.playlist import renumber_positions, sync_playlist_from_spotify
+    from app.timeutil import to_iso
+    from datetime import datetime, timezone
+
+    # existing db song that was removed externally + one that moved
+    db.add(Song(event_id=event.id, spotify_track_id="gone", title="Weg", artist="A", duration_ms=1000, added_by_user_id=user.id, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    db.add(Song(event_id=event.id, spotify_track_id="moved", title="Um", artist="B", duration_ms=1000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    db.commit()
+
+    class FakeClient:
+        async def get_playlist(self, pid, token, offset=0, limit=100):
+            return {
+                "tracks": {
+                    "total": 2,
+                    "items": [
+                        {"track": {"id": "new1", "name": "Neu", "artists": [{"name": "X"}], "duration_ms": 5000, "album": {"images": []}}},
+                        {"track": {"id": "moved", "name": "Um", "artists": [{"name": "B"}], "duration_ms": 1000, "album": {"images": []}}},
+                    ],
+                }
+            }
+
+    result = asyncio.run(sync_playlist_from_spotify(db, FakeClient(), event, "tok"))
+    assert result["synced"] is True and result["added"] == 1 and result["removed"] == 1
+    from sqlalchemy import select
+
+    songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
+    assert [s.spotify_track_id for s in songs] == ["new1", "moved"]  # external order
+    assert [s.position_in_playlist for s in songs] == [1, 2]  # consecutive, no duplicates
+    assert songs[0].added_by_user_id is None  # new song without assignment
+
+
+def test_renumber_positions(db, event, user):
+    from app.models import Song
+    from app.services.playlist import renumber_positions
+    from app.timeutil import to_iso
+    from datetime import datetime, timezone
+
+    now = to_iso(datetime.now(timezone.utc))
+    for i, pos in enumerate([5, 5, 9]):
+        db.add(Song(event_id=event.id, spotify_track_id=f"t{i}", title="t", artist="a", duration_ms=1, added_by_user_id=None, added_at=now, position_in_playlist=pos))
+    db.commit()
+    renumber_positions(db, event.id)
+    from sqlalchemy import select
+
+    songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
+    assert [s.position_in_playlist for s in songs] == [1, 2, 3]

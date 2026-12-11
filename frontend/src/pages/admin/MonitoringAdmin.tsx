@@ -1,5 +1,5 @@
 // ANF-076..079: monitoring with action groups "Web API" and "Daemon", both volume axes, device dropdown, token status.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
@@ -29,7 +29,13 @@ export function MonitoringAdmin() {
   const [tokenCopied, setTokenCopied] = useState(false);
 
   const run = useMutation({
-    mutationFn: ({ path, body }: { path: string; body?: unknown }) => api.post(path, body),
+    mutationFn: async ({ path, body }: { path: string; body?: unknown }) => {
+      const result: any = await api.post(path, body);
+      if (result && result.ok === false) {
+        throw Object.assign(new Error(result.error?.message || "Aktion fehlgeschlagen"), { code: result.error?.code });
+      }
+      return result;
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["monitoring"] }),
     onError: (e: any) => setMessage(e.message),
   });
@@ -56,7 +62,14 @@ export function MonitoringAdmin() {
   const m = status.data;
   const device = m?.devices?.[0];
   const daemonOnline = !!device?.last_seen;
-  const webApiOnline = !!m?.spotify_accounts?.playback?.has_tokens;
+  const webApiOnline = !!m?.spotify_accounts?.playback; // token refresh happens server-side on expiry
+
+  // keep the Web API volume slider in sync with the actual playback volume
+  useEffect(() => {
+    const v = m?.watchdog?.volume_percent ?? m?.watchdog?.volume_percent;
+    const vol = (m as any)?.watchdog?.volume_percent;
+    if (typeof vol === "number") setWebVolume(vol);
+  }, [m?.watchdog?.volume_percent]);
 
   return (
     <div className="space-y-4" data-testid="monitoring-admin">
@@ -64,6 +77,9 @@ export function MonitoringAdmin() {
         <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
         <div className="space-y-1 text-sm" data-testid="monitoring-status">
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
+          <div data-testid="monitoring-current-track">
+            Aktuell gespielt: {m?.current_track?.title ? `${m.current_track.title} – ${m.current_track.artist}` : "–"}
+          </div>
           <div>Spotify-Prozess: {device?.spotify_process_status ?? "unbekannt"}</div>
           <div>Wiedergabe läuft: {m?.watchdog?.playing ? "ja" : "nein"}</div>
           {m?.watchdog?.warnings?.length ? (

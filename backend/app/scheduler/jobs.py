@@ -177,10 +177,22 @@ async def watchdog_tick(
             result["warnings"].append({"code": "daemon_silent", "message": f"Daemon seit {int(age)} s stumm"})
 
     currently = state.get("item") if state else None
+    if state is not None:
+        result["volume_percent"] = (state.get("device") or {}).get("volume_percent")
     if currently and state.get("is_playing"):
         result["playing"] = True
         result["current_track"] = currently.get("id")
+        result["progress_ms"] = state.get("progress_ms", 0)
         record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
+    # pick up external playlist changes (removals/reorders/new songs) every watchdog tick
+    try:
+        from ..services.playlist import sync_playlist_from_spotify
+
+        admin = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == "admin")).scalar_one_or_none()
+        if admin and admin.access_token:
+            await sync_playlist_from_spotify(db, spotify_client, event, admin.access_token)
+    except Exception as exc:
+        logger.warning("playlist sync failed: %s", exc)
 
     _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
     db.commit()

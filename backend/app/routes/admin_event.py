@@ -11,15 +11,13 @@ from ..db import get_db
 from ..models import Event, EventConfig, SpotifyAccount, User
 from ..schemas import AuthorizeRequest, EventConfigUpdateRequest, EventCreateRequest, EventUpdateRequest
 from ..services import audit
-from ..spotify.auth import AuthState, build_authorize_url, parse_redirected_url
+from ..spotify.auth import auth_states, build_authorize_url, parse_redirected_url
 from ..spotify.links import LinkParseError, parse_playlist_id
 from ..spotify.client import SpotifyClient
 from ..timeutil import parse_iso, utcnow_iso
 
 
 router = APIRouter(prefix="/api/admin", tags=["admin-events"])
-
-auth_states = AuthState(pending={})
 
 
 def _validate_event_times(start_ts: str, end_ts: str) -> None:
@@ -31,7 +29,22 @@ def _validate_event_times(start_ts: str, end_ts: str) -> None:
 @router.get("/events")
 def list_events(db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     events = db.execute(select(Event).order_by(Event.id.desc())).scalars().all()
-    return {"events": [{ "id": e.id, "name": e.name, "start_ts": e.start_ts, "end_ts": e.end_ts, "status": e.status, "active_playlist_id": e.active_playlist_id, "timezone": e.timezone, "latest_add_time": e.latest_add_time, "location_lat": e.location_lat, "location_lng": e.location_lng} for e in events]}
+    out = []
+    for e in events:
+        cfg = db.get(EventConfig, e.id)
+        out.append({
+            "id": e.id, "name": e.name, "start_ts": e.start_ts, "end_ts": e.end_ts, "status": e.status,
+            "active_playlist_id": e.active_playlist_id, "timezone": e.timezone, "latest_add_time": e.latest_add_time,
+            "location_lat": e.location_lat, "location_lng": e.location_lng,
+            "config": {
+                "budget_day1_min": cfg.budget_day1_min, "budget_following_days_min": cfg.budget_following_days_min,
+                "max_song_min": cfg.max_song_min, "bonus_min_min": cfg.bonus_min_min, "bonus_max_min": cfg.bonus_max_min,
+                "bonus_per_day": cfg.bonus_per_day, "add_after_sunrise": bool(cfg.add_after_sunrise),
+                "gaming_required": bool(cfg.gaming_required), "budget_reset_mode": cfg.budget_reset_mode,
+                "sunrise_source": cfg.sunrise_source,
+            } if cfg else None,
+        })
+    return {"events": out}
 
 
 @router.post("/events", status_code=201)
@@ -103,7 +116,8 @@ def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depen
         event.location_lng = payload.location_lng
     if parse_iso(event.start_ts) >= parse_iso(event.end_ts):
         raise HTTPException(422, {"error": {"code": "invalid_window", "message": "start_ts muss vor end_ts liegen"}})
-    audit.log_action(db, "config_change", {"event_id": event_id, "updated": True}, actor_user_id=admin.id)
+    changes = {k: v for k, v in payload.model_dump(exclude_none=True).items()}
+    audit.log_action(db, "config_change", {"event_id": event_id, "changes": changes}, actor_user_id=admin.id)
     db.commit()
     return {"ok": True}
 
@@ -118,7 +132,8 @@ def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session 
             setattr(config, field, 1 if value else 0)
         else:
             setattr(config, field, value)
-    audit.log_action(db, "config_change", {"event_id": event_id, "changes": payload.model_dump(exclude_none=True)}, actor_user_id=admin.id)
+    changes = {k: v for k, v in payload.model_dump(exclude_none=True).items()}
+    audit.log_action(db, "config_change", {"event_id": event_id, "config_changes": changes}, actor_user_id=admin.id)
     db.commit()
     return {"ok": True}
 
@@ -141,8 +156,36 @@ def delete_event(event_id: int, db: Session = Depends(get_db), admin: User = Dep
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
     if event.status == "active":
         raise HTTPException(409, {"error": {"code": "active_event", "message": "Aktive Veranstaltung kann nicht gelöscht werden – zuerst abschließen"}})
+    # delete dependent rows first (FK constraints), then the event
+    from sqlalchemy import delete as sa_delete
+
+    from ..models import EventConfig, PlayHistory, Song, SunriseTime, UserEventState
+
+    for song_id in [s.id for s in db.execute(select(Song).where(Song.event_id == event_id)).scalars().all()]:
+        db.execute(sa_delete(PlayHistory).where(PlayHistory.song_id == song_id))
+    db.execute(sa_delete(Song).where(Song.event_id == event_id))
+    db.execute(sa_delete(UserEventState).where(UserEventState.event_id == event_id))
+    db.execute(sa_delete(SunriseTime).where(SunriseTime.event_id == event_id))
+    db.execute(sa_delete(EventConfig).where(EventConfig.event_id == event_id))
     audit.log_action(db, "event_status_change", {"event_id": event_id, "deleted": True}, actor_user_id=admin.id)
     db.delete(event)
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/spotify/accounts/{account}")
+def delete_spotify_account(account: str, db: Session = Depends(get_db), admin: User = Depends(require_permission("spotify.auth"))):
+    """Remove the stored authorization of a Spotify account (tokens cleared)."""
+    acc = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == account)).scalar_one_or_none()
+    if acc is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Konto nicht gefunden"}})
+    acc.access_token = None
+    acc.refresh_token = None
+    acc.expires_at = None
+    acc.spotify_user_id = None
+    acc.spotify_display_name = None
+    acc.spotify_email = None
+    audit.log_action(db, "config_change", {"spotify_auth_deleted": account}, actor_user_id=admin.id)
     db.commit()
     return {"ok": True}
 
@@ -162,6 +205,9 @@ def spotify_status(db: Session = Depends(get_db), admin: User = Depends(require_
             "expires_at": acc.expires_at if acc else None,
             "has_tokens": bool(acc and acc.access_token and acc.refresh_token),
             "scopes": acc.scopes if acc else SCOPES[account],
+            "spotify_user_id": getattr(acc, "spotify_user_id", None) if acc else None,
+            "spotify_display_name": getattr(acc, "spotify_display_name", None) if acc else None,
+            "spotify_email": getattr(acc, "spotify_email", None) if acc else None,
             "refresh_expires_hint": "6 Monate nach Autorisierung (ANF-151)",
         }
     return {"accounts": result, "server_time": utcnow_iso()}
@@ -218,6 +264,13 @@ async def spotify_callback(code: str | None = None, state: str | None = None, er
     acc.refresh_token = tokens.get("refresh_token", acc.refresh_token)
     acc.expires_at = (datetime.now(timezone.utc) + timedelta(seconds=tokens.get("expires_in", 3600))).isoformat()
     acc.authorized_at = utcnow_iso()
+    try:
+        profile = await client.get_current_user_profile(acc.access_token)
+        acc.spotify_user_id = profile.get("id")
+        acc.spotify_display_name = profile.get("display_name")
+        acc.spotify_email = profile.get("email")
+    except Exception:
+        pass  # identity is best-effort
     db.commit()
     return HTMLResponse("<h1>Autorisierung erfolgreich</h1><p>Dieses Fenster kann geschlossen werden.</p>")
 
@@ -251,5 +304,12 @@ async def spotify_authorize_callback(payload: AuthorizeRequest, db: Session = De
     acc.refresh_token = tokens.get("refresh_token", acc.refresh_token)
     acc.expires_at = (datetime.now(timezone.utc) + timedelta(seconds=tokens.get("expires_in", 3600))).isoformat()
     acc.authorized_at = utcnow_iso()
+    try:
+        profile = await client.get_current_user_profile(acc.access_token)
+        acc.spotify_user_id = profile.get("id")
+        acc.spotify_display_name = profile.get("display_name")
+        acc.spotify_email = profile.get("email")
+    except Exception:
+        pass
     db.commit()
     return {"ok": True, "account": payload.account}

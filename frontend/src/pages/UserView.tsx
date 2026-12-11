@@ -1,5 +1,5 @@
 // ANF-060..062: user view - budget, reset time, own songs, search/link submit, password change.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { usePollingQuery } from "../hooks/polling";
@@ -10,6 +10,10 @@ import { Button, Card, Input, formatDuration, formatSec } from "../components/ui
 export function UserView() {
   const queryClient = useQueryClient();
   const overview = usePollingQuery<MeOverview>(["me-overview"], "/api/me/overview");
+  const me = usePollingQuery<{ display_name?: string }>(["me"], "/api/auth/me", { refetchInterval: false });
+  useEffect(() => {
+    if (me.data?.display_name !== undefined) setDisplayName(me.data.display_name ?? "");
+  }, [me.data?.display_name]);
   const [query, setQuery] = useState("");
   const [link, setLink] = useState("");
   const [searchOffset, setSearchOffset] = useState("0");

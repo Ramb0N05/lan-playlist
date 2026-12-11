@@ -152,8 +152,11 @@ class SpotifyClient:
             json={"name": name, "public": public},
         )
 
-    async def get_playlist(self, playlist_id: str, token: str) -> dict[str, Any]:
-        return await self._request("GET", f"/playlists/{playlist_id}", token=token)
+    async def get_playlist(self, playlist_id: str, token: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
+        return await self._request(
+            "GET", f"/playlists/{playlist_id}", token=token,
+            params={"limit": min(100, limit), "offset": max(0, offset)},
+        )
 
     async def add_items(self, playlist_id: str, uris: list[str], token: str, position: int | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"uris": uris[:100]}
@@ -162,12 +165,21 @@ class SpotifyClient:
         return await self._request("POST", f"/playlists/{playlist_id}/items", token=token, json=body)
 
     async def remove_items(self, playlist_id: str, uri: str, snapshot_id: str, token: str) -> dict[str, Any]:
-        # ANF-156: remove requests always carry uri AND snapshot_id (snapshot merge)
+        # ANF-156: remove requests carry the track uri and the top-level snapshot_id
+        # (Spotify merges concurrent changes via snapshots; body format:
+        # {"tracks": [{"uri": ...}], "snapshot_id": "..."})
+        body: dict[str, Any] = {"tracks": [{"uri": uri}]}
+        if snapshot_id:
+            body["snapshot_id"] = snapshot_id
         return await self._request(
             "DELETE", f"/playlists/{playlist_id}/items",
             token=token,
-            json={"tracks": [{"uri": uri, "snapshot_id": snapshot_id}]},
+            json=body,
         )
+
+    async def get_current_user_profile(self, token: str) -> dict[str, Any]:
+        """GET /v1/me - identity (id/display_name/email) of the authorized Spotify user."""
+        return await self._request("GET", "/me", token=token)
 
     async def reorder_items(self, playlist_id: str, range_start: int, insert_before: int, token: str, snapshot_id: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"range_start": range_start, "insert_before": insert_before}

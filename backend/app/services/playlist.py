@@ -132,6 +132,7 @@ async def add_song(
     payload = json.loads(entry.payload_json)
     payload["song_id"] = song_id_holder.id
     entry.payload_json = json.dumps(payload, ensure_ascii=False)
+    renumber_positions(db, event.id)
     db.commit()
     return song
 
@@ -171,6 +172,7 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
         if state is not None:
             state.budget_remaining_sec += song.duration_ms // 1000
     db.delete(song)
+    renumber_positions(db, event.id)
     audit.log_action(
         db, "song_remove",
         {"event_id": event.id, "song_id": song.id, "spotify_track_id": song.spotify_track_id},
@@ -194,6 +196,7 @@ async def reorder_song(db: Session, spotify_client, event: Event, song: Song, ne
         snapshot_id=snapshot,
     )
     song.position_in_playlist = new_position
+    renumber_positions(db, event.id)
     audit.log_action(
         db, "reorder",
         {"event_id": event.id, "song_id": song.id, "from": song.position_in_playlist, "to": new_position},
@@ -231,3 +234,92 @@ async def unassign_song(db: Session, event: Event, song: Song, actor: User) -> N
     song.added_by_user_id = None
     audit.log_action(db, "song_unassign", {"event_id": event.id, "song_id": song.id}, actor_user_id=actor.id)
     db.commit()
+
+
+def renumber_positions(db: Session, event_id: int) -> None:
+    """Positions are always consecutive 1..N matching the playlist order (no duplicates)."""
+    songs = db.execute(
+        select(Song).where(Song.event_id == event_id).order_by(Song.position_in_playlist, Song.id)
+    ).scalars().all()
+    for i, s in enumerate(songs, start=1):
+        s.position_in_playlist = i
+    db.flush()
+
+
+async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, admin_token: str) -> dict:
+    """Reconcile the DB with the actual Spotify playlist.
+
+    External changes are picked up: removed songs are deleted, reorders update
+    positions, new songs are added without user assignment (privileged).
+    """
+    if not admin_token:
+        return {"synced": False, "reason": "no admin token"}
+    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
+    tracks = playlist.get("tracks", {})
+    total = tracks.get("total", 0)
+    items = list(tracks.get("items", []))
+    offset = len(items)
+    while offset < total:
+        page = await spotify_client.get_playlist(event.active_playlist_id, admin_token, offset=offset, limit=100)
+        page_items = page.get("tracks", {}).get("items", [])
+        if not page_items:
+            break
+        items.extend(page_items)
+        offset += len(page_items)
+
+    spotify_order: list[str] = []
+    for item in items:
+        track = item.get("track") or {}
+        tid = track.get("id")
+        if tid:
+            spotify_order.append(tid)
+            cached = db.get(TrackCache, tid)
+            if cached is None:
+                artists = ", ".join(a["name"] for a in track.get("artists", []))
+                images = (track.get("album") or {}).get("images") or []
+                db.add(TrackCache(
+                    spotify_track_id=tid,
+                    title=track.get("name", ""),
+                    artist=artists,
+                    duration_ms=track.get("duration_ms", 0),
+                    cover_url=images[-1]["url"] if images else None,
+                    fetched_at=utcnow_iso(),
+                ))
+
+    existing = {
+        s.spotify_track_id: s
+        for s in db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
+    }
+    added = removed = 0
+    for pos, tid in enumerate(spotify_order, start=1):
+        song = existing.get(tid)
+        if song is None:
+            cache = db.get(TrackCache, tid)
+            db.add(Song(
+                event_id=event.id,
+                spotify_track_id=tid,
+                title=cache.title if cache else tid,
+                artist=cache.artist if cache else "",
+                duration_ms=cache.duration_ms if cache else 0,
+                added_by_user_id=None,  # externally added -> no assignment
+                added_at=utcnow_iso(),
+                position_in_playlist=pos,
+            ))
+            added += 1
+        else:
+            song.position_in_playlist = pos
+    for tid, song in existing.items():
+        if tid not in spotify_order:
+            from ..models import PlayHistory
+
+            db.execute(__import__("sqlalchemy").delete(PlayHistory).where(PlayHistory.song_id == song.id))
+            db.delete(song)
+            removed += 1
+    renumber_positions(db, event.id)
+    audit.log_action(
+        db, "config_change",
+        {"playlist_sync": {"event_id": event.id, "added_unassigned": added, "removed": removed, "total": len(spotify_order)}},
+        actor_user_id=None,
+    )
+    db.commit()
+    return {"synced": True, "added": added, "removed": removed, "total": len(spotify_order)}

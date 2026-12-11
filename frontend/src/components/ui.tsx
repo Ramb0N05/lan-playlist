@@ -13,6 +13,7 @@ export function Button({
   variant = "primary",
   type = "button",
   testId,
+  title,
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -20,6 +21,7 @@ export function Button({
   variant?: "primary" | "danger" | "ghost";
   type?: "button" | "submit";
   testId?: string;
+  title?: string;
 }) {
   const styles = {
     primary: "bg-emerald-600 hover:bg-emerald-500 text-white",
@@ -31,6 +33,7 @@ export function Button({
       type={type}
       onClick={onClick}
       disabled={disabled}
+      title={title}
       data-testid={testId}
       className={`rounded px-3 py-1.5 text-sm font-medium disabled:opacity-40 ${styles}`}
     >
