@@ -115,7 +115,7 @@ export interface AuditEntry {
 
 export interface MonitoringStatus {
   watchdog: { ts?: string; warnings: { code: string; message: string }[]; playing?: boolean; current_track?: string | null; volume_percent?: number | null; progress_ms?: number };
-  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; is_playing?: boolean };
+  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean };
   devices: {
     id: number;
     name: string;

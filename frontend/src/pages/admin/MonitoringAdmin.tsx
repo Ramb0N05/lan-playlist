@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
-import { usePollingQuery } from "../../hooks/polling";
+import { usePollingQuery, useTrackProgress } from "../../hooks/polling";
 import type { MonitoringStatus } from "../../api/types";
 import { Button, Card, Select, formatDuration } from "../../components/ui";
 import { copyText } from "../../lib/clipboard";
@@ -70,11 +70,41 @@ export function MonitoringAdmin() {
   const daemonOnline = !!device?.last_seen;
   const webApiOnline = !!m?.spotify_accounts?.playback; // token refresh happens server-side on expiry
 
-  // keep the Web API channel value in sync with the actual playback volume
+  // keep the Web API channel value in sync with the actual playback volume (initializing only)
   useEffect(() => {
     const vol = m?.watchdog?.volume_percent;
     if (typeof vol === "number") setVolumeValues((v) => ({ ...v, webapi: vol }));
   }, [m?.watchdog?.volume_percent]);
+
+  // MOD-350: initialize the slider from the real daemon volume when a daemon channel
+  // is selected - read-only get_volume/get_device_volume, never a set request
+  useEffect(() => {
+    if (volumeChannel === "webapi") return; // webapi comes from watchdog.volume_percent above
+    if (!daemonOnline || !device?.id) return;
+    const cmd = volumeChannel === "daemon_spotify" ? "get_volume" : "get_device_volume";
+    let cancelled = false;
+    api
+      .post(`/api/admin/playback/daemon/${device.id}/${cmd}`, {})
+      .then((res: any) => {
+        const pct = res?.state?.percent ?? res?.percent;
+        if (!cancelled && typeof pct === "number") setVolumeValues((v) => ({ ...v, [volumeChannel]: pct }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [volumeChannel, daemonOnline, device?.id]);
+
+  // MOD-354: local 1 s interpolation of the current song position (frozen while paused)
+  const trackProgress = useTrackProgress(
+    m?.current_track?.title
+      ? {
+          position_ms: m.current_track.position_ms ?? null,
+          is_playing: !!m.current_track.is_playing,
+          duration_ms: m.current_track.duration_ms ?? 0,
+        }
+      : null
+  );
 
   // MOD-320: the slider controls immediately on every value change (mouse drag,
   // keyboard arrows, touch) via onChange. Coalescing: the first change sends at
