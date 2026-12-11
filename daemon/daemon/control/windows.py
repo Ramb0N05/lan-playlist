@@ -50,6 +50,13 @@ def toggle() -> bool:
     return play()
 
 
+def open_uri(uri: str) -> bool:
+    """MOD-370: no MPRIS on Windows - the listener hands the URI to the client
+    process directly (best effort, opens the view); returns False so the
+    fallback chain in the listener continues."""
+    return False
+
+
 def set_volume(percent: int) -> bool:
     """Set the OS mixer level of the Spotify process only (pycaw ISimpleAudioVolume, ANF-104)."""
     from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
