@@ -19,6 +19,7 @@ LAN-only by design (NFR-001, NFR-002): do not expose the app to the internet, no
 - Exactly two Spotify accounts authorized in the app (Development Mode allowlist, max 5 users): the **admin account** and the **playback account**, both Spotify Premium
 - The app owner must keep an **active Spotify Premium subscription** (Development Mode requirement): if the Premium subscription lapses, the app stops working (ANF-158)
 - A playback PC in the same LAN with the official Spotify Desktop client installed
+- On the playback PC (Linux), for the daemon's pip-installed D-Bus bindings (`pydbus`, `dbus-python`, `PyGObject`): a C compiler, `pkg-config` and the D-Bus/GObject-Introspection headers - `./daemon/install.sh` installs them automatically per distro when missing (Arch/CachyOS via pacman: `base-devel pkgconf dbus glib2 gobject-introspection cairo`; Debian/Ubuntu via apt: `build-essential pkg-config libdbus-1-dev libglib2.0-dev libgirepository1.0-dev libcairo2-dev`) and verifies `import dbus, pydbus` in the venv (smoke check, aborts with a clear message on failure)
 
 ## Setup
 
@@ -88,13 +89,16 @@ The install script installs the console entry point into a venv that is
 executable by the service user (`[project.scripts]` in
 `daemon/pyproject.toml`; the unit runs as the logged-in desktop user and
 the venv is never placed under `/root`) - otherwise systemd fails with
-`status=203/EXEC`. The venv is created with `--system-site-packages`
-(in all installer branches), so the system packages `python-dbus` /
-`python-gobject` (Arch/CachyOS) or `python3-dbus` / `python3-gi` (Debian)
-stay visible inside the daemon venv and the D-Bus Python bindings are used
-directly; recreate an older venv with
-`python3 -m venv --system-site-packages <venv>` if the daemon still logs the
-CLI fallback.
+`status=203/EXEC`. The venv is created with `--system-site-packages` (kept in all installer
+branches as an additional safety net), but the D-Bus Python bindings are now
+installed **by pip directly into the venv** (`pydbus`, `dbus-python`,
+`PyGObject` in the `[linux]` extra of `daemon/pyproject.toml`), so no system
+packages `python-dbus`/`python-gobject` (Arch/CachyOS) or `python3-dbus`/
+`python3-gi` (Debian) are required at runtime - the installer only needs the
+build headers listed under Prerequisites. A smoke check verifies
+`import dbus, pydbus` in the venv and aborts the install with a clear message
+otherwise. If the daemon still logs the CLI fallback, re-run
+`./daemon/install.sh` on a fresh venv.
 
 Windows: build the onefile exe with PyInstaller (`pyinstaller daemon/daemon.spec` in `daemon/`), then run `lan-playlist-daemon.exe` with the same environment variables (or a `.env` file).
 

@@ -19,6 +19,11 @@ lan-playlist-daemon = "daemon.main:main"
 [project.optional-dependencies]
 linux = [
     "pydbus>=0.6",
+    # MOD-361: D-Bus bindings installed by pip into the venv (not via system
+    # packages); they build against the system D-Bus/GObject headers that
+    # install.sh installs per distro (pacman/apt) beforehand
+    "dbus-python>=0.8",
+    "PyGObject>=3.42",
 ]
 windows = [
     "pywin32>=306",
