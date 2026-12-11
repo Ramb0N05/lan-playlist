@@ -215,8 +215,9 @@ def test_config_env_fallback_still_works(monkeypatch):
 
 
 def test_open_playlist_routes_uri_to_running_client(monkeypatch):
-    from daemon import listener, supervisor
+    from daemon import listener, session, supervisor
 
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0"})  # no real loginctl
     monkeypatch.setattr(supervisor, "spotify_running", lambda: True)
     calls = []
 
@@ -234,8 +235,9 @@ def test_open_playlist_routes_uri_to_running_client(monkeypatch):
 
 
 def test_open_playlist_starts_client_when_not_running(monkeypatch):
-    from daemon import listener, supervisor
+    from daemon import listener, session, supervisor
 
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0"})
     monkeypatch.setattr(supervisor, "spotify_running", lambda: False)
     started = {}
 
@@ -877,3 +879,97 @@ def test_dbus_backend_name_logged_variant(monkeypatch):
         pass
 
     assert daemon_main.dbus_backend_name(NoDbus()) == "n/a (platform without D-Bus)"  # Windows control module
+
+
+# --- MOD-050: client start in the active graphical session ---
+
+
+def test_loginctl_session_parsing(monkeypatch):
+    from daemon import session
+
+    outputs = {
+        ("show-seat", "seat0", "-p", "ActiveSession"): "ActiveSession=42\n",
+        ("show-session", "42", "-p", "Type", "-p", "Display", "-p", "RuntimePath"): "Type=wayland\nDisplay=:1\nRuntimePath=/run/user/1000\n",
+    }
+    monkeypatch.setattr(session, "_loginctl", lambda *a: outputs[a])
+    sess = session.active_graphical_session()
+    assert sess["Id"] == "42" and sess["Type"] == "wayland"
+    env = session.active_graphical_session_env()
+    assert env["XDG_RUNTIME_DIR"] == "/run/user/1000"
+    assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus"
+    assert env["DISPLAY"] == ":1" and env["WAYLAND_DISPLAY"] == "wayland-0"  # MOD-050
+
+
+def test_loginctl_no_active_session(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session, "_loginctl", lambda *a: "ActiveSession=\n")
+    assert session.active_graphical_session() is None
+    assert session.active_graphical_session_env() is None
+
+
+def test_start_client_uses_active_session_env(monkeypatch):
+    from daemon import session, supervisor
+
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/run/user/1000"})
+    popped = []
+
+    class FakePopen:
+        def __init__(self, args, **kw):
+            popped.append((args, kw))
+
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    assert supervisor.start_client("/usr/bin/spotify", "spotify:playlist:abc") is True
+    assert popped[0][0] == ["/usr/bin/spotify", "spotify:playlist:abc"]
+    assert popped[0][1]["env"]["DISPLAY"] == ":0"  # MOD-050: session env passed to the child
+
+
+def test_start_client_without_session_makes_no_popen(monkeypatch):
+    from daemon import session, supervisor
+
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: None)
+
+    class BoomPopen:
+        def __init__(self, *a, **kw):
+            raise AssertionError("Popen must not be called without an active session")
+
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", BoomPopen)
+    assert supervisor.start_client("/usr/bin/spotify") is False
+    assert supervisor.last_start_error == "no_active_session"  # MOD-050
+
+
+def test_listener_client_start_returns_no_active_session(listener_client, monkeypatch):
+    from daemon import session, supervisor
+
+    monkeypatch.setattr(session, "active_graphical_session_env", lambda: None)
+
+    class BoomPopen:
+        def __init__(self, *a, **kw):
+            raise AssertionError("no Popen without active session")
+
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", BoomPopen)
+    client, config = listener_client
+    r = client.post("/command", json={"command": "client_start", "args": {}}, headers={"X-Device-Token": config.device_token})
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "no_active_session"  # MOD-050
+    assert supervisor.last_start_error == "no_active_session"
+
+
+def test_start_gui_windows_branch_without_session(monkeypatch):
+    from daemon import session
+
+    monkeypatch.setattr(session.sys, "platform", "win32")
+    monkeypatch.setattr(session, "active_session_id", lambda: None)
+    assert session.start_gui_in_active_session(["spotify.exe"]) == "no_active_session"  # MOD-050 Windows
+    monkeypatch.setattr(session, "active_session_id", lambda: 1)
+    started = []
+    monkeypatch.setattr(session, "start_in_active_session_windows", lambda args: started.append(args) or True)
+    assert session.start_gui_in_active_session(["spotify.exe"]) is None
+    assert started == [["spotify.exe"]]
