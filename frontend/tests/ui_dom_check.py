@@ -98,7 +98,7 @@ def seed() -> None:
     db.close()
 
 
-def set_daemon_playback(playing: bool, position_ms: int) -> None:
+def set_daemon_playback(playing: bool, position_ms: int, title: str = "Testlied", artist: str = "Künstler") -> None:
     """Update the seeded daemon report in the live SQLite DB (backend reads it per request)."""
     from sqlalchemy import select
 
@@ -106,7 +106,7 @@ def set_daemon_playback(playing: bool, position_ms: int) -> None:
     db = sessionmaker(bind=engine)()
     dev = db.execute(select(PlaybackDevice)).scalars().first()
     report = _json.loads(dev.last_report_json)
-    report["playback"] = {"playing": playing, "title": "Testlied", "artist": "Künstler", "position_ms": position_ms}
+    report["playback"] = {"playing": playing, "title": title, "artist": artist, "position_ms": position_ms}
     dev.last_report_json = _json.dumps(report, ensure_ascii=False)
     dev.last_seen = to_iso(datetime.now(timezone.utc))
     db.commit()
@@ -213,7 +213,7 @@ def main() -> int:
         # count /api/public/status requests from here on (PLA-031/052)
         driver.execute_cdp_cmd(
             "Page.addScriptToEvaluateOnNewDocument",
-            {"source": "window.__statusCalls = 0; window.__posts = []; const of = window.fetch; window.fetch = (...a) => { const u = String(a[0]); if (u.includes('/api/public/status')) window.__statusCalls++; if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : '')); return of(...a); };"},
+            {"source": "window.__statusCalls = 0; window.__monCalls = 0; window.__posts = []; const of = window.fetch; window.fetch = (...a) => { const u = String(a[0]); if (u.includes('/api/public/status')) window.__statusCalls++; if (u.includes('/api/admin/playback/status')) window.__monCalls++; if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : '')); return of(...a); };"},
         )
 
         # --- PLA-030/031: progress ticks locally every second without new status requests ---
@@ -276,6 +276,18 @@ def main() -> int:
 
         check("paused-marker", c_paused_marker)
 
+        # --- MOD-364: unknown queue state shows the hint on the public page ---
+        def c_queue_state_hint_public():
+            set_daemon_playback(True, 1000, title="Fremdlied", artist="Unbekannt")
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            hint = has("queue-state-hint")
+            assert hint.get_attribute("data-queue-state") == "unknown", f"expected unknown, got {hint.get_attribute('data-queue-state')}"
+            assert "unbekannt" in hint.text.lower()
+            set_daemon_playback(True, 1000)  # restore
+
+        check("queue-state-hint-public", c_queue_state_hint_public)
+
         set_daemon_playback(True, 1000)  # restore playing state for the remaining checks
 
         # --- login as user -> user view (ANF-060..062) ---
@@ -321,10 +333,23 @@ def main() -> int:
             assert has("token-status")
             assert has("reauth-admin")
             assert has("reauth-playback")
+            # MOD-368: two-column grid (labels max-content, fields 1fr), toggles full-width rows
+            form_cls = has("event-form").get_attribute("class") or ""
+            assert "md:grid-cols-[max-content_1fr]" in form_cls, f"two-column label/field grid missing: {form_cls!r}"
+            toggles = driver.find_elements(By.CSS_SELECTOR, "[data-testid='add-after-sunrise'], [data-testid='gaming-required']")
+            for t in toggles:
+                assert "md:col-span-2" in (t.find_element(By.XPATH, "..").get_attribute("class") or "")
+            # label/field association via htmlFor/id
+            assert driver.find_element(By.CSS_SELECTOR, "label[for='event-start']")
             form_text = driver.find_element(By.CSS_SELECTOR, "[data-testid='event-form']").text
             assert "Startdatum" in form_text and "Enddatum" in form_text
             assert has("event-start").get_attribute("type") == "datetime-local"
             assert has("timezone-select")
+            # MOD-369: status badge instead of "(status)" plain text
+            badge = has("event-status-badge-1")
+            assert badge.text == "active"
+            assert "bg-emerald-800" in (badge.get_attribute("class") or "")
+            assert "(active)" not in driver.find_element(By.CSS_SELECTOR, "[data-testid='event-list']").text
             # MOD-356: playlist shown as a Spotify link (new tab); without a resolvable
             # name the id is the fallback text (seed has no admin token)
             plink = has("event-playlist-link-1")
@@ -343,6 +368,13 @@ def main() -> int:
             assert has("user-list")
             assert "bob" in text_of("user-list")
             assert has("gaming-box")
+            # MOD-366: gap-2 scan on this admin page as well
+            bad = driver.execute_script(
+                "return Array.from(document.querySelectorAll('*'))"
+                ".filter(e => { const c = typeof e.className === 'string' ? e.className : (e.className && e.className.baseVal) || ''; return /(^|\\s)gap-[013456789](\\s|$)/.test(c); })"
+                ".map(e => (typeof e.className === 'string' ? e.className : e.className.baseVal))"
+            )
+            assert not bad, f"non-gap-2 gaps in the users admin UI: {bad}"
 
         check("admin-users", c_users)
 
@@ -353,7 +385,14 @@ def main() -> int:
             assert has("playlist-admin")
             assert has("playlist-table")
             assert "Testlied" in driver.find_element(By.CSS_SELECTOR, "[data-testid='playlist-table']").text
-            assert has("privileged-toggle")
+            # MOD-367: no privileged checkbox anymore; the single select is always
+            # visible and carries the privileged option
+            assert "privileged-toggle" not in driver.page_source
+            sel = has("add-user-select")
+            opts = [o.text for o in sel.find_elements(By.TAG_NAME, "option")]
+            assert any("Nutzer wählen" in o for o in opts), f"placeholder option missing: {opts}"
+            assert any("privileged" in o for o in opts), f"privileged option missing: {opts}"
+            assert any("bob" in o for o in opts), f"user option missing: {opts}"
 
         check("admin-playlist", c_playlist)
 
@@ -384,10 +423,15 @@ def main() -> int:
             channel = driver.find_element(By.CSS_SELECTOR, "[data-testid='volume-channel']")
             labels = [o.text for o in channel.find_elements(By.TAG_NAME, "option")]
             assert any("Web API" in l for l in labels) and any("Daemon – Audiogerät" in l for l in labels) and any("Daemon – Spotify" in l for l in labels), f"channel labels: {labels}"
-            # MOD-200: merged song display, never a raw 22-char track id; is_playing from the merge
+            # MOD-200/MOD-365: merged song display, never a raw 22-char track id; the line is
+            # identical to the public page incl. "Läuft gerade" and added_by
             ct_text = text_of("monitoring-current-track")
             assert "Testlied" in ct_text and "Künstler" in ct_text
+            assert "Läuft gerade" in ct_text, f"missing 'Läuft gerade' prefix: {ct_text!r}"
+            assert "(von bob)" in ct_text, f"missing added_by display name: {ct_text!r}"
             assert not re.search(r"[A-Za-z0-9]{22}", ct_text), f"track id leaked into the display: {ct_text!r}"
+            # MOD-364: seeded track is in the queue -> no queue-state hint
+            assert "queue-state-hint" not in driver.page_source
             assert text_of("monitoring-playing").endswith("ja")
             assert has("device-dropdown")
             assert has("device-token-box") and has("register-device")
@@ -412,6 +456,38 @@ def main() -> int:
             assert ("Quelle: Daemon" in src or "Quelle: Web API" in src) and "beobachtet um" in src and "letzter Web-API-Abruf" in src, f"source hint incomplete: {src!r}"
 
         check("admin-monitoring", c_monitoring)
+
+        def c_monitoring_progress_ticks():
+            # MOD-363: position ticks locally every second without new status requests
+            p1 = text_of("monitoring-progress")
+            m1 = driver.execute_script("return window.__monCalls")
+            time.sleep(2.5)
+            p2 = text_of("monitoring-progress")
+            m2 = driver.execute_script("return window.__monCalls")
+            assert p1 != p2, f"monitoring progress did not tick locally: {p1!r} == {p2!r}"
+            assert m2 - m1 <= 1, f"too many monitoring status requests in 2.5 s: {m1} -> {m2}"
+
+        check("monitoring-progress-ticks", c_monitoring_progress_ticks)
+
+        def c_monitoring_poll_5s():
+            # MOD-363: monitoring status polls every 5 s like the public page
+            base = driver.execute_script("return window.__monCalls")
+            time.sleep(6.5)
+            calls = driver.execute_script("return window.__monCalls")
+            assert calls - base <= 2, f"monitoring status polled too often: {base} -> {calls}"
+
+        check("monitoring-poll-5s", c_monitoring_poll_5s)
+
+        def c_gap2_admin():
+            # MOD-366: no side-by-side input/button/label pair in the admin UI uses another gap than gap-2
+            bad = driver.execute_script(
+                "return Array.from(document.querySelectorAll('*'))"
+                ".filter(e => { const c = typeof e.className === 'string' ? e.className : (e.className && e.className.baseVal) || ''; return /(^|\\s)gap-[013456789](\\s|$)/.test(c); })"
+                ".map(e => (typeof e.className === 'string' ? e.className : e.className.baseVal))"
+            )
+            assert not bad, f"non-gap-2 gaps in the admin UI: {bad}"
+
+        check("admin-gap-2-monitoring", c_gap2_admin)
 
         # --- MOD-350: switching to a daemon channel initializes the slider read-only ---
         # (checked after the posts()/volume_posts() helpers are defined below)
@@ -625,6 +701,9 @@ def main() -> int:
             lvl_w = driver.find_element(By.CSS_SELECTOR, "[data-testid='log-level-INFO']")
             assert lvl_w  # present, neutral color
             assert "pactl Testfehler" in driver.find_element(By.CSS_SELECTOR, "[data-testid='log-list-daemon']").text
+            # MOD-362: "Letzter Heartbeat:" line under the Daemon-Log heading (de-DE, seeded device)
+            hb = text_of("daemon-last-heartbeat")
+            assert hb.startswith("Letzter Heartbeat: ") and hb != "Letzter Heartbeat: -", f"heartbeat line: {hb!r}"
 
         check("admin-daemon-log", c_daemon_log)
 
