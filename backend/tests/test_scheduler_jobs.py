@@ -198,3 +198,38 @@ def test_heartbeat_expected_interval_default_is_one_second():
 
     assert Settings().heartbeat_expected_interval_sec == 1  # PLA-022 / NFR-006
     assert Settings().watchdog_interval_sec == 60  # PLA-040: unchanged (NFR-005)
+
+
+def test_watchdog_calls_spotify_api_once_per_tick(db, event):
+    """PLA-040/042: exactly one Get Playback State per watchdog tick; endpoint set unchanged."""
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    db.add(acc)
+    db.commit()
+
+    calls = {"n": 0}
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            calls["n"] += 1
+            return {"is_playing": True, "device": {"id": "d"}, "context": {"uri": f"spotify:playlist:{event.active_playlist_id}"}, "item": None, "progress_ms": 0}
+
+    import asyncio
+
+    asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    assert calls["n"] == 1  # no additional Spotify calls introduced by the 1 s daemon channel
+
+
+def test_spotify_client_endpoint_set_unchanged():
+    """PLA-042: no new Spotify endpoint URLs in the client module (ANF-155 set)."""
+    import inspect
+
+    from app.spotify import client as client_mod
+
+    source = inspect.getsource(client_mod)
+    endpoints = {line.strip().split()[-1] for line in source.splitlines() if line.strip().startswith(("GET ", "POST ", "PUT ", "DELETE ")) and "/v1/" in line}
+    expected = {
+        "/v1/tracks/{id}", "/v1/search", "/v1/me/playlists", "/v1/playlists/{id}",
+        "/v1/playlists/{id}/items", "/v1/me/player", "/v1/me/player/currently-playing",
+        "/v1/me/player/play", "/v1/me/player/pause", "/v1/me/player/volume", "/v1/me/player/next",
+    }
+    assert endpoints == expected
