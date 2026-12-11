@@ -926,9 +926,10 @@ def test_session_env_xauthority_fallback_runtime_file(monkeypatch):
 
     monkeypatch.setattr(session, "_loginctl", lambda *a: _loginctl_outputs()[a])
     monkeypatch.setattr(session, "_read_proc_environ", lambda pid: {})  # leader env without XAUTHORITY
-    monkeypatch.setattr(session.os.path, "exists", lambda p: p == "/run/user/1000/Xauthority")  # GDM convention
+    gdm_xauth = session.os.path.join("/run/user/1000", "Xauthority")  # join is platform-dependent (Windows CI)
+    monkeypatch.setattr(session.os.path, "exists", lambda p: p == gdm_xauth)  # GDM convention
     env = session.active_graphical_session_env()
-    assert env["XAUTHORITY"] == "/run/user/1000/Xauthority"  # MOD-110
+    assert env["XAUTHORITY"] == gdm_xauth  # MOD-110
 
 
 def test_session_env_wayland_display_from_existing_socket_not_guessed(monkeypatch):
