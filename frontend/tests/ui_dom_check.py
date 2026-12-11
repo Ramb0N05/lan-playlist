@@ -338,7 +338,8 @@ def main() -> int:
             assert "md:grid-cols-[max-content_1fr]" in form_cls, f"two-column label/field grid missing: {form_cls!r}"
             toggles = driver.find_elements(By.CSS_SELECTOR, "[data-testid='add-after-sunrise'], [data-testid='gaming-required']")
             for t in toggles:
-                assert "md:col-span-2" in (t.find_element(By.XPATH, "..").get_attribute("class") or "")
+                # the wrapping row div (grandparent of the input) spans both columns
+                assert "md:col-span-2" in (t.find_element(By.XPATH, "ancestor::div[contains(@class,'md:col-span-2')]").get_attribute("class") or "")
             # label/field association via htmlFor/id
             assert driver.find_element(By.CSS_SELECTOR, "label[for='event-start']")
             form_text = driver.find_element(By.CSS_SELECTOR, "[data-testid='event-form']").text
