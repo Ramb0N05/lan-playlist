@@ -138,3 +138,13 @@ export interface LiveStats {
   adds_per_day: Record<string, number>;
   budgets: { user_id: number; username: string; day_index: number; budget_remaining_sec: number; bonus_sec: number; gaming_done: boolean; bonus_claimed: boolean }[];
 }
+
+export interface LogEntry {
+  ts: string;
+  level: string;
+  logger: string;
+  message: string;
+  seq?: number;
+  boot_id?: string;
+  device_id?: number;
+}

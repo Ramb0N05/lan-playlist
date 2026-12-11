@@ -44,8 +44,14 @@ async def run() -> None:
     from . import supervisor
     from .heartbeat import heartbeat_loop
     from .listener import create_listener
+    from .logbuffer import LogRingBuffer
 
     import uvicorn
+
+    # MOD-130: ring buffer on the root logger; the device token is redacted so it
+    # is never logged and never transported with the heartbeat
+    log_buffer = LogRingBuffer(secrets=(config.device_token,))
+    logging.getLogger().addHandler(log_buffer)
 
     app = create_listener(config, control, devices)
     server_config = uvicorn.Config(app, host="0.0.0.0", port=config.listener_port, log_level="warning")
@@ -63,7 +69,7 @@ async def run() -> None:
     await asyncio.gather(
         server.serve(),
         supervision_loop(),
-        heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config)),
+        heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer),
     )
 
 

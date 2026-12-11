@@ -1406,3 +1406,81 @@ def test_listener_volume_returns_error_code_to_admin_ui(listener_client):
     body = r.json()
     assert body["ok"] is False
     assert body["error"]["code"] == "no_sink_input"  # MOD-120: Admin-UI shows the cause
+
+
+# --- MOD-130: daemon log ring buffer + heartbeat log transport (delta/ack) ---
+
+
+def test_log_ring_buffer_seq_delta_ack_and_secret_redaction():
+    import logging as _logging
+
+    from daemon.logbuffer import LogRingBuffer
+
+    buf = LogRingBuffer(capacity=5, secrets=("super-secret-token",))
+    buf.setFormatter(_logging.Formatter("%(message)s"))
+    log = _logging.getLogger("test.mod130.ring")
+    log.addHandler(buf)
+    log.setLevel(_logging.INFO)
+    log.propagate = False
+    try:
+        log.info("hello")
+        log.warning("token is super-secret-token here")
+        log.error("boom")
+        entries = buf.entries_since(0, limit=100)
+        assert [e["seq"] for e in entries] == [1, 2, 3]
+        assert all(e["boot_id"] == buf.boot_id for e in entries)  # boot_id = daemon start
+        assert "super-secret-token" not in entries[1]["message"] and "***" in entries[1]["message"]  # never transported
+        assert buf.entries_since(2, limit=100) == [entries[2]]  # delta since ack
+        buf.ack(2)
+        assert [e["seq"] for e in buf.entries_since(0)] == [3]  # confirmed entries deleted
+        for i in range(10):
+            log.info("x%d", i)
+        assert len(buf.entries_since(0, limit=1000)) == 5  # capacity enforced
+    finally:
+        log.removeHandler(buf)
+
+
+async def test_heartbeat_loop_sends_log_delta_and_applies_ack():
+    import logging as _logging
+
+    from daemon.heartbeat import heartbeat_loop
+    from daemon.logbuffer import LogRingBuffer
+
+    buf = LogRingBuffer(secrets=("test-token",))
+    buf.setFormatter(_logging.Formatter("%(message)s"))
+    log = _logging.getLogger("test.mod130.hb")
+    log.addHandler(buf)
+    log.setLevel(_logging.INFO)
+    log.propagate = False
+    log.info("first")
+    log.info("second")
+    try:
+        clock = FakeClock()
+        cfg = FakeConfig()
+        cfg.heartbeat_interval_sec = 1.0
+        sends = []
+        acks = iter([2, 2, 2, 2, 2])
+
+        async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, log_entries=None):
+            sends.append({"t": clock.t, "log": log_entries})
+            return {"ok": True, "log_ack": next(acks)}
+
+        task = asyncio.ensure_future(
+            heartbeat_loop(cfg, ScriptedControl(clock), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, log_buffer=buf)
+        )
+        try:
+            for _ in range(10000):
+                if len(sends) >= 3:
+                    break
+                await asyncio.sleep(0)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        assert [e["seq"] for e in sends[0]["log"]] == [1, 2]  # all entries since ack 0, max 100/beat
+        assert sends[1]["log"] == []  # acked -> empty delta on the next beat
+        assert buf.entries_since(0) == []  # confirmed entries deleted in the daemon
+    finally:
+        log.removeHandler(buf)

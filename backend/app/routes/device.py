@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import PlaybackDevice
+from ..services import logstore
 from ..services.playback import hash_token
 from ..timeutil import utcnow_iso
 
@@ -28,6 +29,12 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         raise HTTPException(422, {"error": {"code": "missing_playback", "message": "Heartbeat ohne playback-Feld (leichtes Payload muss playback enthalten)"}})
     device.last_seen = utcnow_iso()
     device.spotify_process_status = payload.get("spotify_process_status")
+    # MOD-130: daemon log entries are stored separately (dedup by boot_id+seq),
+    # NOT merged into last_report_json (no keep-last-known for logs)
+    log_entries = payload.pop("log", None)
+    log_ack = None
+    if isinstance(log_entries, list) and log_entries:
+        log_ack = logstore.record_daemon_logs(device.id, log_entries)
     # keep-last-known: heavy fields missing from a light beat keep their last values
     previous: dict = {}
     if device.last_report_json:
@@ -43,4 +50,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     if "audio_devices" not in merged:
         # ask the daemon for the heavy payload on its next beat
         raise HTTPException(409, {"error": {"code": "heavy_payload_requested", "message": "Schweres Payload (audio_devices) anfordern"}})
-    return {"ok": True, "server_time": utcnow_iso()}
+    response = {"ok": True, "server_time": utcnow_iso()}
+    if log_ack is not None:
+        response["log_ack"] = log_ack  # MOD-130: daemon deletes confirmed entries
+    return response

@@ -1,0 +1,195 @@
+"""MOD-130 tests: log ring buffers, heartbeat log transport (delta + ack +
+dedup), admin log endpoints with audit.view permission."""
+
+import json
+import logging
+import os
+import sys
+from datetime import datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+os.environ.setdefault("ADMIN_USERNAME", "admin")
+os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
+os.environ.setdefault("SESSION_SECRET", "test-secret")
+os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-logs.db"
+import pathlib as _pl
+
+for _suffix in ("", "-wal", "-shm"):
+    _p = _pl.Path(f"/tmp/lan-playlist-test-logs.db{_suffix}")
+    if _p.exists():
+        _p.unlink()
+
+from app.auth.passwords import hash_password  # noqa: E402
+from app.db import Base, get_db  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.models import PlaybackDevice, User  # noqa: E402
+from app.services import logstore  # noqa: E402
+from app.services.playback import hash_token  # noqa: E402
+from app.timeutil import to_iso  # noqa: E402
+
+
+@pytest.fixture()
+def api_db():
+    for suffix in ("", "-wal", "-shm"):
+        p = _pl.Path(f"/tmp/lan-playlist-test-logs-fixture.db{suffix}")
+        if p.exists():
+            p.unlink()
+    engine = create_engine("sqlite:////tmp/lan-playlist-test-logs-fixture.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    session = factory()
+    from tests.conftest import seed_roles
+
+    seed_roles(session)
+    yield session
+    session.close()
+
+
+@pytest.fixture()
+def client(api_db):
+    app = create_app()
+
+    def override_get_db():
+        yield api_db
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def seeded(api_db):
+    logstore.reset()
+    now = datetime.now(timezone.utc)
+    admin = User(username="admin", role="admin", password_hash=hash_password("admin-password-123"), login_disabled=0, created_at=to_iso(now))
+    user = User(username="bob", role="user", password_hash=hash_password("bob-password-123"), login_disabled=0, created_at=to_iso(now))
+    api_db.add_all([admin, user])
+    api_db.add(PlaybackDevice(name="PC", device_token_hash=hash_token("tok"), restart_on_exit=1, created_at=to_iso(now)))
+    api_db.commit()
+    return {"admin": admin, "user": user}
+
+
+def _login(client, username, password):
+    return client.post("/api/auth/login", json={"username": username, "password": password})
+
+
+# --- logstore unit tests ---
+
+
+def test_backend_log_ring_buffer_capacity_and_order():
+    handler = logstore.BackendLogHandler(capacity=3)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.getLogger("test.logstore.ring")
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    try:
+        for i in range(5):
+            logger.info("msg-%d", i)
+        entries = handler.entries(limit=10)
+        assert [e["message"] for e in entries] == ["msg-4", "msg-3", "msg-2"]  # newest first, capacity 3
+        assert all(e["level"] == "INFO" and e["logger"] == "test.logstore.ring" and e["ts"] for e in entries)
+    finally:
+        logger.removeHandler(handler)
+
+
+def test_record_daemon_logs_dedup_by_boot_id_and_seq():
+    logstore.reset()
+    entries = [
+        {"seq": 1, "boot_id": "b1", "ts": "t1", "level": "INFO", "logger": "daemon", "message": "a"},
+        {"seq": 2, "boot_id": "b1", "ts": "t2", "level": "ERROR", "logger": "daemon", "message": "b"},
+        {"seq": 3, "boot_id": "b1", "ts": "t3", "level": "WARNING", "logger": "daemon", "message": "c"},
+    ]
+    assert logstore.record_daemon_logs(1, entries) == 3
+    assert logstore.record_daemon_logs(1, entries) == 3  # resend after 409: dedup, no duplicates
+    assert logstore.record_daemon_logs(1, [{"seq": 1, "boot_id": "b2", "ts": "t4", "level": "INFO", "logger": "daemon", "message": "reboot"}]) == 1
+    stored = logstore.daemon_logs(limit=100)
+    assert len(stored) == 4  # 3 from b1 + 1 from b2 (seq restarts per boot, key includes boot_id)
+    assert stored[0]["message"] == "reboot"  # newest first
+    logstore.reset()
+
+
+# --- heartbeat log transport ---
+
+
+def _heartbeat_payload(with_log=True, heavy=True):
+    payload = {
+        "spotify_process_status": "running",
+        "playback": {"playing": True, "title": "T", "artist": "A", "position_ms": 1},
+    }
+    if heavy:
+        payload["audio_devices"] = [{"id": "d1", "name": "Speaker", "is_default": True}]
+    if with_log:
+        payload["log"] = [
+            {"seq": 1, "boot_id": "b1", "ts": "2026-01-01T10:00:00+00:00", "level": "INFO", "logger": "daemon", "message": "beat ok"},
+            {"seq": 2, "boot_id": "b1", "ts": "2026-01-01T10:00:01+00:00", "level": "ERROR", "logger": "daemon.control.linux", "message": "pactl failed"},
+        ]
+    return payload
+
+
+def test_heartbeat_stores_log_and_returns_log_ack(client, seeded):
+    logstore.reset()
+    r = client.post("/api/device/heartbeat", json=_heartbeat_payload(), headers={"X-Device-Token": "tok"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["log_ack"] == 2  # highest stored seq (MOD-130)
+    entries = logstore.daemon_logs(limit=10)
+    assert [e["seq"] for e in entries] == [2, 1]  # newest first
+    assert entries[0]["level"] == "ERROR" and entries[0]["device_id"] == 1
+    logstore.reset()
+
+
+def test_heartbeat_log_not_in_last_report_json(client, seeded, api_db):
+    from sqlalchemy import select
+
+    logstore.reset()
+    client.post("/api/device/heartbeat", json=_heartbeat_payload(), headers={"X-Device-Token": "tok"})
+    device = api_db.execute(select(PlaybackDevice)).scalars().first()
+    assert "log" not in json.loads(device.last_report_json)  # MOD-130: stored separately
+
+
+def test_heartbeat_409_resend_deduplicates(client, seeded):
+    logstore.reset()
+    light = _heartbeat_payload(heavy=False)
+    r = client.post("/api/device/heartbeat", json=light, headers={"X-Device-Token": "tok"})
+    assert r.status_code == 409  # heavy payload requested; no log_ack yet
+    r2 = client.post("/api/device/heartbeat", json=_heartbeat_payload(), headers={"X-Device-Token": "tok"})
+    assert r2.json()["log_ack"] == 2
+    assert len(logstore.daemon_logs(limit=100)) == 2  # dedup across the 409 resend (MOD-130)
+
+
+# --- admin endpoints ---
+
+
+def test_admin_logs_endpoints_forbidden_without_permission(client, seeded):
+    _login(client, "bob", "bob-password-123")  # plain user has no audit.view
+    assert client.get("/api/admin/logs/backend").status_code == 403
+    assert client.get("/api/admin/logs/daemon").status_code == 403
+
+
+def test_admin_logs_endpoints_return_entries_for_admin(client, seeded):
+    logstore.reset()
+    logging.getLogger("lan-playlist.test").warning("Backend-Testwarnung")
+    client.post("/api/device/heartbeat", json=_heartbeat_payload(), headers={"X-Device-Token": "tok"})
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/logs/backend?limit=50")
+    assert r.status_code == 200
+    backend_entries = r.json()["entries"]
+    assert any(e["message"] == "Backend-Testwarnung" and e["level"] == "WARNING" for e in backend_entries)
+    r = client.get("/api/admin/logs/daemon?limit=50")
+    assert r.status_code == 200
+    daemon_entries = r.json()["entries"]
+    assert [e["seq"] for e in daemon_entries] == [2, 1]
+    assert all(e["device_id"] == 1 for e in daemon_entries)
+    # limit is respected
+    r = client.get("/api/admin/logs/daemon?limit=1")
+    assert len(r.json()["entries"]) == 1
+    logstore.reset()
