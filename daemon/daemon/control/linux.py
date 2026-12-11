@@ -183,6 +183,121 @@ def _cli_get_stages(prop: str):
     )
 
 
+# MOD-100: the a{sv} Metadata property is not a scalar - each CLI tool prints it
+# differently, so there is one parser per tool (fixtures built from real output):
+#   busctl get-property:  line-per-entry  "xesam:title"  s "Song";   "xesam:artist"  as 2 "A" "B";
+#   gdbus call:           Python-dict literal  {'xesam:title': <'Song'>, 'mpris:length': <int64 123>, ...}
+#   dbus-send:            nested variant lines  dict entry ( string "xesam:title" / variant variant string "Song" )
+METADATA_FIELDS = ("xesam:title", "xesam:artist", "xesam:album", "mpris:length", "mpris:trackid")
+
+_QUOTED = r'"((?:[^"\\]|\\.)*)"'
+_QUOTED_SQ = r"'((?:[^'\\]|\\.)*)'"
+
+
+def _busctl_metadata(stdout: str) -> dict:
+    meta: dict = {}
+    for line in stdout.splitlines():
+        m = re.search(r'"([^"]+)"\s+([a-z]+)\s+(.*?);?\s*}?\s*$', line)
+        if not m:
+            continue
+        key, sig, rest = m.groups()
+        if sig in ("s", "o"):
+            v = re.search(_QUOTED, rest)
+            meta[key] = v.group(1) if v else None
+        elif sig == "x":
+            v = re.search(r"(\d+)", rest)
+            meta[key] = int(v.group(1)) if v else None
+        elif sig == "as":
+            meta[key] = re.findall(_QUOTED, rest)
+    return meta
+
+
+def _gdbus_metadata(stdout: str) -> dict:
+    meta: dict = {}
+    # gdbus prints a Python-dict literal; values are GVariant text inside <...>
+    for m in re.finditer(r"'([^']+)':\s*<([^<>]*)>", stdout):
+        key, raw = m.group(1), m.group(2).strip()
+        if raw.startswith("'") or raw.startswith("objectpath "):
+            q = re.search(_QUOTED_SQ, raw)
+            meta[key] = q.group(1) if q else raw.strip("'")
+        elif raw.startswith("int64 "):
+            meta[key] = int(raw.split(None, 1)[1])
+        elif raw.startswith("["):
+            meta[key] = re.findall(_QUOTED_SQ, raw)
+        else:
+            meta[key] = raw
+    return meta
+
+
+def _dbus_send_metadata(stdout: str) -> dict:
+    meta: dict = {}
+    lines = stdout.splitlines()
+    pending_key: str | None = None
+    array_key: str | None = None
+    for line in lines:
+        if array_key is not None:
+            if "]" in line:
+                array_key = None
+            else:
+                v = re.search(r'string\s+' + _QUOTED, line)
+                if v:
+                    meta[array_key].append(v.group(1))
+            continue
+        key_m = re.search(r'variant\s+string\s+"([^"]+)"\s*$', line)
+        if key_m and pending_key is None:
+            pending_key = key_m.group(1)
+            continue
+        if pending_key is None:
+            continue
+        val_m = re.search(r"variant(?:\s+variant)?\s+(\w+)\s+(.*)$", line)
+        if not val_m:
+            continue
+        typ, rest = val_m.groups()
+        if typ == "array":
+            meta[pending_key] = []
+            array_key = pending_key
+            pending_key = None
+        elif typ == "int64":
+            meta[pending_key] = int(rest.strip())
+            pending_key = None
+        else:  # string, objectpath, ...
+            q = re.search(_QUOTED, rest)
+            meta[pending_key] = q.group(1) if q else rest.strip()
+            pending_key = None
+    return meta
+
+
+def _parse_cli_metadata(stdout: str, tool: str) -> dict | None:
+    """MOD-100: parse the a{sv} Metadata dict from CLI output. Returns a dict
+    with the METADATA_FIELDS keys (None per field when unparseable), or None
+    when the output is not a metadata dict at all."""
+    parsers = {"busctl": _busctl_metadata, "gdbus": _gdbus_metadata, "dbus-send": _dbus_send_metadata}
+    parser = parsers.get(tool)
+    if parser is None:
+        return None
+    try:
+        raw = parser(stdout or "")
+    except Exception:
+        return None
+    if not isinstance(raw, dict) or not any(k in raw for k in METADATA_FIELDS):
+        return None
+    meta: dict = {}
+    for field in METADATA_FIELDS:
+        val = raw.get(field)
+        if field == "xesam:artist":
+            if isinstance(val, list):
+                meta[field] = [str(v) for v in val]
+            elif isinstance(val, str) and val:
+                meta[field] = [val]
+            else:
+                meta[field] = None
+        elif field == "mpris:length":
+            meta[field] = int(val) if isinstance(val, int) or (isinstance(val, str) and val.isdigit()) else None
+        else:
+            meta[field] = str(val) if val not in (None, "") else None
+    return meta
+
+
 def _parse_cli_property(stdout: str, tool: str):
     """Best-effort parse of a scalar property from CLI output; None when unparseable."""
     if tool == "busctl":
@@ -239,6 +354,13 @@ def _mpris_call_cli(method: str, *args):
             _log_stage_skip(tool, f"{type(exc).__name__}: {exc}")
             continue
         if proc.returncode == 0:
+            if short == "Metadata":
+                # MOD-100: a{sv} metadata needs the per-tool dict parser, not the scalar parser
+                meta = _parse_cli_metadata(proc.stdout, tool)
+                if meta is not None:
+                    return meta
+                _log_stage_skip(tool, "unparseable output")
+                continue
             value = _parse_cli_property(proc.stdout, tool)
             if value is not None:
                 return value
@@ -316,10 +438,18 @@ def get_state() -> dict:
     def _do() -> dict:
         status = _mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus")
         metadata = _mpris_call("org.mpris.MediaPlayer2.Player.Metadata")
+        # MOD-100: with dbus_backend=cli metadata is a real dict (per-field None when
+        # unparseable), so .get() works and the "'str' object has no attribute 'get'" loop is gone
+        if not isinstance(metadata, dict):
+            metadata = {}
+        title = metadata.get("xesam:title")
+        artist = metadata.get("xesam:artist")
+        if isinstance(artist, list):
+            artist = artist[0] if artist else None
         return {
             "playing": status == "Playing",
-            "title": str(metadata.get("xesam:title", "")),
-            "artist": str(metadata.get("xesam:artist", [""])[0]) if metadata.get("xesam:artist") else "",
+            "title": str(title) if title else None,
+            "artist": str(artist) if artist else None,
             "position_ms": read_position_ms(),
         }
 
