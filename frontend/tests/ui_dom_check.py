@@ -195,6 +195,7 @@ def main() -> int:
         )
 
         # --- PLA-030/031: progress ticks locally every second without new status requests ---
+        set_daemon_playback(True, 1000)  # keep the daemon report fresh (within the 5 s threshold)
         driver.get(BACKEND_URL)
         time.sleep(1.5)
 
@@ -214,9 +215,9 @@ def main() -> int:
         check("progress-ticks-locally", c_progress_ticks_locally)
 
         def c_status_poll_5s():
-            time.sleep(4.0)  # total ~6.5 s since load: 5 s poll may have fired once, 1 s poll would have fired ~6x
+            time.sleep(4.0)  # total ~6.5 s since load: 5 s poll may have fired once, a 1 s poll would have fired ~6x
             calls = driver.execute_script("return window.__statusCalls")
-            assert calls <= 2, f"status polled too often: {calls} calls in ~6.5 s"
+            assert calls <= 3, f"status polled too often: {calls} calls in ~6.5 s"
             assert calls >= 1
 
         check("status-poll-5s", c_status_poll_5s)

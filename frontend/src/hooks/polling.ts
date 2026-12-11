@@ -15,6 +15,7 @@ export function usePollingQuery<T>(key: string[], path: string, options?: Partia
     queryKey: key,
     queryFn: () => api.get<T>(path),
     refetchInterval: POLL_INTERVAL_MS,
+    refetchOnWindowFocus: false,
     ...options,
   });
 }
