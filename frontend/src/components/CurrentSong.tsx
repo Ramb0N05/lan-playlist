@@ -57,9 +57,11 @@ export const QUEUE_STATE_HINTS: Record<string, string> = {
 };
 
 export function QueueStateHint({ state, hasTrack }: { state: string | null | undefined; hasTrack: boolean }) {
-  // MOD-364: identical hint logic on public and monitoring; "ok" shows nothing
-  if (!hasTrack || !state || state === "ok") return null;
-  const text = QUEUE_STATE_HINTS[state] ?? QUEUE_STATE_HINTS.unknown;
+  // MOD-378: identical hint logic on public and monitoring; a hint renders ONLY for the
+  // three concrete states - no fallback: "ok", null, undefined or any other value -> no element
+  if (!hasTrack || !state) return null;
+  const text = QUEUE_STATE_HINTS[state];
+  if (!text) return null;
   return (
     <div className="text-amber-400" data-testid="queue-state-hint" data-queue-state={state}>
       {text}

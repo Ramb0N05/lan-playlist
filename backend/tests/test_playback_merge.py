@@ -269,3 +269,31 @@ def test_public_status_no_spotify_calls_even_with_missing_cover(client, mdb, mon
     cur = r.json()["current"]
     assert cur["cover_url"] is None
     assert cur["title"] == "Nur Cache"
+
+
+# --- MOD-378: manual_queue requires at least one Song row in the event queue ---
+
+
+def test_queue_state_manual_queue_with_non_empty_queue(mdb):
+    # non-empty queue + track not in the table + context == playlist URI -> manual_queue
+    state = {"title": "Fremd", "artist": "Jemand", "track_id": "tX"}
+    watchdog = {"current_track": "tX", "context_uri": "spotify:playlist:pl1"}
+    assert playback_svc.compute_queue_state(mdb, state, watchdog) == "manual_queue"
+
+
+def test_queue_state_empty_queue_with_playlist_context_is_unknown(mdb):
+    # MOD-378: empty Song table + context == playlist URI -> unknown (not manual_queue)
+    from sqlalchemy import delete
+
+    mdb.execute(delete(Song))
+    mdb.commit()
+    state = {"title": "Fremd", "artist": "Jemand", "track_id": "tX"}
+    watchdog = {"current_track": "tX", "context_uri": "spotify:playlist:pl1"}
+    assert playback_svc.compute_queue_state(mdb, state, watchdog) == "unknown"
+
+
+def test_queue_state_ok_via_watchdog_current_track_in_non_empty_queue(mdb):
+    # watchdog.current_track in a non-empty queue -> ok even when title/artist match nothing
+    state = {"title": "Fremd", "artist": "Jemand", "track_id": None}
+    watchdog = {"current_track": "t2", "context_uri": "spotify:playlist:pl1"}
+    assert playback_svc.compute_queue_state(mdb, state, watchdog) == "ok"
