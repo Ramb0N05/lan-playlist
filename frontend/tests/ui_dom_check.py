@@ -171,6 +171,7 @@ def main() -> int:
         from selenium.webdriver.chrome.options import Options
         from selenium.webdriver.chrome.service import Service
         from selenium.webdriver.common.by import By
+        from selenium.webdriver.common.keys import Keys
 
         opts = Options()
         chrome_binary = os.environ.get("CHROME_BINARY")
@@ -232,13 +233,26 @@ def main() -> int:
             {"source": """
               window.__statusCalls = 0; window.__monCalls = 0; window.__posts = []; window.__queueStateOverride = undefined;
               window.__blobs = {}; window.__downloads = []; window.__revoked = [];
+              window.__searchCalls = []; window.__searchOverride = undefined;  // MOD-381: search request counting + canned results
               const of = window.fetch;
               window.fetch = async (...a) => {
                 const u = String(a[0]);
                 if (u.includes('/api/public/status')) window.__statusCalls++;
                 if (u.includes('/api/admin/playback/status')) window.__monCalls++;
                 if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : ''));
+                if (u.includes('/api/search')) window.__searchCalls.push(u);
                 const res = await of(...a);
+                if (window.__searchOverride !== undefined && u.includes('/api/search')) {
+                  // canned search results so the results list + pagination render without a token
+                  const sp = new URL(u, window.location.origin).searchParams;
+                  const q = sp.get('q') ?? '';
+                  const offset = Number(sp.get('offset') ?? '0');
+                  const items = [
+                    { id: 'r' + offset + 'a', title: 'Lied ' + q, artist: 'Band A', duration_ms: 200000, cover_url: null },
+                    { id: 'r' + offset + 'b', title: 'Song ' + q, artist: 'Band B', duration_ms: 180000, cover_url: null },
+                  ];
+                  return new Response(JSON.stringify({ items, total: 30, offset, limit: 10 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                }
                 if (window.__queueStateOverride !== undefined && (u.includes('/api/public/status') || u.includes('/api/admin/playback/status'))) {
                   try {
                     const body = await res.clone().json();
@@ -425,6 +439,53 @@ def main() -> int:
                 assert has(tid), f"missing testid {tid}"
 
         check("user-view-gap-2", c_userview_gap2)
+
+        # --- MOD-381/D-076: search debounce (400 ms), minimum length 3, identical-query cache, pagination ---
+        def type_in_search(text: str) -> None:
+            f = has("search-field")
+            f.send_keys(Keys.CONTROL, "a")
+            f.send_keys(Keys.BACKSPACE)
+            if text:
+                f.send_keys(text)
+
+        def search_calls():
+            return driver.execute_script("return window.__searchCalls")
+
+        def c_search_no_request_below_3_chars():
+            driver.execute_script("window.__searchCalls = []; window.__searchOverride = true;")
+            type_in_search("ab")
+            time.sleep(1.0)  # longer than the 400 ms debounce window
+            assert search_calls() == [], f"1-2 chars must not fire a request: {search_calls()}"
+            assert "search-results" not in driver.page_source
+
+        check("search-no-request-below-3-chars", c_search_no_request_below_3_chars)
+
+        def c_search_exactly_one_request_after_debounce():
+            type_in_search("abc")
+            time.sleep(0.2)  # still inside the 400 ms debounce window
+            assert search_calls() == [], f"request fired before the debounce window elapsed: {search_calls()}"
+            time.sleep(1.0)
+            calls = search_calls()
+            assert len(calls) == 1 and "q=abc" in calls[0] and "offset=0" in calls[0], f"expected exactly one request, got: {calls}"
+            assert has("search-results")  # results appear automatically after the debounce
+
+        check("search-one-request-after-debounce", c_search_exactly_one_request_after_debounce)
+
+        def c_search_identical_query_served_from_cache():
+            type_in_search("abc")  # same query again within the same session (staleTime 5 min)
+            time.sleep(1.2)
+            calls = search_calls()
+            assert len(calls) == 1, f"identical query must not refetch within 5 min: {calls}"
+
+        check("search-identical-query-cached", c_search_identical_query_served_from_cache)
+
+        def c_search_pagination_fetches_next_offset():
+            has("search-next").click()
+            time.sleep(1.0)
+            calls = search_calls()
+            assert len(calls) == 2 and "q=abc" in calls[1] and "offset=10" in calls[1], f"pagination must fetch offset=10: {calls}"
+
+        check("search-pagination-next-offset", c_search_pagination_fetches_next_offset)
 
         # --- login as admin -> AdminUI (ANF-070..084) ---
         driver.get(BACKEND_URL)
