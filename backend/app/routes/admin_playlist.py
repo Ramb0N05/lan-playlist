@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..auth.dependencies import require_permission
 from ..db import get_db
-from ..models import Event, Song, User, display_name_of
+from ..models import Event, Song, TrackCache, User, display_name_of
 from ..schemas import AdminSongAddRequest, AssignRequest, ReorderRequest
 from ..services.playback import get_valid_token
 from ..services.playlist import PlaylistError, add_song, assign_song, remove_song_async, reorder_song, resolve_track_id, unassign_song
@@ -51,20 +51,27 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
             songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)).scalars().all()
         except Exception:
             pass  # Spotify unreachable -> show DB state only
+    # MOD-383: covers from the TrackCache + DB-only display fallback (same as public queue)
+    from ..services.playlist import song_display_fields
+
+    caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
+    song_rows = []
+    for s in songs:
+        title, artist, duration_ms = song_display_fields(s, caches.get(s.spotify_track_id))
+        cache = caches.get(s.spotify_track_id)
+        song_rows.append({
+            "id": s.id, "title": title, "artist": artist, "duration_ms": duration_ms,
+            "position": s.position_in_playlist, "added_at": s.added_at,
+            "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
+            "added_by_role": user_roles.get(s.added_by_user_id) if s.added_by_user_id else None,
+            "default_role": default_role_name,
+            "privileged": s.added_by_user_id is None,
+            "cover_url": cache.cover_url if cache else None,
+        })
     return {
         "playlist_id": event.active_playlist_id,
         "playlist": playlist_info,
-        "songs": [
-            {
-                "id": s.id, "title": s.title, "artist": s.artist, "duration_ms": s.duration_ms,
-                "position": s.position_in_playlist, "added_at": s.added_at,
-                "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
-                "added_by_role": user_roles.get(s.added_by_user_id) if s.added_by_user_id else None,
-                "default_role": default_role_name,
-                "privileged": s.added_by_user_id is None,
-            }
-            for s in songs
-        ],
+        "songs": song_rows,
     }
 
 

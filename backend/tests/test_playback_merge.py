@@ -297,3 +297,28 @@ def test_queue_state_ok_via_watchdog_current_track_in_non_empty_queue(mdb):
     state = {"title": "Fremd", "artist": "Jemand", "track_id": None}
     watchdog = {"current_track": "t2", "context_uri": "spotify:playlist:pl1"}
     assert playback_svc.compute_queue_state(mdb, state, watchdog) == "ok"
+
+
+# --- MOD-383 (T1): DB-only display fallback on the public status ---
+
+
+def test_public_status_display_fallback_for_id_titled_rows(client, mdb, monkeypatch):
+    now = datetime.now(timezone.utc)
+    # broken row: title == track id, empty artist, duration 0; the cache has the metadata
+    mdb.add(Song(event_id=1, spotify_track_id="t4", title="t4", artist="", duration_ms=0, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=4))
+    mdb.add(TrackCache(spotify_track_id="t4", title="CacheTitel", artist="CacheBand", duration_ms=123000, cover_url="http://img/t4", fetched_at=to_iso(now)))
+    # lonely row: no cache at all -> the raw id stays as last-resort title
+    mdb.add(Song(event_id=1, spotify_track_id="t5", title="t5", artist="", duration_ms=0, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=5))
+    mdb.commit()
+    _watchdog(mdb, playing=True, current_track="t1", progress_ms=10)
+
+    from app.spotify import client as spotify_client_mod
+
+    monkeypatch.setattr(spotify_client_mod.SpotifyClient, "get_track", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no API")), raising=False)
+    r = client.get("/api/public/status")
+    assert r.status_code == 200
+    q = {item["spotify_track_id"]: item for item in r.json()["queue"]}
+    assert q["t1"]["title"] == "Testlied" and q["t1"]["artist"] == "Künstler"  # normal row unchanged
+    assert q["t4"]["title"] == "CacheTitel" and q["t4"]["artist"] == "CacheBand"
+    assert q["t4"]["duration_ms"] == 123000 and q["t4"]["cover_url"] == "http://img/t4"
+    assert q["t5"]["title"] == "t5" and q["t5"]["artist"] == ""

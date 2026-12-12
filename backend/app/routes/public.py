@@ -43,7 +43,9 @@ async def public_status(db: Session = Depends(get_db)):
     renumber_positions(db, event.id)
     db.commit()
     cfg = db.get(__import__("app.models", fromlist=["EventConfig"]).EventConfig, event.id)
-    covers = {c.spotify_track_id: c.cover_url for c in db.execute(select(TrackCache)).scalars().all()}
+    # MOD-383: full cache map for covers and the DB-only display fallback
+    caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
+    covers = {tid: c.cover_url for tid, c in caches.items()}
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
     # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
@@ -83,20 +85,23 @@ async def public_status(db: Session = Depends(get_db)):
             "cover_url": (covers.get(track_id) if track_id else None) or playback_state["cover_url"],
             "queue_state": compute_queue_state(db, playback_state, watchdog),  # MOD-364: identical classification as monitoring
         }
-    queue = [
-        {
+    from ..services.playlist import song_display_fields
+
+    queue = []
+    for s in songs:
+        # MOD-383: display fallback chain - Song values, else TrackCache, else the track id
+        title, artist, duration_ms = song_display_fields(s, caches.get(s.spotify_track_id))
+        queue.append({
             "position": s.position_in_playlist,
-            "title": s.title,
-            "artist": s.artist,
-            "duration_ms": s.duration_ms,
+            "title": title,
+            "artist": artist,
+            "duration_ms": duration_ms,
             "spotify_track_id": s.spotify_track_id,
             "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
             "added_by_role": roles_map.get(s.added_by_user_id) if s.added_by_user_id else None,
             "privileged": s.added_by_user_id is None,
             "cover_url": covers.get(s.spotify_track_id),
-        }
-        for s in songs
-    ]
+        })
     from ..version import get_version
 
     next_reset = budget.next_sunrise_ts(db, event.id)
@@ -108,7 +113,7 @@ async def public_status(db: Session = Depends(get_db)):
         "event": {"id": event.id, "name": event.name, "status": event.status, "timezone": event.timezone},
         "current": current,
         "queue": queue,
-        "total_duration_ms": sum(s.duration_ms for s in songs),
+        "total_duration_ms": sum(q["duration_ms"] for q in queue),  # MOD-383: resolved display durations
         "next_reset_ts": next_reset,
         "playlist_url": f"https://open.spotify.com/playlist/{playlist_id}",
         "default_role": default_role_name,
