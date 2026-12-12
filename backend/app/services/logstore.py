@@ -18,6 +18,28 @@ BACKEND_LOG_CAPACITY = 1000
 DAEMON_LOG_CAPACITY_PER_DEVICE = 1000
 MAX_LIMIT = 1000
 
+# MOD-374: exact level values accepted by the log filters; anything else is ignored
+LOG_LEVELS = ("ERROR", "WARNING", "INFO", "DEBUG")
+
+
+def _entry_matches(entry: dict, level: str | None, logger_filter: str | None, q: str | None, device_id: int | None = None) -> bool:
+    """MOD-374: server-side log filter. level is exact (ERROR/WARNING/INFO/DEBUG,
+    empty or invalid = all), logger and q are case-insensitive substrings, device_id
+    is an exact int match (daemon logs only). Invalid values never raise."""
+    lvl = (level or "").strip()
+    if lvl:
+        if lvl.upper() in LOG_LEVELS and entry.get("level") != lvl.upper():
+            return False
+    lg = (logger_filter or "").strip()
+    if lg and lg.lower() not in (entry.get("logger") or "").lower():
+        return False
+    needle = (q or "").strip()
+    if needle and needle.lower() not in (entry.get("message") or "").lower():
+        return False
+    if device_id is not None and entry.get("device_id") != device_id:
+        return False
+    return True
+
 
 class BackendLogHandler(logging.Handler):
     def __init__(self, capacity: int = BACKEND_LOG_CAPACITY):
@@ -57,8 +79,11 @@ def attach_backend_handler() -> None:
         root.addHandler(_backend_handler)
 
 
-def backend_logs(limit: int = 100) -> list[dict]:
-    return _backend_handler.entries(min(max(1, limit), MAX_LIMIT))
+def backend_logs(limit: int = 100, level: str | None = None, logger: str | None = None, q: str | None = None) -> list[dict]:
+    """MOD-374: newest first, filtered server-side, then bounded to limit."""
+    entries = _backend_handler.entries(limit=MAX_LIMIT)  # newest first
+    filtered = [e for e in entries if _entry_matches(e, level, logger, q)]
+    return filtered[: min(max(1, limit), MAX_LIMIT)]
 
 
 _lock = threading.Lock()
@@ -101,12 +126,14 @@ def record_daemon_logs(device_id: int, entries: list) -> int:
     return max_seq
 
 
-def daemon_logs(limit: int = 100) -> list[dict]:
-    """All stored daemon log entries across devices, newest first, bounded."""
+def daemon_logs(limit: int = 100, level: str | None = None, logger: str | None = None, q: str | None = None, device_id: int | None = None) -> list[dict]:
+    """All stored daemon log entries across devices, newest first, filtered
+    server-side (MOD-374), then bounded."""
     with _lock:
         all_entries = [dict(e) for dq in _daemon_logs.values() for e in dq]
-    all_entries.sort(key=lambda e: (e.get("ts") or "", e.get("seq") or 0))
-    return all_entries[-min(max(1, limit), MAX_LIMIT):][::-1]
+    all_entries.sort(key=lambda e: (e.get("ts") or "", e.get("seq") or 0), reverse=True)
+    filtered = [e for e in all_entries if _entry_matches(e, level, logger, q, device_id)]
+    return filtered[: min(max(1, limit), MAX_LIMIT)]
 
 
 def reset() -> None:

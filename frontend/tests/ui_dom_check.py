@@ -708,6 +708,71 @@ def main() -> int:
 
         check("admin-daemon-log", c_daemon_log)
 
+        # --- MOD-374: filter rows on both log tabs, level filter reduces the seeded list ---
+
+        def set_select(testid: str, value: str) -> None:
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='" + arguments[1] + "']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+                setter.call(el, arguments[0]);
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                """,
+                value, testid,
+            )
+            time.sleep(0.3)
+
+        def set_input(testid: str, value: str) -> None:
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='" + arguments[1] + "']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(el, arguments[0]);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                """,
+                value, testid,
+            )
+            time.sleep(0.3)
+
+        def c_backend_log_filters():
+            has("tab-logs-backend").click()
+            time.sleep(1)
+            assert has("log-filter-level-backend") and has("log-filter-logger-backend") and has("log-filter-q-backend")
+            # the device filter exists only on the daemon tab
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-filter-device-backend']")
+            # a text filter that matches nothing empties the list
+            set_input("log-filter-q-backend", "zzz-kein-treffer")
+            time.sleep(1.2)
+            assert "Keine Einträge." in text_of("log-list-backend")
+            set_input("log-filter-q-backend", "")
+            time.sleep(1.2)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-backend']")
+
+        check("admin-backend-log-filters", c_backend_log_filters)
+
+        def c_daemon_log_filters():
+            has("tab-logs-daemon").click()
+            time.sleep(1)
+            assert has("log-filter-level-daemon") and has("log-filter-logger-daemon") and has("log-filter-q-daemon") and has("log-filter-device-daemon")
+            # seeded daemon log: 1 INFO + 1 ERROR -> the level filter reduces the rendered list
+            set_select("log-filter-level-daemon", "ERROR")
+            time.sleep(1.2)
+            entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-daemon']")
+            assert len(entries) == 1, f"level filter must reduce the list to the ERROR entry, got {len(entries)}"
+            assert has("log-level-ERROR")
+            set_select("log-filter-level-daemon", "")
+            time.sleep(1.2)
+            assert len(driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-daemon']")) == 2
+            # device filter: both seeded entries belong to device 1
+            set_input("log-filter-device-daemon", "999")
+            time.sleep(1.2)
+            assert "Keine Einträge." in text_of("log-list-daemon")
+            set_input("log-filter-device-daemon", "")
+            time.sleep(1.2)
+            assert len(driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-daemon']")) == 2
+
+        check("admin-daemon-log-filters", c_daemon_log_filters)
+
         has("tab-stats").click()
         time.sleep(1)
 
