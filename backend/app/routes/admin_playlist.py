@@ -44,7 +44,9 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
     if token:
         try:
             playlist = await client.get_playlist(event.active_playlist_id, token)
-            playlist_info = {"name": playlist.get("name"), "public": playlist.get("public"), "total_tracks": playlist.get("tracks", {}).get("total")}
+            # MOD-377: the items collection of the playlist object is "items" today, legacy "tracks"
+            items_page = playlist.get("items") or playlist.get("tracks") or {}
+            playlist_info = {"name": playlist.get("name"), "public": playlist.get("public"), "total_tracks": items_page.get("total")}
             await sync_playlist_from_spotify(db, client, event, token)
             songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)).scalars().all()
         except Exception:
