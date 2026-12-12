@@ -2,10 +2,16 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { useDebouncedValue } from "../hooks/debounce";
 import { usePollingQuery } from "../hooks/polling";
 import type { MeOverview, SearchResult } from "../api/types";
 import { SpotifyAttribution } from "../components/Attribution";
 import { Button, Card, Input, formatDuration, formatSec } from "../components/ui";
+
+// MOD-381/D-076: search debounce 400 ms, minimum 3 trimmed chars, 5 min identical-query cache
+const SEARCH_DEBOUNCE_MS = 400;
+const SEARCH_MIN_LENGTH = 3;
+const SEARCH_STALE_TIME_MS = 300_000;
 
 export function UserView() {
   const queryClient = useQueryClient();
@@ -23,10 +29,11 @@ export function UserView() {
   const [displayName, setDisplayName] = useState("");
   const [message, setMessage] = useState<string | null>(null);
 
+  const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
   const search = usePollingQuery<SearchResult>(
-    ["search", query, searchOffset],
-    `/api/search?q=${encodeURIComponent(query)}&offset=${Number(searchOffset)}`,
-    { enabled: query.length > 0, refetchInterval: false },
+    ["search", debouncedQuery, searchOffset],
+    `/api/search?q=${encodeURIComponent(debouncedQuery)}&offset=${Number(searchOffset)}`,
+    { enabled: debouncedQuery.trim().length >= SEARCH_MIN_LENGTH, refetchInterval: false, staleTime: SEARCH_STALE_TIME_MS },
   );
 
   const submit = useMutation({
