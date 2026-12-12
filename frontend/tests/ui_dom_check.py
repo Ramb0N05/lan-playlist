@@ -887,6 +887,92 @@ def main() -> int:
 
         check("admin-daemon-log-filters", c_daemon_log_filters)
 
+        # --- MOD-379: export buttons on both log tabs (client-side Blob download) ---
+
+        def last_download():
+            dls = driver.execute_script("return window.__downloads") or []
+            assert dls, "no download captured"
+            d = dls[-1]
+            time.sleep(0.6)  # let the blob text promise resolve
+            text = driver.execute_script("return (window.__blobs[arguments[0]] || '')", d["url"])
+            revoked = driver.execute_script("return window.__revoked.includes(arguments[0])", d["url"])
+            return d["name"], text, revoked
+
+        NAME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z"
+
+        def c_log_export_buttons_exist():
+            has("tab-logs-backend").click()
+            time.sleep(1)
+            assert has("export-log-backend").text == "Als .log exportieren"
+            assert has("export-json-backend").text == "Als JSON exportieren"
+            has("tab-logs-daemon").click()
+            time.sleep(1)
+            assert has("export-log-daemon").text == "Als .log exportieren"
+            assert has("export-json-daemon").text == "Als JSON exportieren"
+
+        check("admin-log-export-buttons", c_log_export_buttons_exist)
+
+        def c_backend_log_export():
+            has("tab-logs-backend").click()
+            time.sleep(1)
+            has("export-log-backend").click()
+            name, text, revoked = last_download()
+            assert re.fullmatch(rf"backend-log-{NAME_RE}\.log", name), name
+            assert revoked, "object URL must be revoked after the download"
+            assert text.strip(), "backend .log export must contain the startup entries"
+            has("export-json-backend").click()
+            name, text, _ = last_download()
+            assert re.fullmatch(rf"backend-log-{NAME_RE}\.json", name), name
+            data = _json.loads(text)
+            assert isinstance(data, list) and data and all("level" in e and "message" in e and "ts" in e for e in data)
+
+        check("admin-backend-log-export", c_backend_log_export)
+
+        def c_daemon_log_export_respects_level_filter():
+            has("tab-logs-daemon").click()
+            time.sleep(1)
+            set_select("log-filter-level-daemon", "ERROR")
+            time.sleep(1.2)
+            has("export-log-daemon").click()
+            name, text, _ = last_download()
+            assert re.fullmatch(rf"daemon-log-{NAME_RE}\.log", name), name
+            lines = [l for l in text.splitlines() if l.strip()]
+            assert len(lines) == 1, f"active level filter must be reflected in the .log export: {lines}"
+            assert " ERROR " in lines[0] and "daemon.control.linux" in lines[0] and "· Gerät 1" in lines[0] and "pactl Testfehler" in lines[0], lines[0]
+            has("export-json-daemon").click()
+            name, text, _ = last_download()
+            assert re.fullmatch(rf"daemon-log-{NAME_RE}\.json", name), name
+            data = _json.loads(text)
+            assert isinstance(data, list) and len(data) == 1 and data[0]["level"] == "ERROR" and data[0]["message"] == "pactl Testfehler"
+            set_select("log-filter-level-daemon", "")
+            time.sleep(1.2)
+            # without filter the JSON export contains both seeded entries, raw as received
+            has("export-json-daemon").click()
+            _, text, _ = last_download()
+            data = _json.loads(text)
+            assert isinstance(data, list) and len(data) == 2 and all("seq" in e and "boot_id" in e for e in data)
+
+        check("admin-daemon-log-export", c_daemon_log_export_respects_level_filter)
+
+        def c_log_export_empty_list_allowed():
+            has("tab-logs-backend").click()
+            time.sleep(1)
+            set_input("log-filter-q-backend", "zzz-kein-treffer")
+            time.sleep(1.2)
+            btn = has("export-json-backend")
+            assert not btn.get_attribute("disabled"), "export buttons stay enabled on an empty list"
+            btn.click()
+            name, text, _ = last_download()
+            assert re.fullmatch(rf"backend-log-{NAME_RE}\.json", name), name
+            assert _json.loads(text) == []
+            has("export-log-backend").click()
+            _, text, _ = last_download()
+            assert text == "", "empty list exports an empty .log file"
+            set_input("log-filter-q-backend", "")
+            time.sleep(1.2)
+
+        check("admin-log-export-empty", c_log_export_empty_list_allowed)
+
         has("tab-stats").click()
         time.sleep(1)
 
