@@ -2298,7 +2298,9 @@ def test_spotify_running_false_logs_throttled_diagnostic(monkeypatch, caplog):
     _patch_ps(monkeypatch, stdout="   100 bash /usr/bin/bash\n")  # MOD-372: ps fallback finds nothing either
     with caplog.at_level("WARNING", logger="daemon.supervisor"):
         assert supervisor.spotify_running("/usr/bin/spotify") is False
-    assert any("not recognized" in r.message and "bash" in r.message for r in caplog.records)
+    # MOD-373: bounded diagnostic - candidates and process count, but never a process list
+    assert any("not recognized" in r.message and "spotify" in r.message and "total=" in r.message for r in caplog.records)
+    assert not any("not recognized" in r.message and "bash" in r.message for r in caplog.records)
     caplog.clear()
     with caplog.at_level("WARNING", logger="daemon.supervisor"):
         assert supervisor.spotify_running("/usr/bin/spotify") is False
@@ -2379,6 +2381,48 @@ def test_restart_client_kills_client_detected_by_ps_fallback(monkeypatch):
     monkeypatch.setattr(supervisor, "start_client", lambda *a, **k: True)
     assert supervisor.restart_client("/usr/bin/spotify") is True
     assert killed == [4242]  # killed via the same combined matcher, not the psutil-only loop
+
+
+# --- MOD-373: the daemon log must never contain the full process list ---
+
+
+def test_diagnostic_never_logs_non_spotify_process_names(monkeypatch, caplog):
+    supervisor._last_diag_log_at = -9999.0  # force the diagnostic line
+    names = ["bash", "vim", "kworker/u8:2", "pipewire", "Xwayland"]
+    _patch_process_iter(
+        monkeypatch,
+        [{"name": n, "exe": f"/usr/bin/{n}", "cmdline": [f"/usr/bin/{n}"]} for n in names],
+    )
+    _patch_ps(monkeypatch, stdout="".join(f"  {100 + i} {n} /usr/bin/{n}\n" for i, n in enumerate(names)))
+    with caplog.at_level("WARNING", logger="daemon.supervisor"):
+        assert supervisor.spotify_running("/usr/bin/spotify") is False
+    warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING and "not recognized" in r.message]
+    assert len(warnings) == 1
+    msg = warnings[0]
+    for n in names:  # none of the non-spotify process names may appear
+        assert n not in msg
+    assert "spotify" in msg  # match candidates are still logged
+    assert f"total={len(names)}" in msg  # process count is logged
+    assert "spotify-name-hits=0" in msg
+    supervisor._last_diag_log_at = -9999.0
+
+
+def test_diagnostic_counts_spotify_name_hits_without_logging_names(monkeypatch, caplog):
+    supervisor._last_diag_log_at = -9999.0
+    _patch_process_iter(
+        monkeypatch,
+        [
+            {"name": "bash", "exe": "/usr/bin/bash", "cmdline": ["/usr/bin/bash"]},
+            {"name": "spotifyd", "exe": "/usr/bin/spotifyd", "cmdline": ["/usr/bin/spotifyd"]},  # contains "spotify", basename is no candidate
+        ],
+    )
+    _patch_ps(monkeypatch, stdout="  100 bash /usr/bin/bash\n")
+    with caplog.at_level("WARNING", logger="daemon.supervisor"):
+        assert supervisor.spotify_running("/usr/bin/spotify-launcher") is False  # basename "spotifyd" is no match candidate
+    msg = next(r.message for r in caplog.records if r.levelno == logging.WARNING and "not recognized" in r.message)
+    assert "total=2" in msg and "spotify-name-hits=1" in msg
+    assert "spotifyd" not in msg and "bash" not in msg  # count only, no names
+    supervisor._last_diag_log_at = -9999.0
 
 
 # --- MOD-362: heartbeat HTTP request lines must not flood the daemon log ---

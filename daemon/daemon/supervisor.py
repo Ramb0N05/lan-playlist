@@ -62,20 +62,24 @@ def _matches(proc_info: dict, candidates: set[str]) -> bool:
     return False
 
 
-def _observed_processes() -> str:
-    """MOD-360: snapshot of observed process name/exe/cmdline basenames for the
-    throttled diagnostic log line (names only, no arguments - safe to log)."""
-    parts: list[str] = []
+def _observed_process_summary() -> str:
+    """MOD-373: bounded diagnostic summary - the daemon log must never contain the
+    list of all running processes. Only the total count of observed processes and
+    the count of those whose name/exe/cmdline contains "spotify" are reported; no
+    other process names are ever logged."""
+    total = 0
+    spotify_hits = 0
     for proc in psutil.process_iter(["name", "exe", "cmdline"]):
         try:
-            name = proc.info.get("name") or "?"
-            exe = proc.info.get("exe") or ""
-            cmdline = proc.info.get("cmdline") or []
-            cmd0 = _basename(str(cmdline[0])) if cmdline and cmdline[0] else "-"
-            parts.append(f"{name}|exe={_basename(exe) if exe else '-'}|cmd0={cmd0}")
+            total += 1
+            name = (proc.info.get("name") or "").lower()
+            exe = (proc.info.get("exe") or "").lower()
+            cmdline = " ".join(str(c) for c in (proc.info.get("cmdline") or [])).lower()
+            if "spotify" in name or "spotify" in exe or "spotify" in cmdline:
+                spotify_hits += 1
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-    return "; ".join(parts) or "none"
+    return f"total={total}, spotify-name-hits={spotify_hits}"
 
 
 # MOD-372: ps-based fallback stage. Field report: with the client running as
@@ -165,7 +169,7 @@ def spotify_running(executable_path: str | None = None) -> bool:
         logger.warning(
             "spotify client not recognized (match candidates: %s); observed processes: %s",
             ", ".join(sorted(_candidate_basenames(executable_path))),
-            _observed_processes(),
+            _observed_process_summary(),
         )
     return False
 
