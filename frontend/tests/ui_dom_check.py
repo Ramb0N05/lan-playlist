@@ -353,26 +353,42 @@ def main() -> int:
             "unknown": "Hinweis: Wiedergabe-Kontext unbekannt \u2013 der Song kann nicht der Veranstaltungs-Warteschlange zugeordnet werden.",
         }
 
-        def set_queue_override(val) -> None:
-            driver.execute_script("window.__queueStateOverride = arguments[0];", val)
-            time.sleep(5.6)  # next 5 s status poll picks the override up
+        def reload_with_queue_override(val, to_monitoring: bool = False) -> None:
+            # deterministic: register the override for the next document (the fetch hook
+            # applies it to the first status response), keep a fresh daemon report + watchdog
+            # so a current track exists (hasTrack), then reload
+            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__queueStateOverride = %s;" % _json.dumps(val)})
+            set_daemon_playback(True, 1000)
+            set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            if to_monitoring:
+                has("nav-admin").click()
+                time.sleep(0.8)
+                set_daemon_playback(True, 1000)  # keep the daemon report fresh for the monitoring fetch
+                has("tab-monitoring").click()
+                time.sleep(1.2)
+
+        def assert_hint_for(val) -> None:
+            if val in HINT_TEXTS:
+                hint = has("queue-state-hint")
+                assert hint.get_attribute("data-queue-state") == val, f"expected {val}, got {hint.get_attribute('data-queue-state')}"
+                assert hint.text == HINT_TEXTS[val], f"{val}: {hint.text!r}"
+            else:
+                assert "queue-state-hint" not in driver.page_source, f"no hint element may render for {val!r}"
 
         def c_queue_hint_only_concrete_states_public():
-            for val in ("ok", None, "garbage-state"):
-                set_queue_override(val)
-                assert "queue-state-hint" not in driver.page_source, f"no hint element may render for {val!r}"
-            for state, text in HINT_TEXTS.items():
-                set_queue_override(state)
-                hint = has("queue-state-hint")
-                assert hint.get_attribute("data-queue-state") == state, f"expected {state}, got {hint.get_attribute('data-queue-state')}"
-                assert hint.text == text, f"{state}: {hint.text!r}"
-            driver.execute_script("window.__queueStateOverride = undefined;")
+            for val in ("ok", None, "garbage-state", "foreign_playlist", "manual_queue", "unknown"):
+                reload_with_queue_override(val)
+                assert_hint_for(val)
 
         check("queue-state-hint-only-concrete-public", c_queue_hint_only_concrete_states_public)
-        driver.get(BACKEND_URL)  # reload: hook re-runs, override reset, real queue_state again
-        time.sleep(1.5)
-
+        # reset the override (last registered CDP script wins on every new document) and restore
+        driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__queueStateOverride = undefined;"})
         set_daemon_playback(True, 1000)  # restore playing state for the remaining checks
+        set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
+        driver.get(BACKEND_URL)
+        time.sleep(1.5)
 
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()
@@ -496,6 +512,8 @@ def main() -> int:
 
         check("admin-playlist", c_playlist)
 
+        set_daemon_playback(True, 1000)  # fresh report: current track present even if the watchdog tick failed meanwhile
+        set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
         has("tab-monitoring").click()
         time.sleep(1)
 
@@ -558,19 +576,26 @@ def main() -> int:
         check("admin-monitoring", c_monitoring)
 
         def c_queue_hint_only_concrete_states_monitoring():
-            # MOD-378: same rendering rules on the monitoring page (uses the same component)
-            for val in ("ok", None, "garbage-state"):
-                set_queue_override(val)
-                assert "queue-state-hint" not in driver.page_source, f"no hint element may render on monitoring for {val!r}"
-            for state, text in HINT_TEXTS.items():
-                set_queue_override(state)
-                hint = has("queue-state-hint")
-                assert hint.get_attribute("data-queue-state") == state
-                assert hint.text == text, f"{state}: {hint.text!r}"
-            driver.execute_script("window.__queueStateOverride = undefined;")
-            time.sleep(5.6)  # let the next poll restore the real queue_state
+            # MOD-378: same rendering rules on the monitoring page (same shared component)
+            for val in ("ok", None, "garbage-state", "foreign_playlist", "manual_queue", "unknown"):
+                reload_with_queue_override(val, to_monitoring=True)
+                assert_hint_for(val)
 
         check("queue-state-hint-only-concrete-monitoring", c_queue_hint_only_concrete_states_monitoring)
+        # reset override + fresh playback state so the following checks see a current track
+        driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__queueStateOverride = undefined;"})
+        set_daemon_playback(True, 1000)
+        set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
+        driver.get(BACKEND_URL)
+        time.sleep(1.2)
+        has("nav-admin").click()
+        time.sleep(0.8)
+        set_daemon_playback(True, 1000)
+        has("tab-monitoring").click()
+        time.sleep(1.2)
+
+        set_daemon_playback(True, 1000)  # keep a current track for the progress-tick checks
+        set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
 
         def c_monitoring_progress_ticks():
             # MOD-363: position ticks locally every second without new status requests
