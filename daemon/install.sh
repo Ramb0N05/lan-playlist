@@ -12,7 +12,8 @@ set -euo pipefail
 
 DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UNIT_SRC="$DAEMON_DIR/lan-playlist-daemon.service"
-UNIT_DST="/etc/systemd/system/lan-playlist-daemon.service"
+# LAN_PLAYLIST_UNIT_DST override exists for tests only
+UNIT_DST="${LAN_PLAYLIST_UNIT_DST:-/etc/systemd/system/lan-playlist-daemon.service}"
 
 MODE="${1:-install}"
 
@@ -76,6 +77,28 @@ install_dbus_build_deps() {
   fi
 }
 
+# --- MOD-382/D-077: stop a running daemon BEFORE touching the venv or the unit ---
+# Decision tree: 1. unit not installed (no unit file and systemctl cat fails) -> nothing
+# to stop; 2. unit installed but inactive -> nothing to stop; 3. active -> stop, and
+# abort (exit 1) when the stop fails, before anything is created or overwritten.
+stop_running_daemon() {
+  if [ ! -e "$UNIT_DST" ] && ! systemctl cat lan-playlist-daemon >/dev/null 2>&1; then
+    echo "[install] no systemd unit for lan-playlist-daemon installed - nothing to stop"
+    return 0
+  fi
+  if ! systemctl is-active --quiet lan-playlist-daemon 2>/dev/null; then
+    echo "[install] unit installed but inactive - nothing to stop"
+    return 0
+  fi
+  echo "[install] daemon is running - stopping lan-playlist-daemon before touching the venv or the unit"
+  if sudo systemctl stop lan-playlist-daemon; then
+    echo "[install] daemon stopped"
+    return 0
+  fi
+  printf '\033[0;31m[install] ERROR: could not stop the running daemon (systemctl stop failed - root/sudo required); aborting before any file is created or overwritten\033[0m\n' >&2
+  return 1
+}
+
 uninstall() {
   echo "[uninstall] stopping service (if present)"
   sudo systemctl stop lan-playlist-daemon 2>/dev/null || true
@@ -100,6 +123,11 @@ uninstall() {
 }
 
 install() {
+  # MOD-382: a running daemon must be stopped first - never pip-install into the venv
+  # a live daemon runs from, never overwrite its unit while the service is active
+  if ! stop_running_daemon; then
+    exit 1
+  fi
   VENV_DIR="$(pick_venv_dir)"
   CONFIG_FILE="$(pick_config_file)"
   echo "[install] desktop user: $DESKTOP_USER (uid $DESKTOP_UID), venv: $VENV_DIR, config: $CONFIG_FILE"
@@ -191,16 +219,17 @@ TOML
     sudo cp "$UNIT_TMP" "$UNIT_DST"
     sudo systemctl daemon-reload
     echo "[install] systemd unit written to $UNIT_DST + daemon-reload done (User=$DESKTOP_USER, DAEMON_CONFIG=$CONFIG_FILE)"
-    echo "[next]    sudo systemctl enable --now lan-playlist-daemon"
   else
     cp "$UNIT_TMP" "$HOME/lan-playlist-daemon.service"
     echo "[install] not root: unit written to $HOME/lan-playlist-daemon.service"
     echo "[next]    sudo cp $HOME/lan-playlist-daemon.service $UNIT_DST && sudo systemctl daemon-reload"
-    echo "[next]    sudo systemctl enable --now lan-playlist-daemon"
   fi
   rm -f "$UNIT_TMP"
 
-  echo "[done] daemon installed. Edit $CONFIG_FILE, then enable the service (see [next] lines)."
+  # MOD-382: the installer never starts/restarts/enables the daemon - it was stopped
+  # before the install (if it ran) and is deliberately left stopped
+  echo "[done] daemon installed. The daemon was intentionally left stopped - edit $CONFIG_FILE, then start it manually with:"
+  echo "[next]    sudo systemctl start lan-playlist-daemon   (first-time setup: sudo systemctl enable --now lan-playlist-daemon)"
 }
 
 case "$MODE" in
