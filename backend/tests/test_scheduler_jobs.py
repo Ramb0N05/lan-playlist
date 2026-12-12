@@ -71,7 +71,8 @@ def test_finish_elapsed_events(db, event):
 def test_watchdog_records_play_history(db, event):
     song = Song(event_id=event.id, spotify_track_id="trk1", title="T", artist="A", duration_ms=1000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=0)
     db.add(song)
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="user-read-playback-state")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="user-read-playback-state")
     db.add(acc)
     db.commit()
 
@@ -97,7 +98,8 @@ def test_watchdog_records_play_history(db, event):
 
 
 def test_watchdog_warns_on_pause_and_wrong_context(db, event):
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
     db.add(acc)
     db.commit()
 
@@ -114,7 +116,8 @@ def test_watchdog_warns_on_pause_and_wrong_context(db, event):
 
 
 def test_watchdog_detects_silent_daemon(db, event):
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
     dev = PlaybackDevice(name="pc", device_token_hash="h", last_seen=to_iso(datetime.now(timezone.utc) - timedelta(minutes=10)), spotify_process_status="running", last_report_json="{}", restart_on_exit=1, listener_address="192.168.1.5:9753", created_at=to_iso(datetime.now(timezone.utc)))
     db.add(acc)
     db.add(dev)
@@ -135,7 +138,8 @@ def test_watchdog_pause_keeps_track_and_marks_paused(db, event):
     """PLA-024: paused playback state still yields current_track/progress_ms, paused=true, no play_history."""
     song = Song(event_id=event.id, spotify_track_id="trk1", title="T", artist="A", duration_ms=1000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=0)
     db.add(song)
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
     db.add(acc)
     db.commit()
 
@@ -168,7 +172,8 @@ def test_watchdog_daemon_silent_threshold_follows_config(db, event, monkeypatch)
 
     monkeypatch.delenv("HEARTBEAT_EXPECTED_INTERVAL_SEC", raising=False)
     get_settings.cache_clear()
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
     dev = PlaybackDevice(name="pc", device_token_hash="h", last_seen=to_iso(datetime.now(timezone.utc) - timedelta(seconds=10)), spotify_process_status="running", last_report_json="{}", restart_on_exit=1, listener_address="192.168.1.5:9753", created_at=to_iso(datetime.now(timezone.utc)))
     db.add(acc)
     db.add(dev)
@@ -202,7 +207,8 @@ def test_heartbeat_expected_interval_default_is_one_second():
 
 def test_watchdog_calls_spotify_api_once_per_tick(db, event):
     """PLA-040/042: exactly one Get Playback State per watchdog tick; endpoint set unchanged."""
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
     db.add(acc)
     db.commit()
 
@@ -241,7 +247,8 @@ def test_watchdog_tick_quota_cooldown_warning_without_spotify_call(db, event):
     and the client is never successfully called."""
     from app.spotify.client import QuotaActiveError, QuotaExceededError
 
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
     db.add(acc)
     db.commit()
 
@@ -267,7 +274,8 @@ def test_watchdog_tick_quota_exceeded_warning(db, event):
     """MOD-380: a QuotaExceededError from get_playback_state yields the same warning shape."""
     from app.spotify.client import QuotaExceededError
 
-    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),  # MOD-384: valid token, no refresh needed
+    authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
     db.add(acc)
     db.commit()
 
@@ -280,3 +288,61 @@ def test_watchdog_tick_quota_exceeded_warning(db, event):
     result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
     warning = next(w for w in result["warnings"] if w["code"] == "quota_cooldown")
     assert "player" in warning["message"] and "10" in warning["message"]  # 600 s -> ~10 Min.
+
+
+def test_watchdog_tick_refreshes_expired_token_before_playback_call(db, event):
+    """MOD-384 (T2): watchdog_tick obtains the token via get_valid_token - an expired
+    stored token is refreshed first and the refreshed token is what reaches the API."""
+    past = to_iso(datetime.now(timezone.utc) - timedelta(minutes=5))
+    acc = SpotifyAccount(account="playback", access_token="stale-tok", refresh_token="rt", expires_at=past, authorized_at=past, scopes="x")
+    db.add(acc)
+    db.commit()
+
+    seen = {}
+
+    class FakeClient:
+        async def refresh_token(self, refresh_token, client_id, client_secret):
+            assert refresh_token == "rt"
+            return {"access_token": "fresh-tok", "expires_in": 3600}
+
+        async def get_playback_state(self, token):
+            seen["token"] = token
+            return {"is_playing": True, "device": {"id": "d"}, "context": {"uri": f"spotify:playlist:{event.active_playlist_id}"}, "item": {"id": "trk1"}, "progress_ms": 0}
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    assert seen["token"] == "fresh-tok", "the raw expired token must not be used (would 401)"
+    assert result["playing"] is True and result["warnings"] == []
+    db.expire_all()
+    assert db.execute(select(SpotifyAccount).where(SpotifyAccount.account == "playback")).scalar_one().access_token == "fresh-tok"
+
+
+def test_watchdog_tick_without_valid_token_keeps_warning_and_skips_api(db, event):
+    """MOD-384 (T2): when get_valid_token yields None (e.g. invalid_grant -> re-auth),
+    the tick keeps the no_active_event_or_token warning and never calls the API."""
+    from app.spotify.client import InvalidGrantError
+
+    past = to_iso(datetime.now(timezone.utc) - timedelta(minutes=5))
+    acc = SpotifyAccount(account="playback", access_token="stale-tok", refresh_token="rt", expires_at=past, authorized_at=past, scopes="x")
+    db.add(acc)
+    db.commit()
+
+    calls = {"n": 0}
+
+    class FakeClient:
+        async def refresh_token(self, refresh_token, client_id, client_secret):
+            raise InvalidGrantError("bad refresh token")
+
+        async def get_playback_state(self, token):
+            calls["n"] += 1
+            return {"is_playing": True}
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    codes = {w["code"] for w in result["warnings"]}
+    assert codes == {"no_active_event_or_token"}
+    assert calls["n"] == 0
+    db.expire_all()
+    assert db.execute(select(SpotifyAccount).where(SpotifyAccount.account == "playback")).scalar_one().access_token is None  # re-auth required

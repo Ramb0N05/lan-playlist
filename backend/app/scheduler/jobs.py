@@ -197,8 +197,19 @@ async def watchdog_tick(
         db.commit()
         return result
 
+    # MOD-384: always use a valid token (refresh before expiry) - the raw stored token
+    # 401s on every tick after its 1 h lifetime
+    from ..services.playback import get_valid_token
+
+    token = await get_valid_token(db, "playback", spotify_client)
+    if token is None:
+        result["warnings"].append({"code": "no_active_event_or_token", "message": "Kein aktives Event oder kein Playback-Token"})
+        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
+        db.commit()
+        return result
+
     try:
-        state = await spotify_client.get_playback_state(playback.access_token)
+        state = await spotify_client.get_playback_state(token)
     except (QuotaActiveError, QuotaExceededError) as exc:
         # MOD-380/D-075: quota cooldown -> dedicated warning with family + remaining minutes
         remaining = exc.remaining if isinstance(exc, QuotaActiveError) else exc.retry_after
