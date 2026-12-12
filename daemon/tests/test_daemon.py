@@ -2280,9 +2280,22 @@ def test_spotify_running_matches_cmdline_basename_and_windows_exe(monkeypatch):
     assert supervisor.spotify_running("/snap/bin/spotify") is True
 
 
+def _patch_ps(monkeypatch, stdout="", returncode=0):
+    """MOD-372: fake `ps -ax -o pid=,comm=,args=` output (pid comm args0 per row)."""
+
+    class FakePsProc:
+        def __init__(self):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = ""
+
+    monkeypatch.setattr(supervisor.subprocess, "run", lambda *a, **kw: FakePsProc())
+
+
 def test_spotify_running_false_logs_throttled_diagnostic(monkeypatch, caplog):
     supervisor._last_diag_log_at = -9999.0  # force the diagnostic line
     _patch_process_iter(monkeypatch, [{"name": "bash", "exe": "/usr/bin/bash", "cmdline": ["/usr/bin/bash"]}])
+    _patch_ps(monkeypatch, stdout="   100 bash /usr/bin/bash\n")  # MOD-372: ps fallback finds nothing either
     with caplog.at_level("WARNING", logger="daemon.supervisor"):
         assert supervisor.spotify_running("/usr/bin/spotify") is False
     assert any("not recognized" in r.message and "bash" in r.message for r in caplog.records)
@@ -2303,6 +2316,69 @@ def test_supervise_tick_passes_configured_exe_path(monkeypatch):
     cfg = FakeConfig()
     assert supervisor.supervise_tick(cfg) == "running"
     assert seen["path"] == "/usr/bin/spotify"
+
+
+# --- MOD-372: ps fallback stage for client detection ---
+
+
+def test_spotify_running_detects_opt_spotify_via_ps_fallback(monkeypatch):
+    # psutil sees nothing, but `ps -ax` shows the client as /opt/spotify/spotify
+    _patch_process_iter(monkeypatch, [{"name": "bash", "exe": "/usr/bin/bash", "cmdline": ["/usr/bin/bash"]}])
+    _patch_ps(monkeypatch, stdout="   100 bash /usr/bin/bash\n  4242 spotify /opt/spotify/spotify\n")
+    assert supervisor.spotify_running("/usr/bin/spotify") is True
+
+
+def test_spotify_running_ps_fallback_matches_args0_substring_case_insensitive(monkeypatch):
+    _patch_process_iter(monkeypatch, [])
+    _patch_ps(monkeypatch, stdout="  4242 custom /opt/Spotify/spotify --flag\n")
+    assert supervisor.spotify_running() is True  # "spotify" substring in args[0]
+
+
+def test_spotify_running_ps_fallback_detection_stage_logged_throttled(monkeypatch, caplog):
+    supervisor._last_detect_log_at = -9999.0
+    _patch_process_iter(monkeypatch, [])
+    _patch_ps(monkeypatch, stdout="  4242 spotify /opt/spotify/spotify\n")
+    with caplog.at_level("INFO", logger="daemon.supervisor"):
+        assert supervisor.spotify_running() is True
+    assert any("detected via ps" in r.message for r in caplog.records)
+    caplog.clear()
+    with caplog.at_level("INFO", logger="daemon.supervisor"):
+        assert supervisor.spotify_running() is True
+    assert not any("detected via" in r.message for r in caplog.records)  # throttled
+    supervisor._last_detect_log_at = -9999.0
+
+
+def test_spotify_running_false_when_both_stages_find_nothing_and_throttle_unaffected(monkeypatch):
+    supervisor._reset_throttle()
+    supervisor._last_start_ok_at = None
+    _patch_process_iter(monkeypatch, [{"name": "bash", "exe": "/usr/bin/bash", "cmdline": ["/usr/bin/bash"]}])
+    _patch_ps(monkeypatch, stdout="   100 bash /usr/bin/bash\n")
+    assert supervisor.spotify_running("/usr/bin/spotify") is False
+    starts = {"n": 0}
+    monkeypatch.setattr(supervisor, "start_client", lambda *a, **k: starts.__setitem__("n", starts["n"] + 1) or True)
+    cfg = FakeConfig()
+    assert supervisor.supervise_tick(cfg) == "restarted"  # restart throttle unaffected
+    assert starts["n"] == 1
+    supervisor._reset_throttle()
+    supervisor._last_start_ok_at = None
+
+
+def test_restart_client_kills_client_detected_by_ps_fallback(monkeypatch):
+    _patch_process_iter(monkeypatch, [])  # psutil-only kill loop sees nothing
+    _patch_ps(monkeypatch, stdout="  4242 spotify /opt/spotify/spotify\n")
+    killed = []
+
+    class FakeKillProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def kill(self):
+            killed.append(self.pid)
+
+    monkeypatch.setattr(supervisor.psutil, "Process", FakeKillProc)
+    monkeypatch.setattr(supervisor, "start_client", lambda *a, **k: True)
+    assert supervisor.restart_client("/usr/bin/spotify") is True
+    assert killed == [4242]  # killed via the same combined matcher, not the psutil-only loop
 
 
 # --- MOD-362: heartbeat HTTP request lines must not flood the daemon log ---

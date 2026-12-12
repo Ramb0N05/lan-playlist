@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import time
 
@@ -26,6 +27,9 @@ last_start_error: str | None = None
 # MOD-360: throttled diagnostic line when a running client is not recognized
 _DIAG_LOG_INTERVAL_SEC = 60.0
 _last_diag_log_at: float = -_DIAG_LOG_INTERVAL_SEC
+
+# MOD-372: throttled line naming the stage that detected the client ("psutil"/"ps")
+_last_detect_log_at: float = -_DIAG_LOG_INTERVAL_SEC
 
 
 def _basename(path: str) -> str:
@@ -73,6 +77,59 @@ def _observed_processes() -> str:
             continue
     return "; ".join(parts) or "none"
 
+
+# MOD-372: ps-based fallback stage. Field report: with the client running as
+# /opt/spotify/spotify, psutil-based matching missed it while `ps -ax` showed the
+# process reliably. Raw ps output is never logged - only the detecting stage name.
+_PS_TIMEOUT_SEC = 5
+_PS_ROW_RE = re.compile(r"^\s*(\d+)\s+(\S+)\s+(\S+)")
+
+
+def _ps_rows() -> list[tuple[int, str, str]]:
+    """Rows (pid, comm, args0) of `ps -ax -o pid=,comm=,args=`; empty on any error."""
+    try:
+        proc = subprocess.run(["ps", "-ax", "-o", "pid=,comm=,args="], capture_output=True, text=True, timeout=_PS_TIMEOUT_SEC)
+    except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    rows: list[tuple[int, str, str]] = []
+    for line in (proc.stdout or "").splitlines():
+        m = _PS_ROW_RE.match(line)
+        if m:
+            rows.append((int(m.group(1)), m.group(2), m.group(3)))
+    return rows
+
+
+def _ps_row_matches(comm: str, args0: str, candidates: set[str]) -> bool:
+    if comm.lower() in candidates:
+        return True
+    if args0:
+        if _basename(args0) in candidates:
+            return True
+        if "spotify" in args0.lower():
+            return True
+    return False
+
+
+def _find_client(executable_path: str | None) -> tuple[str | None, list, list[int]]:
+    """Combined matcher: (detecting stage, matched psutil procs, matched ps pids).
+    Stage is "psutil" or "ps" when the client was found, else None."""
+    candidates = _candidate_basenames(executable_path)
+    procs = []
+    for proc in psutil.process_iter(["name", "exe", "cmdline"]):
+        try:
+            if _matches(proc.info, candidates):
+                procs.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    if procs:
+        return "psutil", procs, []
+    pids = [pid for pid, comm, args0 in _ps_rows() if _ps_row_matches(comm, args0, candidates)]
+    if pids:
+        return "ps", [], pids
+    return None, [], []
+
 # MOD-110: restart-loop throttle. A start chain whose client dies immediately
 # (or fails with the same error code) twice in a row is not retried for
 # RESTART_THROTTLE_SEC; the heartbeat then carries "start_throttled".
@@ -88,24 +145,26 @@ def _reset_throttle() -> None:
 
 
 def spotify_running(executable_path: str | None = None) -> bool:
-    """MOD-360: reliable detection of a running client - case-insensitive match on
-    the process name, the exe basename or the cmdline[0] basename against the
-    well-known names plus the configured spotify_executable_path. When nothing
-    matches, a throttled diagnostic line logs the observed processes."""
-    global _last_diag_log_at
-    candidates = _candidate_basenames(executable_path)
-    for proc in psutil.process_iter(["name", "exe", "cmdline"]):
-        try:
-            if _matches(proc.info, candidates):
-                return True
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
+    """MOD-360/MOD-372: reliable detection of a running client - psutil match on
+    process name, exe basename or cmdline[0] basename against the well-known
+    names plus the configured spotify_executable_path; on a psutil miss a ps
+    fallback stage (`ps -ax -o pid=,comm=,args=`) matches comm, args[0] basename
+    and a case-insensitive "spotify" substring on args[0] (covers /opt/spotify/spotify).
+    The detecting stage is logged throttled; when nothing matches, a throttled
+    diagnostic line is written."""
+    global _last_diag_log_at, _last_detect_log_at
+    stage, _, _ = _find_client(executable_path)
     now = time.monotonic()
+    if stage is not None:
+        if now - _last_detect_log_at >= _DIAG_LOG_INTERVAL_SEC:
+            _last_detect_log_at = now
+            logger.info("spotify client detected via %s", stage)
+        return True
     if now - _last_diag_log_at >= _DIAG_LOG_INTERVAL_SEC:
         _last_diag_log_at = now
         logger.warning(
             "spotify client not recognized (match candidates: %s); observed processes: %s",
-            ", ".join(sorted(candidates)),
+            ", ".join(sorted(_candidate_basenames(executable_path))),
             _observed_processes(),
         )
     return False
@@ -136,13 +195,18 @@ def start_client(executable_path: str, playlist_uri: str | None = None) -> bool:
 
 
 def restart_client(executable_path: str, playlist_uri: str | None = None) -> bool:
-    """Kill a running client (same match as spotify_running) and start it again."""
-    candidates = _candidate_basenames(executable_path)
-    for proc in psutil.process_iter(["name", "exe", "cmdline", "pid"]):
+    """Kill a running client via the same combined matcher as spotify_running
+    (psutil procs and ps-fallback pids) and start it again."""
+    _, procs, ps_pids = _find_client(executable_path)
+    for proc in procs:
         try:
-            if _matches(proc.info, candidates):
-                proc.kill()
+            proc.kill()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    for pid in ps_pids:
+        try:
+            psutil.Process(pid).kill()
+        except Exception:
             continue
     return start_client(executable_path, playlist_uri)
 
