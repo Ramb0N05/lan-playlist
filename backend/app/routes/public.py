@@ -72,6 +72,7 @@ async def public_status(db: Session = Depends(get_db)):
             "title": playback_state["title"],
             "artist": playback_state["artist"],
             "spotify_track_id": track_id,
+            "song_id": playback_state["song_id"],  # MOD-385: internal Song id for the queue highlight
             "position": playback_state["position"],
             "duration_ms": duration_ms or 0,
             "added_by": users.get(playback_state["added_by_user_id"]) if playback_state["added_by_user_id"] else None,
@@ -97,6 +98,7 @@ async def public_status(db: Session = Depends(get_db)):
             "artist": artist,
             "duration_ms": duration_ms,
             "spotify_track_id": s.spotify_track_id,
+            "song_id": s.id,  # MOD-385
             "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
             "added_by_role": roles_map.get(s.added_by_user_id) if s.added_by_user_id else None,
             "privileged": s.added_by_user_id is None,

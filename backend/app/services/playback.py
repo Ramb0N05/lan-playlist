@@ -269,6 +269,7 @@ def resolve_track_db(db: Session, track_id: str | None) -> dict | None:
             "position": song.position_in_playlist,
             "added_by_user_id": song.added_by_user_id,
             "cover_url": None,
+            "song_id": song.id,  # MOD-385: internal Song id for the queue highlight
         }
     cache = db.get(TrackCache, track_id)
     if cache is None:
@@ -281,6 +282,7 @@ def resolve_track_db(db: Session, track_id: str | None) -> dict | None:
         "position": 0,
         "added_by_user_id": None,
         "cover_url": cache.cover_url,
+        "song_id": None,  # MOD-385: no Song row -> no queue highlight possible
     }
 
 
@@ -332,6 +334,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             "position": song.position_in_playlist if song else 0,
             "added_by_user_id": song.added_by_user_id if song else None,
             "cover_url": cache.cover_url if cache else None,
+            "song_id": song.id if song else None,  # MOD-385: matched Song row for the queue highlight
             "position_ms": daemon_playback.get("position_ms"),
             "is_playing": bool(daemon_playback.get("playing")),
             "paused": not daemon_playback.get("playing"),
@@ -349,6 +352,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
         "position": resolved["position"] if resolved else 0,
         "added_by_user_id": resolved["added_by_user_id"] if resolved else None,
         "cover_url": resolved["cover_url"] if resolved else None,
+        "song_id": resolved["song_id"] if resolved else None,  # MOD-385: from resolve_track_db
         "position_ms": watchdog.get("progress_ms", 0),
         "is_playing": bool(watchdog.get("playing")),
         "paused": bool(watchdog.get("paused")),
