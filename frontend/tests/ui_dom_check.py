@@ -113,6 +113,20 @@ def set_daemon_playback(playing: bool, position_ms: int, title: str = "Testlied"
     db.close()
 
 
+def set_watchdog(extra: dict) -> None:
+    """Update the seeded watchdog_last AppSetting in the live SQLite DB."""
+    from sqlalchemy import select
+
+    engine = create_engine(f"sqlite:///{SHOTS.parent / 'ui-test.db'}", connect_args={"check_same_thread": False})
+    db = sessionmaker(bind=engine)()
+    row = db.execute(select(AppSetting).where(AppSetting.key == "watchdog_last")).scalar_one()
+    data = _json.loads(row.value)
+    data.update(extra)
+    row.value = _json.dumps(data, ensure_ascii=False)
+    db.commit()
+    db.close()
+
+
 def post_daemon_log() -> None:
     """Seed the daemon log store via a real heartbeat (MOD-130)."""
     httpx.post(
@@ -276,17 +290,33 @@ def main() -> int:
 
         check("paused-marker", c_paused_marker)
 
-        # --- MOD-364: unknown queue state shows the hint on the public page ---
+        # --- MOD-364/MOD-375: unknown queue state shows the hint on the public page ---
         def c_queue_state_hint_public():
             set_daemon_playback(True, 1000, title="Fremdlied", artist="Unbekannt")
+            # MOD-375: no track-id match (watchdog track not in the queue), no context -> unknown
+            set_watchdog({"current_track": "fremd99", "context_uri": None})
             driver.get(BACKEND_URL)
             time.sleep(1.5)
             hint = has("queue-state-hint")
             assert hint.get_attribute("data-queue-state") == "unknown", f"expected unknown, got {hint.get_attribute('data-queue-state')}"
             assert "unbekannt" in hint.text.lower()
             set_daemon_playback(True, 1000)  # restore
+            set_watchdog({"current_track": "t1", "context_uri": None})  # restore
 
         check("queue-state-hint-public", c_queue_state_hint_public)
+
+        def c_queue_state_no_hint_when_watchdog_track_in_queue():
+            # MOD-375 field report: daemon title matches nothing, but the watchdog track is
+            # in the queue and the context is the event playlist -> "ok", no hint rendered
+            set_daemon_playback(True, 1000, title="Fremdlied", artist="Unbekannt")
+            set_watchdog({"current_track": "t1", "context_uri": "spotify:playlist:pl1"})
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            assert "queue-state-hint" not in driver.page_source, "no hint may render when the watchdog track is in the queue (MOD-375)"
+            set_daemon_playback(True, 1000)  # restore
+            set_watchdog({"current_track": "t1", "context_uri": None})  # restore
+
+        check("queue-state-no-hint-watchdog-in-queue", c_queue_state_no_hint_when_watchdog_track_in_queue)
 
         set_daemon_playback(True, 1000)  # restore playing state for the remaining checks
 
