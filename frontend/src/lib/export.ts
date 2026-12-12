@@ -1,6 +1,7 @@
 // MOD-379: client-side export of the admin log views (.log / JSON), built from the
 // currently loaded entries (active filters respected) and downloaded via Blob.
-import type { LogEntry } from "../api/types";
+// MOD-386: same pattern for the audit log (audit-log-{UTC}.log/.json).
+import type { AuditEntry, LogEntry } from "../api/types";
 
 export function utcFileTimestamp(d: Date = new Date()): string {
   // YYYY-MM-DDTHH-MM-SSZ (no colons, no millis)
@@ -19,6 +20,18 @@ export function formatLogLine(e: LogEntry): string {
 export function logsToLogText(entries: LogEntry[]): string {
   if (!entries.length) return "";
   return entries.map(formatLogLine).join("\n") + "\n";
+}
+
+export function auditFileName(ext: "log" | "json"): string {
+  return `audit-log-${utcFileTimestamp()}.${ext}`;
+}
+
+export function auditEntriesToLogText(entries: AuditEntry[]): string {
+  if (!entries.length) return "";
+  // one line per entry: ISO ts, actor, action, REVERTED marker, comment when present
+  return entries
+    .map((e) => `${e.ts ?? ""} ${e.actor} ${e.action}${e.reverted ? " REVERTED" : ""}${e.comment ? ` · ${e.comment}` : ""}`)
+    .join("\n") + "\n";
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType: string): void {

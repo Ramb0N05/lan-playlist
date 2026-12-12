@@ -1059,6 +1059,45 @@ def main() -> int:
 
         check("admin-log-export-empty", c_log_export_empty_list_allowed)
 
+        # --- MOD-386 (T4): export buttons in the audit filter row (client-side Blob download) ---
+
+        def c_audit_export_buttons():
+            has("tab-audit").click()
+            time.sleep(1)
+            assert has("export-log-audit").text == "Als .log exportieren"
+            assert has("export-json-audit").text == "Als JSON exportieren"
+            has("export-log-audit").click()
+            name, text, revoked = last_download()
+            assert re.fullmatch(rf"audit-log-{NAME_RE}\.log", name), name
+            assert revoked, "object URL must be revoked after the download"
+            assert text.strip() and "song_add" in text and "bob" in text, f"audit .log content: {text[:200]!r}"
+            has("export-json-audit").click()
+            name, text, _ = last_download()
+            assert re.fullmatch(rf"audit-log-{NAME_RE}\.json", name), name
+            data = _json.loads(text)
+            assert isinstance(data, list) and data and all("action" in e and "actor" in e and "ts" in e for e in data)
+
+        check("admin-audit-export-buttons", c_audit_export_buttons)
+
+        def c_audit_export_respects_action_filter():
+            has("tab-audit").click()
+            time.sleep(1)
+            set_select("filter-action", "song_add")
+            time.sleep(1.2)
+            has("export-json-audit").click()
+            name, text, _ = last_download()
+            assert re.fullmatch(rf"audit-log-{NAME_RE}\.json", name), name
+            data = _json.loads(text)
+            assert isinstance(data, list) and len(data) == 2 and all(e["action"] == "song_add" for e in data), f"action filter must be reflected: {data}"
+            has("export-log-audit").click()
+            _, text, _ = last_download()
+            lines = [l for l in text.splitlines() if l.strip()]
+            assert len(lines) == 2 and all(" song_add" in l for l in lines), f"filtered .log lines: {lines}"
+            set_select("filter-action", "")
+            time.sleep(1.2)
+
+        check("admin-audit-export-filtered", c_audit_export_respects_action_filter)
+
         has("tab-stats").click()
         time.sleep(1)
 

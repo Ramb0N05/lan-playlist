@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AuditEntry } from "../../api/types";
 import { Button, Card, Input, Select } from "../../components/ui";
+import { auditEntriesToLogText, auditFileName, downloadTextFile } from "../../lib/export";
 
 // MOD-140: concrete payload details per action type (never the token for device_token_rotate).
 function PayloadDetails({ entry }: { entry: AuditEntry }) {
@@ -59,6 +60,12 @@ export function AuditAdmin() {
   if (userFilter) params.set("user", userFilter);
   if (fromFilter) params.set("from", fromFilter);
   const entries = usePollingQuery<{ entries: AuditEntry[] }>(["audit", actionFilter, userFilter, fromFilter], `/api/admin/audit?${params}`);
+  // MOD-386: export builds the file from the currently loaded entries (filters applied)
+  const loaded = entries.data?.entries ?? [];
+  const exportLog = () =>
+    downloadTextFile(auditFileName("log"), auditEntriesToLogText(loaded), "text/plain;charset=utf-8");
+  const exportJson = () =>
+    downloadTextFile(auditFileName("json"), JSON.stringify(loaded, null, 2), "application/json;charset=utf-8");
 
   const revert = useMutation({
     mutationFn: (id: number) => api.post(`/api/admin/audit/${id}/revert`),
@@ -78,6 +85,12 @@ export function AuditAdmin() {
           </Select>
           <Input placeholder="Actor-ID" value={userFilter} onChange={(e) => setUserFilter(e.target.value)} data-testid="filter-user" />
           <Input placeholder="Von (ISO)" value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} data-testid="filter-from" />
+          <Button variant="ghost" onClick={exportLog} testId="export-log-audit">
+            Als .log exportieren
+          </Button>
+          <Button variant="ghost" onClick={exportJson} testId="export-json-audit">
+            Als JSON exportieren
+          </Button>
         </div>
         <ul className="space-y-1 text-sm" data-testid="audit-list">
           {entries.data?.entries?.map((e) => (
