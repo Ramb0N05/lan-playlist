@@ -4,6 +4,7 @@ export interface PublicStatus {
     title: string;
     artist: string;
     spotify_track_id: string | null;
+    song_id: number | null; // MOD-385: internal Song id for the queue highlight
     position: number;
     duration_ms: number;
     added_by: string | null;
@@ -23,6 +24,7 @@ export interface PublicStatus {
     artist: string;
     duration_ms: number;
     spotify_track_id: string;
+    song_id: number; // MOD-385
     added_by: string | null;
     added_by_role: string | null;
     privileged: boolean;

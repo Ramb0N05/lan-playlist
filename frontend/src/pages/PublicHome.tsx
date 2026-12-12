@@ -113,7 +113,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
         <ul className="space-y-1 text-sm" data-testid="queue">
           {s?.queue?.length ? (
             s.queue.map((q) => {
-              const isCurrent = s.current_track_id === q.spotify_track_id && !!s.current;
+              // MOD-385: highlight via the internal song id; null current song_id -> no match
+              const isCurrent = !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id;
               const qProgress =
                 isCurrent && s.current && s.current.duration_ms > 0
                   ? Math.min(100, (progressMs / s.current.duration_ms) * 100)

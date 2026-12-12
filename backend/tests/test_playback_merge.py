@@ -322,3 +322,46 @@ def test_public_status_display_fallback_for_id_titled_rows(client, mdb, monkeypa
     assert q["t4"]["title"] == "CacheTitel" and q["t4"]["artist"] == "CacheBand"
     assert q["t4"]["duration_ms"] == 123000 and q["t4"]["cover_url"] == "http://img/t4"
     assert q["t5"]["title"] == "t5" and q["t5"]["artist"] == ""
+
+
+# --- MOD-385 (T3): song_id for current + queue (queue highlight via internal id) ---
+
+
+def _songs_by_track(mdb):
+    return {s.spotify_track_id: s for s in mdb.execute(select(Song)).scalars().all()}
+
+
+def test_public_status_exposes_song_id_web_api_source(client, mdb):
+    _watchdog(mdb, playing=True, current_track="t3", progress_ms=100)
+    r = client.get("/api/public/status")
+    assert r.status_code == 200
+    body = r.json()
+    songs = _songs_by_track(mdb)
+    assert body["current"]["source"] == "web_api"
+    assert body["current"]["song_id"] == songs["t3"].id
+    assert body["current_track_id"] == "t3"  # kept for compatibility
+    q = {item["spotify_track_id"]: item for item in body["queue"]}
+    assert q["t1"]["song_id"] == songs["t1"].id
+    assert q["t2"]["song_id"] == songs["t2"].id
+    assert q["t3"]["song_id"] == songs["t3"].id
+
+
+def test_public_status_exposes_song_id_daemon_source(client, mdb):
+    # ambiguous daemon title/artist, watchdog current_track t2 disambiguates the match
+    _watchdog(mdb, playing=True, current_track="t2", progress_ms=100)
+    _add_device(mdb, {"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 42000}}, age_sec=1)
+    r = client.get("/api/public/status")
+    songs = _songs_by_track(mdb)
+    assert r.json()["current"]["source"] == "daemon"
+    assert r.json()["current"]["song_id"] == songs["t2"].id
+
+
+def test_public_status_current_song_id_none_when_not_in_queue(client, mdb):
+    now = datetime.now(timezone.utc)
+    mdb.add(TrackCache(spotify_track_id="tx", title="Nur Cache", artist="C", duration_ms=1000, cover_url=None, fetched_at=to_iso(now)))
+    mdb.commit()
+    _watchdog(mdb, playing=True, current_track="tx", progress_ms=10)
+    r = client.get("/api/public/status")
+    cur = r.json()["current"]
+    assert cur["title"] == "Nur Cache"
+    assert cur["song_id"] is None  # cache-only track: no queue highlight
