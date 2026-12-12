@@ -39,7 +39,9 @@ jobs:
         working-directory: daemon
         run: |
           pip install --root-user-action=ignore -e ".[test]"
-      - name: Run daemon tests (psutil/pactl/MPRIS mocked)
+      - name: Syntax-check installer
+        run: bash -n daemon/install.sh
+      - name: Run daemon tests (psutil/pactl/MPRIS mocked, installer stub-based)
         working-directory: daemon
         run: python -m pytest tests -q
 

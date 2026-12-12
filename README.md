@@ -75,9 +75,11 @@ Linux (systemd):
 #    restart_on_exit = true
 #    listener_port = 9753
 #    heartbeat_interval_sec = 1  # float, allowed range 0.5..30 (default 1)
-# then enable the service (the script prints the exact commands):
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now lan-playlist-daemon
+# then start the service (the script prints the exact command):
+#   sudo systemctl start lan-playlist-daemon
+#   (first-time setup: sudo systemctl enable --now lan-playlist-daemon)
+# The installer stops a running daemon before installing and deliberately does
+# NOT start it again afterwards - start it manually as above.
 # Uninstall: ./daemon/install.sh uninstall
 ```
 
