@@ -443,13 +443,16 @@ def _event_song_by_track_id(db: Session, event_id: int, track_id: str | None) ->
 
 
 def compute_queue_state(db: Session, state: dict, watchdog: dict | None = None) -> str:
-    """MOD-364/MOD-375: four-state queue classification of the current track.
+    """MOD-364/MOD-375/MOD-378: four-state queue classification of the current track.
     Decision tree, first hit wins:
       1. state.track_id in the event's Song table -> ok
       2. watchdog.current_track in the event's Song table -> ok
       3. normalized title/artist match -> ok
       4. context_uri present and != the event playlist URI -> foreign_playlist
-      5. context_uri == the event playlist URI and no match above -> manual_queue
+      5. context_uri == the event playlist URI and no match above -> manual_queue,
+         but only when the event queue has at least one Song row; with an empty
+         queue the result is "unknown" (an empty queue means the sync did not run
+         yet - "manual_queue" would be misleading)
       6. otherwise -> unknown
     The playlist URI is built via parse_playlist_id, so active_playlist_id works
     as a bare id, a full link or a spotify: URI. The hint texts are unchanged.
@@ -473,7 +476,9 @@ def compute_queue_state(db: Session, state: dict, watchdog: dict | None = None) 
     if context_uri is not None and context_uri != playlist_uri:
         return "foreign_playlist"
     if context_uri == playlist_uri:
-        return "manual_queue"
+        # MOD-378: manual_queue only with a non-empty event queue, else unknown
+        has_songs = db.execute(select(Song.id).where(Song.event_id == event.id)).first() is not None
+        return "manual_queue" if has_songs else "unknown"
     return "unknown"
 
 

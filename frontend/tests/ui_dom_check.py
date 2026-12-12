@@ -224,10 +224,38 @@ def main() -> int:
 
         check("dark-default", c_dark_default)
 
-        # count /api/public/status requests from here on (PLA-031/052)
+        # count /api/public/status requests from here on (PLA-031/052); MOD-378: the hook can
+        # override queue_state in status responses (public + monitoring) to test the hint
+        # rendering for ok/null/garbage/concrete states; MOD-379: capture Blob downloads
         driver.execute_cdp_cmd(
             "Page.addScriptToEvaluateOnNewDocument",
-            {"source": "window.__statusCalls = 0; window.__monCalls = 0; window.__posts = []; const of = window.fetch; window.fetch = (...a) => { const u = String(a[0]); if (u.includes('/api/public/status')) window.__statusCalls++; if (u.includes('/api/admin/playback/status')) window.__monCalls++; if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : '')); return of(...a); };"},
+            {"source": """
+              window.__statusCalls = 0; window.__monCalls = 0; window.__posts = []; window.__queueStateOverride = undefined;
+              window.__blobs = {}; window.__downloads = []; window.__revoked = [];
+              const of = window.fetch;
+              window.fetch = async (...a) => {
+                const u = String(a[0]);
+                if (u.includes('/api/public/status')) window.__statusCalls++;
+                if (u.includes('/api/admin/playback/status')) window.__monCalls++;
+                if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : ''));
+                const res = await of(...a);
+                if (window.__queueStateOverride !== undefined && (u.includes('/api/public/status') || u.includes('/api/admin/playback/status'))) {
+                  try {
+                    const body = await res.clone().json();
+                    if (u.includes('/api/public/status')) { if (body.current) body.current.queue_state = window.__queueStateOverride; }
+                    else { if (body.current_track) body.current_track.queue_state = window.__queueStateOverride; }
+                    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                  } catch (e) { return res; }
+                }
+                return res;
+              };
+              const __oc = URL.createObjectURL.bind(URL);
+              URL.createObjectURL = (blob) => { const url = __oc(blob); blob.text().then((t) => { window.__blobs[url] = t; }); return url; };
+              const __or = URL.revokeObjectURL.bind(URL);
+              URL.revokeObjectURL = (url) => { window.__revoked.push(url); return __or(url); };
+              const __oac = HTMLAnchorElement.prototype.click;
+              HTMLAnchorElement.prototype.click = function () { if (this.download) window.__downloads.push({ name: this.download, url: this.href }); return __oac.call(this); };
+            """},
         )
 
         # --- PLA-030/031: progress ticks locally every second without new status requests ---
@@ -317,6 +345,32 @@ def main() -> int:
             set_watchdog({"current_track": "t1", "context_uri": None})  # restore
 
         check("queue-state-no-hint-watchdog-in-queue", c_queue_state_no_hint_when_watchdog_track_in_queue)
+
+        # --- MOD-378: hint only for the three exact concrete states; ok/null/garbage render nothing ---
+        HINT_TEXTS = {
+            "foreign_playlist": "Hinweis: Es wird gerade eine fremde Playlist abgespielt (nicht die Veranstaltungs-Playlist).",
+            "manual_queue": "Hinweis: Der aktuelle Song ist nicht in der Veranstaltungs-Warteschlange (z. B. manuell \u00fcber den Spotify-Client eingereiht).",
+            "unknown": "Hinweis: Wiedergabe-Kontext unbekannt \u2013 der Song kann nicht der Veranstaltungs-Warteschlange zugeordnet werden.",
+        }
+
+        def set_queue_override(val) -> None:
+            driver.execute_script("window.__queueStateOverride = arguments[0];", val)
+            time.sleep(5.6)  # next 5 s status poll picks the override up
+
+        def c_queue_hint_only_concrete_states_public():
+            for val in ("ok", None, "garbage-state"):
+                set_queue_override(val)
+                assert "queue-state-hint" not in driver.page_source, f"no hint element may render for {val!r}"
+            for state, text in HINT_TEXTS.items():
+                set_queue_override(state)
+                hint = has("queue-state-hint")
+                assert hint.get_attribute("data-queue-state") == state, f"expected {state}, got {hint.get_attribute('data-queue-state')}"
+                assert hint.text == text, f"{state}: {hint.text!r}"
+            driver.execute_script("window.__queueStateOverride = undefined;")
+
+        check("queue-state-hint-only-concrete-public", c_queue_hint_only_concrete_states_public)
+        driver.get(BACKEND_URL)  # reload: hook re-runs, override reset, real queue_state again
+        time.sleep(1.5)
 
         set_daemon_playback(True, 1000)  # restore playing state for the remaining checks
 
@@ -502,6 +556,21 @@ def main() -> int:
             assert ("Quelle: Daemon" in src or "Quelle: Web API" in src) and "beobachtet um" in src and "letzter Web-API-Abruf" in src, f"source hint incomplete: {src!r}"
 
         check("admin-monitoring", c_monitoring)
+
+        def c_queue_hint_only_concrete_states_monitoring():
+            # MOD-378: same rendering rules on the monitoring page (uses the same component)
+            for val in ("ok", None, "garbage-state"):
+                set_queue_override(val)
+                assert "queue-state-hint" not in driver.page_source, f"no hint element may render on monitoring for {val!r}"
+            for state, text in HINT_TEXTS.items():
+                set_queue_override(state)
+                hint = has("queue-state-hint")
+                assert hint.get_attribute("data-queue-state") == state
+                assert hint.text == text, f"{state}: {hint.text!r}"
+            driver.execute_script("window.__queueStateOverride = undefined;")
+            time.sleep(5.6)  # let the next poll restore the real queue_state
+
+        check("queue-state-hint-only-concrete-monitoring", c_queue_hint_only_concrete_states_monitoring)
 
         def c_monitoring_progress_ticks():
             # MOD-363: position ticks locally every second without new status requests
