@@ -85,8 +85,10 @@ export function UserView() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Song einreichen</h2>
-        <div className="space-y-2">
+        {/* MOD-376: one uniform layout pattern (flex flex-col gap-2) per card, full-width inputs */}
+        <div className="flex flex-col gap-2">
           <Input
+            className="w-full"
             placeholder="Spotify-Suche…"
             value={query}
             data-testid="search-field"
@@ -122,6 +124,7 @@ export function UserView() {
             </ul>
           ) : null}
           <Input
+            className="w-full"
             placeholder="Spotify-Track-Link (open.spotify.com/track/… oder spotify:track:…)"
             value={link}
             data-testid="link-field"
@@ -169,10 +172,11 @@ export function UserView() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Passwort ändern</h2>
-        <div className="space-y-2" data-testid="password-box">
-          <Input type="password" placeholder="Altes Passwort" value={oldPw} onChange={(e) => setOldPw(e.target.value)} data-testid="old-password" />
-          <Input type="password" placeholder="Neues Passwort" value={newPw} onChange={(e) => setNewPw(e.target.value)} data-testid="new-password" />
-          <Input type="password" placeholder="Neues Passwort wiederholen" value={newPwRepeat} onChange={(e) => setNewPwRepeat(e.target.value)} data-testid="new-password-repeat" />
+        {/* MOD-376: same uniform layout pattern as the "Song einreichen" card */}
+        <div className="flex flex-col gap-2" data-testid="password-box">
+          <Input className="w-full" type="password" placeholder="Altes Passwort" value={oldPw} onChange={(e) => setOldPw(e.target.value)} data-testid="old-password" />
+          <Input className="w-full" type="password" placeholder="Neues Passwort" value={newPw} onChange={(e) => setNewPw(e.target.value)} data-testid="new-password" />
+          <Input className="w-full" type="password" placeholder="Neues Passwort wiederholen" value={newPwRepeat} onChange={(e) => setNewPwRepeat(e.target.value)} data-testid="new-password-repeat" />
           <div className="text-xs text-neutral-500" data-testid="password-rules">Passwort-Regeln: mindestens 8 Zeichen; Wiederholung muss exakt übereinstimmen</div>
           <Button
             onClick={() => changePw.mutate({ old_password: oldPw, new_password: newPw, new_password_repeat: newPwRepeat })}

@@ -311,6 +311,21 @@ def main() -> int:
 
         check("user-view", c_userview)
 
+        def c_userview_gap2():
+            # MOD-376: both form cards use one uniform pattern (flex flex-col gap-2),
+            # inputs are full-width where they are the only element of their row
+            for tid in ("search-field", "link-field", "old-password", "new-password", "new-password-repeat"):
+                el = has(tid)
+                assert "w-full" in (el.get_attribute("class") or ""), f"{tid} must be full-width"
+                container = el.find_element(By.XPATH, "ancestor::div[contains(@class,'flex-col')][1]")
+                cls = container.get_attribute("class") or ""
+                assert "gap-2" in cls and "flex" in cls, f"card of {tid} must use flex flex-col gap-2: {cls!r}"
+            # all existing testids still resolve
+            for tid in ("search-field", "link-field", "link-submit", "old-password", "new-password", "new-password-repeat", "password-change"):
+                assert has(tid), f"missing testid {tid}"
+
+        check("user-view-gap-2", c_userview_gap2)
+
         # --- login as admin -> AdminUI (ANF-070..084) ---
         driver.get(BACKEND_URL)
         driver.delete_all_cookies()
