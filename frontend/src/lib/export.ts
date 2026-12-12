@@ -1,0 +1,34 @@
+// MOD-379: client-side export of the admin log views (.log / JSON), built from the
+// currently loaded entries (active filters respected) and downloaded via Blob.
+import type { LogEntry } from "../api/types";
+
+export function utcFileTimestamp(d: Date = new Date()): string {
+  // YYYY-MM-DDTHH-MM-SSZ (no colons, no millis)
+  return d.toISOString().replace(/:/g, "-").replace(/\.\d+Z$/, "Z");
+}
+
+export function logFileName(source: "backend" | "daemon", ext: "log" | "json"): string {
+  return `${source}-log-${utcFileTimestamp()}.${ext}`;
+}
+
+export function formatLogLine(e: LogEntry): string {
+  const device = e.device_id !== undefined ? ` · Gerät ${e.device_id}` : "";
+  return `${e.ts ?? ""} ${e.level} ${e.logger}${device} ${e.message}`;
+}
+
+export function logsToLogText(entries: LogEntry[]): string {
+  if (!entries.length) return "";
+  return entries.map(formatLogLine).join("\n") + "\n";
+}
+
+export function downloadTextFile(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

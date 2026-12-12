@@ -1,10 +1,13 @@
 // MOD-130: Backend-Log and Daemon-Log tabs (polling), entries with level colors (ERROR red, WARNING orange).
 // MOD-374: one filter row per tab above the list (same look as the audit filters: flex flex-wrap gap-2),
 // filters are applied server-side and included in the query key, so polling continues.
+// MOD-379: per tab two export buttons in the filter row (client-side only): the currently
+// loaded entries (active filters respected) as .log or JSON file download.
 import { useState } from "react";
 import { usePollingQuery } from "../../hooks/polling";
 import type { LogEntry } from "../../api/types";
-import { Card, Input, Select } from "../../components/ui";
+import { Button, Card, Input, Select } from "../../components/ui";
+import { downloadTextFile, logFileName, logsToLogText } from "../../lib/export";
 
 interface DeviceItem {
   id: number;
@@ -42,6 +45,12 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   const title = source === "backend" ? "Backend-Log" : "Daemon-Log";
   const lastSeen = source === "daemon" ? devices.data?.devices?.[0]?.last_seen ?? null : null;
+  // MOD-379: export builds the file from the currently loaded entries (filters applied)
+  const entries = logs.data?.entries ?? [];
+  const exportLog = () =>
+    downloadTextFile(logFileName(source, "log"), logsToLogText(entries), "text/plain;charset=utf-8");
+  const exportJson = () =>
+    downloadTextFile(logFileName(source, "json"), JSON.stringify(entries, null, 2), "application/json;charset=utf-8");
   return (
     <div data-testid={`logs-admin-${source}`}>
       <Card>
@@ -63,6 +72,12 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
           {source === "daemon" && (
             <Input placeholder="Gerät" value={deviceFilter} onChange={(e) => setDeviceFilter(e.target.value)} data-testid="log-filter-device-daemon" />
           )}
+          <Button variant="ghost" onClick={exportLog} testId={`export-log-${source}`}>
+            Als .log exportieren
+          </Button>
+          <Button variant="ghost" onClick={exportJson} testId={`export-json-${source}`}>
+            Als JSON exportieren
+          </Button>
         </div>
         <ul className="space-y-1 text-sm" data-testid={`log-list-${source}`}>
           {logs.data?.entries?.map((e, i) => (
