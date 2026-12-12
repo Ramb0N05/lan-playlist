@@ -233,3 +233,50 @@ def test_spotify_client_endpoint_set_unchanged():
         "/v1/me/player/play", "/v1/me/player/pause", "/v1/me/player/volume", "/v1/me/player/next",
     }
     assert endpoints == expected
+
+
+def test_watchdog_tick_quota_cooldown_warning_without_spotify_call(db, event):
+    """MOD-380/D-075: watchdog_tick with an active player-family cooldown appends a
+    quota_cooldown warning (family + remaining minutes) instead of watchdog_error,
+    and the client is never successfully called."""
+    from app.spotify.client import QuotaActiveError, QuotaExceededError
+
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    db.add(acc)
+    db.commit()
+
+    calls = {"n": 0}
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            calls["n"] += 1
+            raise QuotaActiveError("player", 1800)
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    codes = {w["code"] for w in result["warnings"]}
+    assert "quota_cooldown" in codes
+    assert "watchdog_error" not in codes
+    warning = next(w for w in result["warnings"] if w["code"] == "quota_cooldown")
+    assert "player" in warning["message"] and "30" in warning["message"]  # 1800 s -> ~30 Min.
+    assert calls["n"] == 1  # exactly the one (failing) call, no retry
+
+
+def test_watchdog_tick_quota_exceeded_warning(db, event):
+    """MOD-380: a QuotaExceededError from get_playback_state yields the same warning shape."""
+    from app.spotify.client import QuotaExceededError
+
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=None, authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    db.add(acc)
+    db.commit()
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            raise QuotaExceededError("player", 600)
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    warning = next(w for w in result["warnings"] if w["code"] == "quota_cooldown")
+    assert "player" in warning["message"] and "10" in warning["message"]  # 600 s -> ~10 Min.

@@ -12,11 +12,22 @@ import pytest
 from app.spotify.client import (
     ForbiddenError,
     InvalidGrantError,
+    QuotaActiveError,
+    QuotaExceededError,
     RateLimitedError,
     ServerError,
     SpotifyClient,
     SpotifyError,
 )
+from app.spotify.quota import QuotaCooldownStore, cooldowns, endpoint_family
+
+
+@pytest.fixture(autouse=True)
+def _reset_quota_cooldowns():
+    """MOD-380: the process-wide cooldown store must not leak between tests."""
+    cooldowns.reset()
+    yield
+    cooldowns.reset()
 
 
 def make_client(handler) -> SpotifyClient:
@@ -339,3 +350,153 @@ async def test_429_log_without_body_reason_still_logs(monkeypatch, caplog):
             await client.get_track("abc", token="tok")
     msgs = [r.getMessage() for r in caplog.records if "429" in r.getMessage()]
     assert msgs and any("/tracks/abc" in m and "7.0" in m and "too many requests" in m for m in msgs), msgs
+
+
+# --- MOD-380/D-075: QUOTA_EXCEEDED detection with local cooldown ---
+
+
+def test_endpoint_family_mapping():
+    assert endpoint_family("/search") == "search"
+    assert endpoint_family("/playlists/abc") == "playlists"
+    assert endpoint_family("/playlists/abc/items") == "playlists"
+    assert endpoint_family("/me/playlists") == "playlists"
+    assert endpoint_family("/me/player") == "player"
+    assert endpoint_family("/me/player/currently-playing") == "player"
+    assert endpoint_family("/tracks/abc") == "tracks"
+    assert endpoint_family("/me") == "me"
+    assert endpoint_family("/something/else") == "other"
+
+
+def test_cooldown_store_mark_and_remaining():
+    store = QuotaCooldownStore()
+    assert store.remaining("search", now=1000.0) is None
+    store.mark("search", 600, now=1000.0)
+    assert store.remaining("search", now=1000.0) == 600
+    assert store.remaining("search", now=1599.0) == 1
+    assert store.remaining("search", now=1600.0) is None  # expired
+    assert store.remaining("player", now=1000.0) is None  # other families unaffected
+
+
+async def test_429_quota_exceeded_single_request_no_retry_and_cooldown(monkeypatch):
+    """MOD-380 (a): 429 with reason QUOTA_EXCEEDED + Retry-After 3600 -> exactly one
+    request (no retry), QuotaExceededError, cooldown active for 3600 s."""
+    calls = {"n": 0}
+    slept = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "3600"},
+            json={"error": {"status": 429, "message": "Quota exceeded", "reason": "QUOTA_EXCEEDED"}},
+        )
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("app.spotify.client.asyncio.sleep", fake_sleep)
+    client = make_client(handler)
+    with pytest.raises(QuotaExceededError) as exc_info:
+        await client.search_tracks("abc", 0, token="tok")
+    assert calls["n"] == 1
+    assert slept == []  # never retried, never slept
+    exc = exc_info.value
+    assert isinstance(exc, SpotifyError)
+    assert exc.code == "quota_exceeded"
+    assert exc.family == "search"
+    assert exc.retry_after == 3600
+    left = cooldowns.remaining("search")
+    assert left is not None and 3590 < left <= 3600
+
+
+async def test_429_quota_exceeded_without_retry_after_uses_fallback_cooldown():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"status": 429, "message": "Quota exceeded", "reason": "QUOTA_EXCEEDED"}})
+
+    client = make_client(handler)
+    with pytest.raises(QuotaExceededError):
+        await client.search_tracks("abc", 0, token="tok")
+    left = cooldowns.remaining("search")
+    assert left is not None and 290 < left <= 300  # defensive 300 s fallback
+
+
+async def test_active_cooldown_short_circuits_without_network_call():
+    """MOD-380 (b): a second call in the same family during the cooldown raises
+    QuotaActiveError and the request counter stays unchanged (no network call)."""
+    cooldowns.mark("search", 600)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json={"ok": True})
+
+    client = make_client(handler)
+    with pytest.raises(QuotaActiveError) as exc_info:
+        await client.search_tracks("abc", 0, token="tok")
+    assert calls["n"] == 0
+    exc = exc_info.value
+    assert exc.code == "quota_cooldown"
+    assert exc.family == "search"
+    assert 0 < exc.remaining <= 600
+
+
+async def test_other_family_passes_during_cooldown():
+    """MOD-380 (c): a call to a different family during the cooldown goes out normally."""
+    cooldowns.mark("search", 600)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json={"id": "abc"})
+
+    client = make_client(handler)
+    result = await client.get_track("abc", token="tok")  # tracks family, not search
+    assert result == {"id": "abc"}
+    assert calls["n"] == 1
+
+
+async def test_cooldown_expiry_allows_requests_again():
+    store = cooldowns
+    store.mark("search", 10, now=1000.0)
+    assert store.remaining("search", now=1005.0) == 5
+    assert store.remaining("search", now=1011.0) is None
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json={"ok": True})
+
+    client = make_client(handler)
+    store.mark("search", 10, now=1000.0)
+    # simulate time passing by monkeypatching time.time inside the store
+    import app.spotify.quota as quota_mod
+
+    orig = quota_mod.time.time
+    quota_mod.time.time = lambda: 2000.0
+    try:
+        result = await client.search_tracks("abc", 0, token="tok")
+    finally:
+        quota_mod.time.time = orig
+    assert result == {"ok": True}
+    assert calls["n"] == 1
+
+
+async def test_429_without_reason_keeps_one_retry_behavior(monkeypatch):
+    """MOD-380 (d): 429 without a reason field keeps the existing one-retry behavior."""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "2"}, json={"error": {"status": 429, "message": "API rate limit exceeded"}})
+        return httpx.Response(200, json={"ok": True})
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr("app.spotify.client.asyncio.sleep", no_sleep)
+    client = make_client(handler)
+    result = await client.search_tracks("abc", 0, token="tok")
+    assert result == {"ok": True}
+    assert calls["n"] == 2
+    assert cooldowns.remaining("search") is None  # no cooldown recorded for plain rate limits

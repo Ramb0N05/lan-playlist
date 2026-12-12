@@ -33,6 +33,8 @@ from typing import Any
 
 import httpx
 
+from .quota import FALLBACK_COOLDOWN_SECONDS, cooldowns, endpoint_family
+
 logger = logging.getLogger(__name__)
 
 API_BASE = "https://api.spotify.com/v1"
@@ -71,6 +73,47 @@ class InvalidGrantError(SpotifyError):
 class ServerError(SpotifyError):
     def __init__(self, status: int):
         super().__init__(f"Spotify server error ({status})", status=status, code="server_error")
+
+
+class QuotaExceededError(SpotifyError):
+    """MOD-380: 429 with body reason QUOTA_EXCEEDED. Never retried; a local
+    cooldown for the endpoint family has been recorded by the caller."""
+
+    def __init__(self, family: str, retry_after: float):
+        super().__init__(
+            f"Spotify quota exceeded for {family}, retry after {retry_after}s",
+            status=429,
+            code="quota_exceeded",
+        )
+        self.family = family
+        self.retry_after = retry_after
+
+
+class QuotaActiveError(SpotifyError):
+    """MOD-380: a cooldown for this endpoint family is active; raised without
+    any network call (D-075)."""
+
+    def __init__(self, family: str, remaining: float):
+        super().__init__(
+            f"Spotify quota cooldown active for {family}, {remaining:.0f}s remaining",
+            status=429,
+            code="quota_cooldown",
+        )
+        self.family = family
+        self.remaining = remaining
+
+
+def _parse_429_reason(response: httpx.Response) -> str | None:
+    """MOD-380: extract error.reason from a 429 JSON body (e.g. QUOTA_EXCEEDED)."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, dict):
+        reason = err.get("reason")
+        return reason if isinstance(reason, str) else None
+    return None
 
 
 class SpotifyClient:
@@ -124,6 +167,11 @@ class SpotifyClient:
         json: dict[str, Any] | None = None,
     ) -> Any:
         """Perform a request with defensive 429/403/5xx handling (ANF-153, NFR-013)."""
+        # MOD-380: an active quota cooldown short-circuits without any network call
+        family = endpoint_family(path)
+        cooldown_left = cooldowns.remaining(family)
+        if cooldown_left is not None:
+            raise QuotaActiveError(family, cooldown_left)
         client = await self._client()
         url = f"{API_BASE}{path}"
         headers = {"Authorization": f"Bearer {token}"}
@@ -132,6 +180,13 @@ class SpotifyClient:
             response = await client.request(method, url, headers=headers, params=params, json=json)
             if response.status_code == 429:
                 retry_after = float(response.headers.get("Retry-After", "5"))
+                if _parse_429_reason(response) == "QUOTA_EXCEEDED":
+                    # quota exhaustion: NEVER retry, record a local cooldown for the
+                    # endpoint family (defensively 300 s when Retry-After is missing)
+                    seconds = retry_after if "Retry-After" in response.headers else FALLBACK_COOLDOWN_SECONDS
+                    cooldowns.mark(family, seconds)
+                    self._log_429(method, path, response, retry_after, "QUOTA_EXCEEDED, cooldown recorded, raising QuotaExceededError (never retried)")
+                    raise QuotaExceededError(family, retry_after)
                 if attempt < self._max_retries and retry_after <= 120:
                     # cap the retry sleep: Retry-After can be hours and must never
                     # block a scheduler job for that long

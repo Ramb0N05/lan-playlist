@@ -26,6 +26,7 @@ from ..models import (
 )
 from ..services import audit, budget
 from ..services.sunrise import sunrise_for_day
+from ..spotify.client import QuotaActiveError, QuotaExceededError
 from ..timeutil import parse_iso, to_iso, utcnow_iso
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,17 @@ async def watchdog_tick(
 
     try:
         state = await spotify_client.get_playback_state(playback.access_token)
+    except (QuotaActiveError, QuotaExceededError) as exc:
+        # MOD-380/D-075: quota cooldown -> dedicated warning with family + remaining minutes
+        remaining = exc.remaining if isinstance(exc, QuotaActiveError) else exc.retry_after
+        minutes = max(1, round(remaining / 60))
+        result["warnings"].append({
+            "code": "quota_cooldown",
+            "message": f"Spotify-Quote erschöpft ({exc.family}) – pausiert für ca. {minutes} Min.",
+        })
+        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
+        db.commit()
+        return result
     except Exception as exc:
         result["warnings"].append({"code": "watchdog_error", "message": str(exc)})
         _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
@@ -246,6 +258,10 @@ async def watchdog_tick(
         admin_token = await get_valid_token(db, "admin", spotify_client)
         if admin_token:
             await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
+    except (QuotaActiveError, QuotaExceededError) as exc:
+        # MOD-380: log family + remaining seconds instead of the generic message
+        remaining = exc.remaining if isinstance(exc, QuotaActiveError) else exc.retry_after
+        logger.warning("playlist sync skipped: quota cooldown for family %s, %.0fs remaining", exc.family, remaining)
     except Exception as exc:
         logger.warning("playlist sync failed: %s", exc)
 
