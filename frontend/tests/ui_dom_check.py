@@ -48,6 +48,7 @@ from app.models import (  # noqa: E402
     Song,
     SpotifyAccount,
     SunriseTime,
+    TrackCache,
     User,
 )
 from app.services.playback import hash_token  # noqa: E402
@@ -84,6 +85,10 @@ def seed() -> None:
     db.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8, bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=1, gaming_required=1, budget_reset_mode="additive", sunrise_source="api"))
     db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(now + timedelta(hours=5)), source="api"))
     db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=1))
+    # MOD-387: privileged second row (assign button) + cache rows so the covers render
+    db.add(Song(event_id=event.id, spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2))
+    db.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/t1", fetched_at=to_iso(now)))
+    db.add(TrackCache(spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, cover_url="http://img/t2", fetched_at=to_iso(now)))
     db.add(SpotifyAccount(account="admin", access_token=None, refresh_token="rt", expires_at=None, authorized_at=to_iso(now), scopes="playlist-modify-public playlist-modify-private"))
     db.add(SpotifyAccount(account="playback", access_token="at", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="user-read-playback-state user-modify-playback-state"))
     db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json=_json.dumps({"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000}, "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}], "default_device": "d1"}, ensure_ascii=False), restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))
@@ -562,6 +567,28 @@ def main() -> int:
             assert has("playlist-admin")
             assert has("playlist-table")
             assert "Testlied" in driver.find_element(By.CSS_SELECTOR, "[data-testid='playlist-table']").text
+            # MOD-387: cover per row (same look as the public queue)
+            cov = has("cover-1")
+            assert "h-8 w-8 rounded object-cover" in (cov.get_attribute("class") or "")
+            assert cov.get_attribute("src") == "http://img/t1"
+            assert has("cover-2")
+            # MOD-387: icon buttons with the old texts as tooltips; testids unchanged
+            assert has("del-1").get_attribute("title") == "Entfernen"
+            assert "bg-red-900/60" in (has("del-1").get_attribute("class") or "")  # danger look
+            assert has("unassign-1").get_attribute("title") == "Zuordnung aufheben"  # t1 belongs to bob
+            assert has("assign-2").get_attribute("title") == "Zuordnen"  # t2 is privileged
+            assert has("assign-2").get_attribute("disabled"), "assign must be disabled without a selected user"
+            assert has("assign-select-2")
+            driver.execute_script(
+                """
+                const el = document.querySelector("[data-testid='assign-select-2']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+                setter.call(el, '2');  // bob
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                """
+            )
+            time.sleep(0.5)
+            assert not has("assign-2").get_attribute("disabled"), "assign must enable once a user is selected"
             # MOD-367: no privileged checkbox anymore; the single select is always
             # visible and carries the privileged option
             assert "privileged-toggle" not in driver.page_source

@@ -5,23 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AdminUser } from "../../api/types";
-import { Button, Card, Input, Select } from "../../components/ui";
-
-function IconBtn({ testId, title, onClick, danger, children, disabled }: {
-  testId: string; title: string; onClick: () => void; danger?: boolean; children: string; disabled?: boolean;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      data-testid={testId}
-      className={`rounded px-1.5 py-0.5 text-xs ${danger ? "bg-red-900/60 hover:bg-red-800" : "bg-neutral-800 hover:bg-neutral-700"} disabled:opacity-40`}
-    >
-      {children}
-    </button>
-  );
-}
+import { Button, Card, IconBtn, Input, Select } from "../../components/ui";
 
 export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
   const queryClient = useQueryClient();

@@ -42,6 +42,23 @@ export function Button({
   );
 }
 
+// MOD-387: shared icon button with title tooltip (pattern from UsersAdmin, now central)
+export function IconBtn({ testId, title, onClick, danger, children, disabled }: {
+  testId: string; title: string; onClick: () => void; danger?: boolean; children: ReactNode; disabled?: boolean;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      data-testid={testId}
+      className={`rounded px-1.5 py-0.5 text-xs ${danger ? "bg-red-900/60 hover:bg-red-800" : "bg-neutral-800 hover:bg-neutral-700"} disabled:opacity-40`}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input

@@ -78,6 +78,7 @@ export interface AdminSong {
   title: string;
   artist: string;
   duration_ms: number;
+  cover_url: string | null; // MOD-387
   position: number;
   added_at: string;
   added_by: string | null;
