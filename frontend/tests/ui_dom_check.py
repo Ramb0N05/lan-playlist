@@ -365,11 +365,17 @@ def main() -> int:
 
         check("queue-state-no-hint-watchdog-in-queue", c_queue_state_no_hint_when_watchdog_track_in_queue)
 
-        # --- MOD-378: hint only for the three exact concrete states; ok/null/garbage render nothing ---
-        HINT_TEXTS = {
-            "foreign_playlist": "Hinweis: Es wird gerade eine fremde Playlist abgespielt (nicht die Veranstaltungs-Playlist).",
-            "manual_queue": "Hinweis: Der aktuelle Song ist nicht in der Veranstaltungs-Warteschlange (z. B. manuell \u00fcber den Spotify-Client eingereiht).",
-            "unknown": "Hinweis: Wiedergabe-Kontext unbekannt \u2013 der Song kann nicht der Veranstaltungs-Warteschlange zugeordnet werden.",
+        # --- MOD-378/MOD-388: badge only for the three exact concrete states; ok/null/garbage render nothing ---
+        # MOD-388: badge texts + colors per queue state (replacing the long hint texts)
+        BADGE_TEXTS = {
+            "foreign_playlist": "Andere Playlist",
+            "manual_queue": "Manuelle Warteschlange",
+            "unknown": "Unbekannter Kontext",
+        }
+        BADGE_CLASS = {
+            "foreign_playlist": "bg-amber-800",
+            "manual_queue": "bg-amber-800",
+            "unknown": "bg-indigo-800",
         }
 
         def reload_with_queue_override(val, to_monitoring: bool = False) -> None:
@@ -389,12 +395,13 @@ def main() -> int:
                 time.sleep(1.2)
 
         def assert_hint_for(val) -> None:
-            if val in HINT_TEXTS:
+            if val in BADGE_TEXTS:
                 hint = has("queue-state-hint")
                 assert hint.get_attribute("data-queue-state") == val, f"expected {val}, got {hint.get_attribute('data-queue-state')}"
-                assert hint.text == HINT_TEXTS[val], f"{val}: {hint.text!r}"
+                assert hint.text == BADGE_TEXTS[val], f"{val}: {hint.text!r}"
+                assert BADGE_CLASS[val] in (hint.get_attribute("class") or ""), f"{val}: badge class missing {BADGE_CLASS[val]}"
             else:
-                assert "queue-state-hint" not in driver.page_source, f"no hint element may render for {val!r}"
+                assert "queue-state-hint" not in driver.page_source, f"no badge element may render for {val!r}"
 
         def c_queue_hint_only_concrete_states_public():
             for val in ("ok", None, "garbage-state", "foreign_playlist", "manual_queue", "unknown"):

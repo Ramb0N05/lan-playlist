@@ -50,21 +50,23 @@ export function CurrentSongLine({
   );
 }
 
-export const QUEUE_STATE_HINTS: Record<string, string> = {
-  foreign_playlist: "Hinweis: Es wird gerade eine fremde Playlist abgespielt (nicht die Veranstaltungs-Playlist).",
-  manual_queue: "Hinweis: Der aktuelle Song ist nicht in der Veranstaltungs-Warteschlange (z. B. manuell über den Spotify-Client eingereiht).",
-  unknown: "Hinweis: Wiedergabe-Kontext unbekannt – der Song kann nicht der Veranstaltungs-Warteschlange zugeordnet werden.",
+// MOD-388: queue-state badge definitions (text + color per state), replacing the former
+// long hint texts; rendered identically on the public and the monitoring page.
+export const QUEUE_STATE_BADGES: Record<string, { text: string; className: string }> = {
+  foreign_playlist: { text: "Andere Playlist", className: "bg-amber-800" },
+  manual_queue: { text: "Manuelle Warteschlange", className: "bg-amber-800" },
+  unknown: { text: "Unbekannter Kontext", className: "bg-indigo-800" },
 };
 
 export function QueueStateHint({ state, hasTrack }: { state: string | null | undefined; hasTrack: boolean }) {
-  // MOD-378: identical hint logic on public and monitoring; a hint renders ONLY for the
+  // MOD-378/MOD-388: identical badge logic on public and monitoring; renders ONLY for the
   // three concrete states - no fallback: "ok", null, undefined or any other value -> no element
   if (!hasTrack || !state) return null;
-  const text = QUEUE_STATE_HINTS[state];
-  if (!text) return null;
+  const badge = QUEUE_STATE_BADGES[state];
+  if (!badge) return null;
   return (
-    <div className="text-amber-400" data-testid="queue-state-hint" data-queue-state={state}>
-      {text}
-    </div>
+    <span className={`rounded px-1 text-xs ${badge.className}`} data-testid="queue-state-hint" data-queue-state={state}>
+      {badge.text}
+    </span>
   );
 }
