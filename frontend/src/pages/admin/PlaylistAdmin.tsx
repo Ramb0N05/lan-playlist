@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AdminUser, PlaylistView } from "../../api/types";
-import { Button, Card, Input, Select, formatDuration } from "../../components/ui";
+import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
 
 export function PlaylistAdmin() {
   const queryClient = useQueryClient();
@@ -126,6 +126,7 @@ export function PlaylistAdmin() {
           <thead>
             <tr className="text-neutral-400">
               <th>Pos</th>
+              <th>Cover</th>
               <th>Titel</th>
               <th>Interpret</th>
               <th>Länge</th>
@@ -137,6 +138,11 @@ export function PlaylistAdmin() {
             {p?.songs?.map((s, idx) => (
               <tr key={s.id} data-testid={`song-row-${s.id}`} className="border-b border-neutral-800 last:border-0">
                 <td>{s.position}</td>
+                <td>
+                  {s.cover_url && (
+                    <img src={s.cover_url} alt="" className="h-8 w-8 rounded object-cover" data-testid={`cover-${s.id}`} />
+                  )}
+                </td>
                 <td>{s.title}</td>
                 <td>{s.artist}</td>
                 <td>{formatDuration(s.duration_ms)}</td>
@@ -161,9 +167,10 @@ export function PlaylistAdmin() {
                   <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: s.position + 1 })} testId={`down-${s.id}`}>
                     ↓
                   </Button>
-                  <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`del-${s.id}`}>
-                    Entfernen
-                  </Button>
+                  {/* MOD-387: action buttons as icons with tooltip (old text as title) */}
+                  <IconBtn testId={`del-${s.id}`} title="Entfernen" danger onClick={() => removeSong.mutate(s.id)}>
+                    🗑
+                  </IconBtn>
                   {s.privileged ? (
                     <>
                       <Select
@@ -178,14 +185,19 @@ export function PlaylistAdmin() {
                           </option>
                         ))}
                       </Select>
-                      <Button onClick={() => assign.mutate({ id: s.id, userId: Number(assignUser[s.id]) })} testId={`assign-${s.id}`}>
-                        Zuordnen
-                      </Button>
+                      <IconBtn
+                        testId={`assign-${s.id}`}
+                        title="Zuordnen"
+                        disabled={!assignUser[s.id]}
+                        onClick={() => assign.mutate({ id: s.id, userId: Number(assignUser[s.id]) })}
+                      >
+                        👤
+                      </IconBtn>
                     </>
                   ) : (
-                    <Button variant="ghost" onClick={() => unassign.mutate(s.id)} testId={`unassign-${s.id}`}>
-                      Zuordnung aufheben
-                    </Button>
+                    <IconBtn testId={`unassign-${s.id}`} title="Zuordnung aufheben" onClick={() => unassign.mutate(s.id)}>
+                      ❌
+                    </IconBtn>
                   )}
                 </td>
               </tr>
