@@ -557,8 +557,9 @@ def test_queue_state_ok_with_display_name_added_by(client, mdb):
 
 def test_queue_state_foreign_playlist(client, mdb):
     _seed_song(mdb)
-    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 1000}, age_sec=1)
-    _set_watchdog(mdb, {"context_uri": "spotify:playlist:other", "foreign_context": True})
+    # MOD-375: the playing track is NOT in the queue; the context is a foreign playlist
+    _seed_device(mdb, {"playing": True, "title": "Fremdlied", "artist": "Unbekannt", "position_ms": 1000}, age_sec=1)
+    _set_watchdog(mdb, {"current_track": "tX", "context_uri": "spotify:playlist:other", "foreign_context": True})
     mon, pub = _queue_state_via_endpoints(client, mdb)
     assert mon["queue_state"] == "foreign_playlist" and pub["queue_state"] == "foreign_playlist"
     assert mon["in_queue"] is False
@@ -566,8 +567,9 @@ def test_queue_state_foreign_playlist(client, mdb):
 
 def test_queue_state_manual_queue(client, mdb):
     _seed_song(mdb)
+    # track really not in the Song table (title/artist and watchdog id match nothing), context = event playlist
     _seed_device(mdb, {"playing": True, "title": "Manuell", "artist": "Jemand", "position_ms": 1000}, age_sec=1)
-    _set_watchdog(mdb, {"context_uri": "spotify:playlist:pl1"})
+    _set_watchdog(mdb, {"current_track": "tX", "context_uri": "spotify:playlist:pl1"})
     mon, pub = _queue_state_via_endpoints(client, mdb)
     assert mon["queue_state"] == "manual_queue" and pub["queue_state"] == "manual_queue"
 
@@ -575,6 +577,40 @@ def test_queue_state_manual_queue(client, mdb):
 def test_queue_state_unknown_without_context(client, mdb):
     _seed_song(mdb)
     _seed_device(mdb, {"playing": True, "title": "Manuell", "artist": "Jemand", "position_ms": 1000}, age_sec=1)
-    _set_watchdog(mdb, {})  # no context_uri at all
+    _set_watchdog(mdb, {"current_track": "tX"})  # no context_uri at all, no id match
     mon, pub = _queue_state_via_endpoints(client, mdb)
     assert mon["queue_state"] == "unknown" and pub["queue_state"] == "unknown"
+
+
+# --- MOD-375: decision tree - watchdog.current_track in the queue wins over a non-matching daemon title ---
+
+
+def test_queue_state_ok_via_watchdog_current_track_with_non_matching_daemon_title(client, mdb):
+    _seed_song(mdb)  # t1 in the queue
+    # daemon title/artist match nothing, but the watchdog current_track is in the queue, context = playlist
+    _seed_device(mdb, {"playing": True, "title": "Manuell", "artist": "Jemand", "position_ms": 1000}, age_sec=1)
+    _set_watchdog(mdb, {"current_track": "t1", "context_uri": "spotify:playlist:pl1"})
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "ok" and mon["in_queue"] is True  # no manual_queue hint may be derived
+    assert pub["queue_state"] == "ok"
+
+
+def test_queue_state_playlist_uri_built_via_parse_playlist_id(client, mdb):
+    # MOD-375: active_playlist_id as a full link must still match context spotify:playlist:pl1
+    from sqlalchemy import select as _select
+
+    from app.models import Event as _Event
+
+    _seed_song(mdb)
+    event = mdb.execute(_select(_Event).where(_Event.status == "active")).scalar_one()
+    event.active_playlist_id = "https://open.spotify.com/playlist/pl1?si=abc"
+    mdb.commit()
+    _seed_device(mdb, {"playing": True, "title": "Manuell", "artist": "Jemand", "position_ms": 1000}, age_sec=1)
+    _set_watchdog(mdb, {"current_track": "tX", "context_uri": "spotify:playlist:pl1"})
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "manual_queue" and pub["queue_state"] == "manual_queue"  # context recognized as the event playlist
+    # spotify: URI form of active_playlist_id works as well
+    event.active_playlist_id = "spotify:playlist:pl1"
+    mdb.commit()
+    mon, pub = _queue_state_via_endpoints(client, mdb)
+    assert mon["queue_state"] == "manual_queue" and pub["queue_state"] == "manual_queue"

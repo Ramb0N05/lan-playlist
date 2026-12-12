@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount, TrackCache, User, display_name_of
+from ..spotify.links import parse_playlist_id
 from ..timeutil import parse_iso, utcnow_iso
 from . import audit
 
@@ -435,24 +436,42 @@ def _track_in_event_queue(db: Session, state: dict) -> bool:
     )
 
 
-def compute_queue_state(db: Session, state: dict, watchdog: dict | None = None) -> str:
-    """MOD-364: tri-state (four-state) queue classification of the current track.
+def _event_song_by_track_id(db: Session, event_id: int, track_id: str | None) -> Song | None:
+    if not track_id:
+        return None
+    return db.execute(select(Song).where(Song.event_id == event_id, Song.spotify_track_id == track_id)).scalar_one_or_none()
 
-    foreign_playlist: Web API context present and != the event playlist
-    manual_queue:    context is the event playlist, but the track is not in its song table
-    unknown:         no usable context (no token / no watchdog snapshot with context,
-                     daemon source without id assignment)
-    ok:              track is in the event queue
+
+def compute_queue_state(db: Session, state: dict, watchdog: dict | None = None) -> str:
+    """MOD-364/MOD-375: four-state queue classification of the current track.
+    Decision tree, first hit wins:
+      1. state.track_id in the event's Song table -> ok
+      2. watchdog.current_track in the event's Song table -> ok
+      3. normalized title/artist match -> ok
+      4. context_uri present and != the event playlist URI -> foreign_playlist
+      5. context_uri == the event playlist URI and no match above -> manual_queue
+      6. otherwise -> unknown
+    The playlist URI is built via parse_playlist_id, so active_playlist_id works
+    as a bare id, a full link or a spotify: URI. The hint texts are unchanged.
     """
     event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
     if event is None or not state.get("title"):
         return "unknown"
-    playlist_uri = f"spotify:playlist:{event.active_playlist_id}"
-    context_uri = (watchdog or {}).get("context_uri")
-    if context_uri is not None and context_uri != playlist_uri:
-        return "foreign_playlist"
+    try:
+        playlist_id = parse_playlist_id(event.active_playlist_id)
+    except Exception:
+        playlist_id = (event.active_playlist_id or "").strip()
+    playlist_uri = f"spotify:playlist:{playlist_id}"
+    watchdog = watchdog or {}
+    context_uri = watchdog.get("context_uri")
+    if _event_song_by_track_id(db, event.id, state.get("track_id")) is not None:
+        return "ok"
+    if _event_song_by_track_id(db, event.id, watchdog.get("current_track")) is not None:
+        return "ok"
     if _track_in_event_queue(db, state):
         return "ok"
+    if context_uri is not None and context_uri != playlist_uri:
+        return "foreign_playlist"
     if context_uri == playlist_uri:
         return "manual_queue"
     return "unknown"
