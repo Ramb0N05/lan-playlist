@@ -189,6 +189,18 @@ def song_played(db: Session, song: Song) -> bool:
     return db.execute(select(PlayHistory.id).where(PlayHistory.song_id == song.id)).first() is not None
 
 
+def song_display_fields(song: Song, cache: TrackCache | None) -> tuple[str, str, int]:
+    """MOD-383: DB-only display fallback for a queue row (never calls Spotify):
+    Song values when the stored title is usable, else TrackCache values (duration
+    only when the Song row has 0), else the raw spotify track id as last-resort title."""
+    if song.title and song.title != song.spotify_track_id:
+        return song.title, song.artist, song.duration_ms
+    if cache is not None and cache.title:
+        duration_ms = song.duration_ms if song.duration_ms != 0 else cache.duration_ms
+        return cache.title, cache.artist, duration_ms
+    return song.spotify_track_id, song.artist, song.duration_ms
+
+
 async def remove_song_async(db: Session, spotify_client, event: Event, song: Song, admin_token: str, *, actor: User | None, override_comment: str | None = None, via_user: bool = False) -> None:
     if via_user:
         if song.added_by_user_id != (actor.id if actor else None):
@@ -330,6 +342,10 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
                     cover_url=images[-1]["url"] if images else None,
                     fetched_at=utcnow_iso(),
                 ))
+                # MOD-383: flush so the Song-creation loop below sees the new cache row
+                # (without it db.get(TrackCache, tid) misses the pending object and the
+                # Song would be stored with title=tid, artist="", duration_ms=0)
+                db.flush()
 
     existing = {
         s.spotify_track_id: s
@@ -353,6 +369,14 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
             added += 1
         else:
             song.position_in_playlist = pos
+            # MOD-383: repair rows created before the flush fix (title == track id or
+            # empty artist) from the TrackCache within the same sync run
+            cache = db.get(TrackCache, tid)
+            if cache is not None and cache.title and (song.title == tid or not song.artist):
+                song.title = cache.title
+                song.artist = cache.artist
+                if song.duration_ms == 0:
+                    song.duration_ms = cache.duration_ms
     # SAFETY: never delete DB songs when the read returned no items at all
     # (empty/failed parse must not wipe the app state)
     if spotify_order:

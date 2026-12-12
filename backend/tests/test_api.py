@@ -340,3 +340,23 @@ def test_search_during_quota_cooldown_returns_503(client, api_db, seeded):
         assert "~60 Min." in body["error"]["message"]
     finally:
         cooldowns.reset()
+
+
+def test_admin_playlist_cover_and_display_fallback(client, api_db, seeded):
+    """MOD-383 (T1): admin playlist rows carry cover_url from the TrackCache and use the
+    DB-only display fallback (Song -> TrackCache -> raw id); no Spotify call without token."""
+    from app.models import Song, TrackCache
+
+    now = datetime.now(timezone.utc)
+    song = Song(event_id=seeded["event"].id, spotify_track_id="t9", title="t9", artist="", duration_ms=0,
+                added_by_user_id=None, added_at=to_iso(now), position_in_playlist=1)
+    api_db.add(song)
+    api_db.add(TrackCache(spotify_track_id="t9", title="AdminCache", artist="AdminBand", duration_ms=60000, cover_url="http://img/t9", fetched_at=to_iso(now)))
+    api_db.commit()
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/playlist")
+    assert r.status_code == 200
+    rows = {s["id"]: s for s in r.json()["songs"]}
+    row = rows[song.id]
+    assert row["title"] == "AdminCache" and row["artist"] == "AdminBand" and row["duration_ms"] == 60000
+    assert row["cover_url"] == "http://img/t9"
