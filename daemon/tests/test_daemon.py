@@ -1,6 +1,7 @@
 """Daemon tests with platform mocks (ANF-100..108). No real OS calls, no real HTTP to the app."""
 
 import asyncio
+import logging
 import os
 import subprocess
 import sys
@@ -2319,3 +2320,92 @@ def test_heartbeat_http_loggers_silenced_to_warning():
     assert logging.getLogger("httpx").isEnabledFor(logging.WARNING)
     assert logging.getLogger("httpx").isEnabledFor(logging.ERROR)
     assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+
+
+# --- MOD-371: runtime fallback chain pydbus -> dbus-python -> CLI ---
+
+
+def _reset_mpris_chain(monkeypatch, has_pydbus=True, has_dbus=True):
+    from daemon.control import linux as control
+
+    control._mpris_stage_warned.clear()
+    monkeypatch.setattr(control, "_sticky_mpris_stage", None)
+    monkeypatch.setattr(control, "_HAS_PYDBUS", has_pydbus)
+    monkeypatch.setattr(control, "_HAS_DBUS", has_dbus)
+    return control
+
+
+def test_mpris_chain_pydbus_runtime_error_falls_to_dbus_python(monkeypatch):
+    control = _reset_mpris_chain(monkeypatch)
+
+    def boom_pydbus(method, *args):
+        raise RuntimeError("SessionBus unavailable")
+
+    monkeypatch.setattr(control, "_mpris_call_pydbus", boom_pydbus)
+    monkeypatch.setattr(control, "_mpris_call_dbuspython", lambda method, *args: "Playing")
+    assert control._mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus") == "Playing"
+    assert control._sticky_mpris_stage == "dbus-python"  # last working stage is sticky
+
+
+def test_mpris_chain_both_modules_fail_falls_to_cli(monkeypatch):
+    control = _reset_mpris_chain(monkeypatch)
+
+    def boom(method, *args):
+        raise RuntimeError("no bus")
+
+    monkeypatch.setattr(control, "_mpris_call_pydbus", boom)
+    monkeypatch.setattr(control, "_mpris_call_dbuspython", boom)
+    monkeypatch.setattr(control, "_mpris_call_cli", lambda method, *args: True)
+    assert control._mpris_call("Play") is True
+    assert control._sticky_mpris_stage == "cli"
+
+
+def test_mpris_chain_all_stages_fail_fallback_and_one_warning_per_stage(monkeypatch, caplog):
+    control = _reset_mpris_chain(monkeypatch)
+
+    def boom(method, *args):
+        raise RuntimeError("stage down")
+
+    monkeypatch.setattr(control, "_mpris_call_pydbus", boom)
+    monkeypatch.setattr(control, "_mpris_call_dbuspython", boom)
+    monkeypatch.setattr(control, "_mpris_call_cli", boom)
+    with caplog.at_level("WARNING", logger="daemon.control.linux"):
+        assert control.play() is False  # defined fallback via _safe
+    stage_warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "MPRIS stage" in r.message]
+    assert len(stage_warnings) == 3  # exactly one WARNING per stage
+    assert {r.message.split("stage ")[1].split(" ")[0] for r in stage_warnings} == {"pydbus", "dbus-python", "cli"}
+    # throttled: a second failing call logs no additional stage WARNINGs
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="daemon.control.linux"):
+        assert control.play() is False
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING and "MPRIS stage" in r.message]
+
+
+def test_mpris_chain_import_failure_skips_directly_to_next_importable(monkeypatch):
+    control = _reset_mpris_chain(monkeypatch, has_pydbus=False, has_dbus=True)
+    called = []
+
+    def fake_dbuspython(method, *args):
+        called.append(method)
+        return "Stopped"
+
+    monkeypatch.setattr(control, "_mpris_call_dbuspython", fake_dbuspython)
+    monkeypatch.setattr(control, "_mpris_call_pydbus", lambda *a, **k: (_ for _ in ()).throw(AssertionError("pydbus must be skipped on import failure")))
+    assert control._mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus") == "Stopped"
+    assert called == ["org.mpris.MediaPlayer2.Player.PlaybackStatus"]
+
+
+def test_mpris_chain_sticky_stage_failure_continues_with_next(monkeypatch):
+    control = _reset_mpris_chain(monkeypatch)
+    monkeypatch.setattr(control, "_mpris_call_pydbus", lambda method, *args: "Playing")
+    monkeypatch.setattr(control, "_mpris_call_dbuspython", lambda method, *args: "Playing-dbus")
+    assert control._mpris_call("PlaybackStatus") == "Playing"
+    assert control._sticky_mpris_stage == "pydbus"
+
+    def boom(method, *args):
+        raise RuntimeError("pydbus died at runtime")
+
+    monkeypatch.setattr(control, "_mpris_call_pydbus", boom)
+    # sticky pydbus fails again -> chain continues with dbus-python
+    assert control._mpris_call("PlaybackStatus") == "Playing-dbus"
+    assert control._sticky_mpris_stage == "dbus-python"

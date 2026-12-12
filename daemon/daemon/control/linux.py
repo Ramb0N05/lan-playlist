@@ -408,12 +408,42 @@ def _mpris_call_pydbus(method: str, *args) -> object:
     return attr(*args) if callable(attr) else attr
 
 
+# MOD-371: runtime fallback chain - a module that imports but fails at runtime
+# (SessionBus/GLib/proxy errors) must not end the chain; the next stage is tried.
+# The last working stage is cached sticky and tried first; if it fails again the
+# chain continues in the defined order. Stage failures are logged throttled:
+# one WARNING line per stage and reason per daemon start (no per-heartbeat spam).
+_mpris_stage_warned: set[tuple[str, str]] = set()
+_sticky_mpris_stage: str | None = None
+
+
+def _log_stage_failure(stage: str, reason: str) -> None:
+    key = (stage, reason)
+    if key not in _mpris_stage_warned:
+        _mpris_stage_warned.add(key)
+        logger.warning("MPRIS stage %s failed (%s); trying next stage", stage, reason)
+
+
 def _mpris_call(method: str, *args) -> object:
+    global _sticky_mpris_stage
+    stages: list[tuple[str, object]] = []
     if _HAS_PYDBUS:
-        return _mpris_call_pydbus(method, *args)
+        stages.append(("pydbus", _mpris_call_pydbus))
     if _HAS_DBUS:
-        return _mpris_call_dbuspython(method, *args)
-    return _mpris_call_cli(method, *args)
+        stages.append(("dbus-python", _mpris_call_dbuspython))
+    stages.append(("cli", _mpris_call_cli))
+    if _sticky_mpris_stage is not None:
+        # stable sort: the sticky stage first, the rest keep the defined order
+        stages.sort(key=lambda s: s[0] != _sticky_mpris_stage)
+    for stage, fn in stages:
+        try:
+            result = fn(method, *args)
+        except Exception as exc:
+            _log_stage_failure(stage, f"{type(exc).__name__}: {exc}")
+            continue
+        _sticky_mpris_stage = stage
+        return result
+    raise RuntimeError(_no_binding_message())
 
 
 _warned_missing = set()
