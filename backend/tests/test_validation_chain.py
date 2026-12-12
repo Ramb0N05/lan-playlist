@@ -1,5 +1,6 @@
 """Validation chain tests (ANF-002, ANF-005, ANF-011, ANF-016, ANF-020, ANF-033, ANF-035, ANF-036)."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -257,3 +258,136 @@ async def test_sync_parses_track_id_from_uri_when_id_missing(db, event, user):
     assert result["total"] == 1 and result["added"] == 1
     songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
     assert songs[0].spotify_track_id == "fromuri1"
+
+
+# --- MOD-377: current Web API schema - track payload under "item" (legacy "track" deprecated) ---
+
+
+def _new_schema_entry(tid: str) -> dict:
+    """Playlist item entry in the current schema: keys added_at/added_by/is_local/
+    primary_color/item/video_thumbnail, track payload under "item"."""
+    return {
+        "added_at": "2026-12-12T10:00:00Z",
+        "added_by": {"id": "admin"},
+        "is_local": False,
+        "primary_color": None,
+        "item": {
+            "type": "track",
+            "id": tid,
+            "uri": f"spotify:track:{tid}",
+            "name": f"Song {tid}",
+            "artists": [{"name": "Künstler"}],
+            "duration_ms": 5000,
+            "album": {"images": [{"url": f"http://img/{tid}"}]},
+        },
+        "video_thumbnail": {"url": None},
+    }
+
+
+async def test_sync_new_item_schema_creates_all_tracks(db, event, user, caplog):
+    # production case 2026-12-12: 200 with total=11 and 11 items, payload under "item";
+    # plus one episode, one local file and one null item that must be skipped
+    import logging
+
+    from app.models import AuditLog, Song, TrackCache
+    from app.services.playlist import sync_playlist_from_spotify
+    from sqlalchemy import select
+
+    tids = [f"new{i:02d}" for i in range(1, 12)]  # 11 tracks
+    items = [_new_schema_entry(t) for t in tids]
+    items.append({"added_at": "2026-12-12T10:00:00Z", "is_local": False, "item": {"type": "episode", "id": "ep1", "uri": "spotify:episode:ep1", "name": "Folge 1"}})
+    items.append({"added_at": "2026-12-12T10:00:00Z", "is_local": True, "item": {"type": "track", "id": None, "uri": "spotify:local:a:b:c:60", "name": "Lokal", "is_local": True}})
+    items.append({"added_at": "2026-12-12T10:00:00Z", "is_local": False, "item": None})  # removed/unavailable
+
+    class NewSchemaClient:
+        async def get_playlist_items(self, pid, token, offset=0, limit=100):
+            return {"total": len(items), "next": None, "items": items}
+
+    with caplog.at_level(logging.WARNING, logger="lan-playlist"):
+        result = await sync_playlist_from_spotify(db, NewSchemaClient(), event, "tok")
+    assert result == {"synced": True, "added": 11, "removed": 0, "total": 11}
+    # the reported production case must NOT hit the WARNING safety branch anymore
+    assert not [r for r in caplog.records if "playlist sync" in r.getMessage()], [r.getMessage() for r in caplog.records]
+    songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
+    assert [s.spotify_track_id for s in songs] == tids
+    assert [s.position_in_playlist for s in songs] == list(range(1, 12))  # renumbered 1..N
+    assert all(s.added_by_user_id is None for s in songs)  # externally added -> privileged
+    cache_ids = {c.spotify_track_id for c in db.execute(select(TrackCache)).scalars().all()}
+    assert set(tids) <= cache_ids and "ep1" not in cache_ids  # TrackCache filled, nothing for episode/local/null
+    # audit payload is meaningful again: total = parsed tracks, raw numbers as reported by Spotify
+    entry = db.execute(select(AuditLog).order_by(AuditLog.id.desc())).scalars().first()
+    payload = json.loads(entry.payload_json)["playlist_sync"]
+    assert payload["total"] == 11 and payload["raw_total"] == 14 and payload["raw_items"] == 14
+    assert payload["added_unassigned"] == 11 and payload["removed"] == 0
+
+
+async def test_sync_legacy_track_schema_still_syncs(db, event, user):
+    # backward compatibility: entries with the legacy "track" key (deprecated but still
+    # sent during the deprecation window) must parse as before
+    from app.models import Song
+    from app.services.playlist import sync_playlist_from_spotify
+    from sqlalchemy import select
+
+    class LegacyClient:
+        async def get_playlist_items(self, pid, token, offset=0, limit=100):
+            return {
+                "total": 2,
+                "next": None,
+                "items": [
+                    {"added_at": "2026-12-12T10:00:00Z", "track": {"id": "leg1", "name": "Alt 1", "artists": [{"name": "A"}], "duration_ms": 1000, "album": {"images": []}}},
+                    {"added_at": "2026-12-12T10:00:00Z", "track": {"id": "leg2", "name": "Alt 2", "artists": [{"name": "B"}], "duration_ms": 2000, "album": {"images": []}}},
+                ],
+            }
+
+    result = await sync_playlist_from_spotify(db, LegacyClient(), event, "tok")
+    assert result["synced"] is True and result["added"] == 2 and result["total"] == 2
+    songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
+    assert [s.spotify_track_id for s in songs] == ["leg1", "leg2"]
+    assert [s.position_in_playlist for s in songs] == [1, 2]
+
+
+async def test_sync_new_schema_reorder_updates_positions_and_removal_deletes(db, event, user):
+    # new schema end to end: changed order updates positions, a track gone from Spotify
+    # is deleted from the DB (only because the parse succeeded)
+    from app.models import Song
+    from app.services.playlist import sync_playlist_from_spotify
+    from app.timeutil import to_iso
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+
+    now = to_iso(datetime.now(timezone.utc))
+    db.add(Song(event_id=event.id, spotify_track_id="gone", title="Weg", artist="A", duration_ms=1000, added_by_user_id=user.id, added_at=now, position_in_playlist=1))
+    db.add(Song(event_id=event.id, spotify_track_id="moved", title="Um", artist="B", duration_ms=1000, added_by_user_id=None, added_at=now, position_in_playlist=2))
+    db.commit()
+
+    class ReorderClient:
+        async def get_playlist_items(self, pid, token, offset=0, limit=100):
+            return {
+                "total": 2,
+                "next": None,
+                "items": [_new_schema_entry("new1"), _new_schema_entry("moved")],  # swapped + gone removed
+            }
+
+    result = await sync_playlist_from_spotify(db, ReorderClient(), event, "tok")
+    assert result["added"] == 1 and result["removed"] == 1 and result["total"] == 2
+    songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist)).scalars().all()
+    assert [s.spotify_track_id for s in songs] == ["new1", "moved"]
+    assert [s.position_in_playlist for s in songs] == [1, 2]
+
+
+def test_playlist_entry_track_helper_variants(db, event, user):
+    # unit coverage of the tolerant parser: item, legacy track, null, episode, local, no id
+    from app.services.playlist import _playlist_entry_track
+
+    assert _playlist_entry_track(_new_schema_entry("x"))["id"] == "x"
+    legacy = _new_schema_entry("y")
+    legacy["track"] = legacy.pop("item")
+    assert _playlist_entry_track(legacy)["id"] == "y"
+    assert _playlist_entry_track({"item": None}) is None
+    assert _playlist_entry_track({"item": {"type": "episode", "id": "e1", "uri": "spotify:episode:e1"}}) is None
+    assert _playlist_entry_track({"item": {"type": "track", "id": None, "uri": "spotify:local:a:b:c:1", "is_local": True}}) is None
+    # no id but a spotify:track uri: payload is returned, the caller applies the uri fallback
+    noid = _new_schema_entry("z")
+    noid["item"]["id"] = None
+    assert _playlist_entry_track(noid)["uri"] == "spotify:track:z"
+    assert _playlist_entry_track({}) is None

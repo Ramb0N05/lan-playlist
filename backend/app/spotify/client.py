@@ -182,13 +182,13 @@ class SpotifyClient:
             json={"name": name, "public": public},
         )
 
-    async def get_playlist(self, playlist_id: str, token: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
-        # no `fields` filter: Spotify's fields filter silently drops nested track
-        # subfields on these endpoints; the default response always has full tracks
-        return await self._request(
-            "GET", f"/playlists/{playlist_id}", token=token,
-            params={"limit": min(100, limit), "offset": max(0, offset)},
-        )
+    async def get_playlist(self, playlist_id: str, token: str) -> dict[str, Any]:
+        # MOD-377: Get Playlist accepts only market/fields/additional_types today;
+        # limit/offset belong to Get Playlist Items (the embedded items collection
+        # in the response is a paging object with its own limit/offset/total).
+        # No `fields` filter: Spotify's fields filter silently drops nested item
+        # subfields; the default response always has full items.
+        return await self._request("GET", f"/playlists/{playlist_id}", token=token)
 
     async def add_items(self, playlist_id: str, uris: list[str], token: str, position: int | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"uris": uris[:100]}

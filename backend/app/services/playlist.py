@@ -144,10 +144,37 @@ async def add_song(
     return song
 
 
+def _playlist_entry_track(entry: dict) -> dict | None:
+    """MOD-377: tolerant extraction of the track payload from one playlist item entry.
+
+    The current Web API schema carries the payload under "item" (oneOf track/episode,
+    nullable); the legacy schema used "track" (deprecated, still sent during the
+    deprecation window). Returns None for null payloads, for episodes
+    (type != "track") and for entries without a usable id and without a
+    spotify:track:{id} uri (e.g. local files, is_local with null id).
+    """
+    payload = entry.get("item")
+    if payload is None:
+        payload = entry.get("track")
+    if not isinstance(payload, dict):
+        return None  # null item (removed/unavailable) or missing/deprecated key
+    if payload.get("type") not in (None, "track"):
+        return None  # episode or any other non-track item (missing type counts as track)
+    if not payload.get("id") and not str(payload.get("uri") or "").startswith("spotify:track:"):
+        return None  # local file: no catalog id, uri is spotify:local:...
+    return payload
+
+
 async def _next_position(db: Session, spotify_client, event: Event, admin_token: str) -> int:
     # positions are stored 1-based in the app (ANF-043): the appended song is last
     playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
-    return (playlist.get("tracks", {}).get("total") or 0) + 1
+    # MOD-377: the items collection of the playlist object is "items" today,
+    # legacy "tracks" (deprecated); fall back to the /items total when neither is present
+    total = (playlist.get("items") or playlist.get("tracks") or {}).get("total")
+    if total is None:
+        page = await spotify_client.get_playlist_items(event.active_playlist_id, admin_token, limit=1)
+        total = page.get("total") or 0
+    return (total or 0) + 1
 
 
 def _current_day_index(db: Session, event: Event) -> int:
@@ -280,7 +307,9 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     raw_items = len(items)
     spotify_order: list[str] = []
     for item in items:
-        track = item.get("track") or {}
+        track = _playlist_entry_track(item)  # MOD-377: reads "item" (current) or "track" (legacy)
+        if track is None:
+            continue  # null item, episode or local file without usable id
         tid = track.get("id")
         if not tid and track.get("uri"):
             # fallback: parse the id from the uri (spotify:track:{id})
@@ -342,7 +371,13 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
             "playlist sync: spotify returned no items (raw total=%s items=%s) - keeping DB songs", raw_total, raw_items
         )
         if items:
-            logger.warning("playlist sync: first raw item keys=%s track=%s", list(items[0].keys()), items[0].get("track"))
+            first = items[0]
+            # MOD-377: diagnostic - name the payload key variant found on the first raw entry
+            variant = "item" if "item" in first else ("track" if "track" in first else "none")
+            logger.warning(
+                "playlist sync: first raw item keys=%s payload_key=%s payload=%s",
+                list(first.keys()), variant, first.get(variant),
+            )
     renumber_positions(db, event.id)
     audit.log_action(
         db, "config_change",

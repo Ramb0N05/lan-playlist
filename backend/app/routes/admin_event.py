@@ -41,7 +41,7 @@ async def _playlist_display_name(db: Session, playlist_id: str) -> str | None:
     if not token:
         return None
     try:
-        data = await SpotifyClient().get_playlist(playlist_id, token, limit=1)
+        data = await SpotifyClient().get_playlist(playlist_id, token)
     except Exception as exc:
         import logging
 
