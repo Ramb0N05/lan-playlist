@@ -1,7 +1,10 @@
 // MOD-130: Backend-Log and Daemon-Log tabs (polling), entries with level colors (ERROR red, WARNING orange).
+// MOD-374: one filter row per tab above the list (same look as the audit filters: flex flex-wrap gap-2),
+// filters are applied server-side and included in the query key, so polling continues.
+import { useState } from "react";
 import { usePollingQuery } from "../../hooks/polling";
 import type { LogEntry } from "../../api/types";
-import { Card } from "../../components/ui";
+import { Card, Input, Select } from "../../components/ui";
 
 interface DeviceItem {
   id: number;
@@ -14,12 +17,27 @@ const LEVEL_CLASS: Record<string, string> = {
   WARNING: "text-amber-400",
 };
 
+const LOG_LEVELS = ["ERROR", "WARNING", "INFO", "DEBUG"];
+
 function levelClass(level: string): string {
   return LEVEL_CLASS[level] ?? "text-neutral-300";
 }
 
 export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
-  const logs = usePollingQuery<{ entries: LogEntry[] }>(["admin-logs", source], `/api/admin/logs/${source}?limit=200`);
+  const [level, setLevel] = useState("");
+  const [loggerFilter, setLoggerFilter] = useState("");
+  const [textFilter, setTextFilter] = useState("");
+  const [deviceFilter, setDeviceFilter] = useState("");
+  const params = new URLSearchParams();
+  params.set("limit", "200");
+  if (level) params.set("level", level);
+  if (loggerFilter) params.set("logger", loggerFilter);
+  if (textFilter) params.set("q", textFilter);
+  if (source === "daemon" && deviceFilter) params.set("device_id", deviceFilter);
+  const logs = usePollingQuery<{ entries: LogEntry[] }>(
+    ["admin-logs", source, level, loggerFilter, textFilter, deviceFilter],
+    `/api/admin/logs/${source}?${params}`,
+  );
   // MOD-362: last heartbeat of the (first) device shown under the Daemon-Log heading
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   const title = source === "backend" ? "Backend-Log" : "Daemon-Log";
@@ -33,6 +51,19 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
             Letzter Heartbeat: {lastSeen ? new Date(lastSeen).toLocaleString("de-DE") : "-"}
           </div>
         )}
+        <div className="mb-2 flex flex-wrap gap-2" data-testid={`log-filters-${source}`}>
+          <Select value={level} onChange={(e) => setLevel(e.target.value)} data-testid={`log-filter-level-${source}`}>
+            <option value="">Alle Level</option>
+            {LOG_LEVELS.map((l) => (
+              <option key={l} value={l}>{l}</option>
+            ))}
+          </Select>
+          <Input placeholder="Logger (enthält)" value={loggerFilter} onChange={(e) => setLoggerFilter(e.target.value)} data-testid={`log-filter-logger-${source}`} />
+          <Input placeholder="Text (enthält)" value={textFilter} onChange={(e) => setTextFilter(e.target.value)} data-testid={`log-filter-q-${source}`} />
+          {source === "daemon" && (
+            <Input placeholder="Gerät" value={deviceFilter} onChange={(e) => setDeviceFilter(e.target.value)} data-testid="log-filter-device-daemon" />
+          )}
+        </div>
         <ul className="space-y-1 text-sm" data-testid={`log-list-${source}`}>
           {logs.data?.entries?.map((e, i) => (
             <li key={`${e.boot_id ?? ""}-${e.seq ?? i}`} className="flex flex-wrap items-baseline gap-x-2" data-testid={`log-entry-${source}`}>

@@ -193,3 +193,115 @@ def test_admin_logs_endpoints_return_entries_for_admin(client, seeded):
     r = client.get("/api/admin/logs/daemon?limit=1")
     assert len(r.json()["entries"]) == 1
     logstore.reset()
+
+
+# --- MOD-374: server-side filters on both admin log endpoints ---
+
+
+def _seed_backend_entries():
+    logstore.reset()
+    import logging as _logging
+
+    lg_alpha = _logging.getLogger("lan-playlist.test.alpha")
+    lg_beta = _logging.getLogger("lan-playlist.test.beta")
+    for lg in (lg_alpha, lg_beta):
+        lg.setLevel(_logging.INFO)
+    lg_alpha.error("alpha Fehler eins")
+    lg_beta.warning("beta Warnung zwei")
+    lg_alpha.info("alpha Info drei")
+
+
+def _seed_daemon_entries():
+    logstore.reset()
+    logstore.record_daemon_logs(1, [
+        {"seq": 1, "boot_id": "b1", "ts": "2026-01-01T10:00:00+00:00", "level": "INFO", "logger": "daemon", "message": "beat ok"},
+        {"seq": 2, "boot_id": "b1", "ts": "2026-01-01T10:00:01+00:00", "level": "ERROR", "logger": "daemon.control.linux", "message": "pactl failed hard"},
+    ])
+    logstore.record_daemon_logs(2, [
+        {"seq": 1, "boot_id": "b2", "ts": "2026-01-01T10:00:02+00:00", "level": "WARNING", "logger": "daemon.supervisor", "message": "client not recognized"},
+    ])
+
+
+def test_backend_logs_filter_level(client, seeded):
+    _seed_backend_entries()
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/logs/backend?level=ERROR")
+    assert r.status_code == 200
+    entries = r.json()["entries"]
+    assert [e["level"] for e in entries] == ["ERROR"]
+    logstore.reset()
+
+
+def test_backend_logs_filter_logger_substring_case_insensitive(client, seeded):
+    _seed_backend_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/backend?logger=ALPHA").json()["entries"]
+    assert len(entries) == 2 and all("alpha" in e["logger"] for e in entries)
+    logstore.reset()
+
+
+def test_backend_logs_filter_q_message_substring(client, seeded):
+    _seed_backend_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/backend?q=WARNUNG").json()["entries"]
+    assert len(entries) == 1 and entries[0]["message"] == "beta Warnung zwei"
+    logstore.reset()
+
+
+def test_backend_logs_filter_combined_and_invalid_ignored(client, seeded):
+    _seed_backend_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/backend?level=warning&logger=beta&q=warnung").json()["entries"]
+    assert len(entries) == 1 and entries[0]["level"] == "WARNING"
+    # invalid level value is ignored, not 422
+    r = client.get("/api/admin/logs/backend?level=BOGUS")
+    assert r.status_code == 200 and len(r.json()["entries"]) == 3
+    # limit still works together with filters
+    entries = client.get("/api/admin/logs/backend?logger=alpha&limit=1").json()["entries"]
+    assert len(entries) == 1
+    logstore.reset()
+
+
+def test_daemon_logs_filter_level(client, seeded):
+    _seed_daemon_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/daemon?level=ERROR").json()["entries"]
+    assert len(entries) == 1 and entries[0]["message"] == "pactl failed hard"
+    logstore.reset()
+
+
+def test_daemon_logs_filter_logger(client, seeded):
+    _seed_daemon_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/daemon?logger=Supervisor").json()["entries"]
+    assert len(entries) == 1 and entries[0]["device_id"] == 2
+    logstore.reset()
+
+
+def test_daemon_logs_filter_q(client, seeded):
+    _seed_daemon_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/daemon?q=PACTL").json()["entries"]
+    assert len(entries) == 1 and entries[0]["level"] == "ERROR"
+    logstore.reset()
+
+
+def test_daemon_logs_filter_device_id(client, seeded):
+    _seed_daemon_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/daemon?device_id=2").json()["entries"]
+    assert len(entries) == 1 and entries[0]["device_id"] == 2
+    # invalid device_id is ignored, not 422
+    r = client.get("/api/admin/logs/daemon?device_id=abc")
+    assert r.status_code == 200 and len(r.json()["entries"]) == 3
+    logstore.reset()
+
+
+def test_daemon_logs_filter_combined(client, seeded):
+    _seed_daemon_entries()
+    _login(client, "admin", "admin-password-123")
+    entries = client.get("/api/admin/logs/daemon?level=WARNING&logger=supervisor&device_id=2").json()["entries"]
+    assert len(entries) == 1 and entries[0]["message"] == "client not recognized"
+    entries = client.get("/api/admin/logs/daemon?level=WARNING&device_id=1").json()["entries"]
+    assert entries == []  # the only WARNING belongs to device 2
+    logstore.reset()
