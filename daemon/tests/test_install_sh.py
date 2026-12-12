@@ -8,9 +8,13 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+# the installer is a Linux/systemd script (Git Bash stubs don't apply on Windows)
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="install.sh is Linux/systemd-only; runs in the ci daemon job")
 
 REPO = Path(__file__).resolve().parents[2]
 INSTALL_SH = REPO / "daemon" / "install.sh"
