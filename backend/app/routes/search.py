@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from ..auth.dependencies import require_any_user
 from ..db import get_db
 from ..services.playback import get_valid_token
-from ..spotify.client import SpotifyClient, SpotifyError
+from ..spotify.client import QuotaActiveError, QuotaExceededError, SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api", tags=["search"])
 
@@ -21,6 +21,11 @@ async def search(q: str = Query(min_length=1), offset: int = Query(default=0, ge
     client = SpotifyClient()
     try:
         result = await client.search_tracks(q, offset, token)
+    except (QuotaActiveError, QuotaExceededError) as exc:
+        # MOD-380/D-075: quota cooldown -> 503 "temporarily unavailable", never a 502
+        remaining = exc.remaining if isinstance(exc, QuotaActiveError) else exc.retry_after
+        minutes = max(1, round(remaining / 60))
+        raise HTTPException(503, {"error": {"code": "quota_cooldown", "message": f"Suche vorübergehend nicht verfügbar (Spotify-Quote, ~{minutes} Min.)"}})
     except SpotifyError as exc:
         raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
     items = [

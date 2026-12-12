@@ -97,6 +97,11 @@ export function UserView() {
               setSearchOffset("0");
             }}
           />
+          {search.isError && (
+            <div className="text-sm text-amber-400" data-testid="search-error">
+              {(search.error as Error)?.message ?? "Suche fehlgeschlagen"}
+            </div>
+          )}
           {search.data?.items?.length ? (
             <ul className="space-y-1 text-sm" data-testid="search-results">
               {search.data.items.map((t) => (

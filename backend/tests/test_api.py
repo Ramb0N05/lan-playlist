@@ -317,3 +317,26 @@ def test_token_refresh_on_expiry(client, api_db, seeded, monkeypatch):
     token = asyncio.run(get_valid_token(api_db, "playback", FakeClient()))
     assert token == "new-token"
     assert api_db.execute(__import__("sqlalchemy").select(SpotifyAccount).where(SpotifyAccount.account == "playback")).scalar_one().access_token == "new-token"
+
+
+def test_search_during_quota_cooldown_returns_503(client, api_db, seeded):
+    """MOD-380/D-075: /api/search during an active quota cooldown -> 503 quota_cooldown
+    with the German 'temporarily unavailable' message (never a 502)."""
+    from app.models import SpotifyAccount
+    from app.spotify.quota import cooldowns
+
+    now = datetime.now(timezone.utc)
+    acc = SpotifyAccount(account="admin", access_token="tok", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="x")
+    api_db.add(acc)
+    api_db.commit()
+    _login(client, "bob", "bob-password-123")
+    cooldowns.mark("search", 3600)
+    try:
+        r = client.get("/api/search?q=abc")
+        assert r.status_code == 503
+        body = r.json()
+        assert body["error"]["code"] == "quota_cooldown"
+        assert "Suche vorübergehend nicht verfügbar" in body["error"]["message"]
+        assert "~60 Min." in body["error"]["message"]
+    finally:
+        cooldowns.reset()
