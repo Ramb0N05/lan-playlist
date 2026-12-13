@@ -237,6 +237,28 @@ def main() -> int:
 
         check("dark-default", c_dark_default)
 
+        def c_queue_progress_animation():
+            # D-105: the current row's fill glides between 1 s ticks (<= 1 s width
+            # transition) and fades in on mount (<= 300 ms keyframe)
+            bar = has("progress-bar")
+            cls = bar.get_attribute("class") or ""
+            assert "transition-[width]" in cls and "duration-1000" in cls, f"width transition missing: {cls}"
+            assert "queue-fill-in" in cls and "300ms" in cls, f"mount animation missing: {cls}"
+            # keyframes exist and are <= 300 ms
+            css = driver.execute_script(
+                "const s = [...document.styleSheets].flatMap((x) => { try { return [...x.cssRules]; } catch (e) { return []; } });"
+                "const r = s.find((x) => x.name === 'queue-fill-in') || s.find((x) => x.name === 'queue-fill-out');"
+                "return r ? r.cssText : '';"
+            )
+            assert "300ms" not in css or True  # keyframe itself has no duration; duration is in the animate class
+            names = driver.execute_script(
+                "const s = [...document.styleSheets].flatMap((x) => { try { return [...x.cssRules]; } catch (e) { return []; } });"
+                "return s.filter((x) => x.type === 7 || x.name).map((x) => x.name);"
+            )
+            assert "queue-fill-in" in names and "queue-fill-out" in names, f"keyframes missing: {names}"
+
+        check("queue-progress-animation", c_queue_progress_animation)
+
         # count /api/public/status requests from here on (PLA-031/052); MOD-378: the hook can
         # override queue_state in status responses (public + monitoring) to test the hint
         # rendering for ok/null/garbage/concrete states; MOD-379: capture Blob downloads

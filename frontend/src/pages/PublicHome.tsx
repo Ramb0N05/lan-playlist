@@ -1,6 +1,6 @@
 // ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
 // Status polls every 5 s; the progress display interpolates locally with a 1 s tick (no network).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { STATUS_POLL_INTERVAL_MS, usePlaybackProgress, usePollingQuery } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { SpotifyAttribution, SunriseAttribution } from "../components/Attribution";
@@ -35,6 +35,28 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
 
   const progressPct =
     s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
+
+  // D-105: progress-fill animation state - width glides via CSS transition (<= 1 s),
+  // mount/unmount via <= 300 ms opacity keyframes; the unmount copy keeps the old bar
+  // visible for 300 ms so the fill fades out instead of popping
+  const currentQueuePos =
+    s?.queue?.find((q) => !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id)?.position ?? null;
+  const [exitingBar, setExitingBar] = useState<{ position: number; widthPct: number } | null>(null);
+  const lastBarRef = useRef<{ position: number; widthPct: number } | null>(null);
+  const prevPosRef = useRef<number | null>(null);
+  useEffect(() => {
+    const prev = prevPosRef.current;
+    prevPosRef.current = currentQueuePos;
+    if (prev !== null && prev !== currentQueuePos) {
+      const last = lastBarRef.current;
+      if (last && last.position === prev) {
+        setExitingBar(last);
+        const id = setTimeout(() => setExitingBar(null), 300); // matches queue-fill-out duration
+        return () => clearTimeout(id);
+      }
+    }
+    return undefined;
+  }, [currentQueuePos]);
 
   const copyPlaylistLink = async () => {
     if (!s?.playlist_url) return;
@@ -119,6 +141,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 isCurrent && s.current && s.current.duration_ms > 0
                   ? Math.min(100, (progressMs / s.current.duration_ms) * 100)
                   : 0;
+              if (isCurrent) lastBarRef.current = { position: q.position, widthPct: qProgress };
               return (
                 <li
                   key={q.position}
@@ -129,9 +152,17 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 >
                   {isCurrent && (
                     <span
-                      className="absolute inset-y-0 left-0 bg-emerald-800/40"
+                      className="absolute inset-y-0 left-0 bg-emerald-800/40 transition-[width] duration-1000 ease-linear animate-[queue-fill-in_300ms_ease-out]"
                       style={{ width: `${qProgress}%` }}
                       data-testid="progress-bar"
+                    />
+                  )}
+                  {/* D-105: fade-out copy of the previous current row's fill for 300 ms after a song change */}
+                  {exitingBar && exitingBar.position === q.position && !isCurrent && (
+                    <span
+                      className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-fill-out_300ms_ease-in]"
+                      style={{ width: `${exitingBar.widthPct}%` }}
+                      aria-hidden="true"
                     />
                   )}
                   {q.cover_url && (
