@@ -110,6 +110,46 @@ def test_record_call_never_raises(monkeypatch, db):
     _real_record_call("search", "ok")  # must only log, not raise
 
 
+def test_record_call_parallel_threads_single_atomic_upsert(monkeypatch, caplog):
+    """MOD-401 (D-091) regression: 8 threads hitting record_call for the same
+    (day, minute, family, outcome) bucket at the same time must end with exactly
+    one row with count == 8 and no IntegrityError warning - the single atomic
+    SQLite upsert replaces the old SELECT-then-INSERT race."""
+    import threading
+
+    for suffix in ("", "-wal", "-shm"):
+        _pl.Path(f"/tmp/lan-playlist-test-metrics-parallel.db{suffix}").unlink(missing_ok=True)
+    engine = create_engine(
+        "sqlite:////tmp/lan-playlist-test-metrics-parallel.db",
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr("app.db.get_session_factory", lambda: factory)
+    monkeypatch.setattr(metrics_mod, "record_call", _real_record_call)
+
+    threads_count = 8
+    barrier = threading.Barrier(threads_count)
+
+    def worker():
+        barrier.wait()  # maximize the collision window
+        _real_record_call("player", "ok")
+
+    with caplog.at_level("WARNING"):
+        threads = [threading.Thread(target=worker) for _ in range(threads_count)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    db = factory()
+    rows = db.execute(select(ApiCallCounter).where(ApiCallCounter.family == "player", ApiCallCounter.outcome == "ok")).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].count == threads_count
+    assert not [r for r in caplog.records if r.levelname == "WARNING" and "record_call failed" in r.message]
+    db.close()
+
+
 def test_client_records_outcomes_per_response(monkeypatch):
     recorded = []
     monkeypatch.setattr(metrics_mod, "record_call", lambda family, outcome: recorded.append((family, outcome)))

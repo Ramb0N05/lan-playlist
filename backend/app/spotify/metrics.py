@@ -36,9 +36,15 @@ def _active_event_timezone(db) -> ZoneInfo | timezone:
 
 
 def record_call(family: str, outcome: str) -> None:
-    """Upsert count + 1 for (day, minute, family, outcome); never raises."""
+    """Upsert count + 1 for (day, minute, family, outcome); never raises.
+
+    MOD-401 (D-091): a single atomic SQLite upsert (INSERT ... ON CONFLICT DO UPDATE)
+    instead of SELECT-then-INSERT - two parallel calls in the same minute bucket used
+    to both miss the SELECT and violate the primary key on the second INSERT
+    (sqlite3.IntegrityError: UNIQUE constraint failed: api_call_counters.day, ...).
+    """
     try:
-        from sqlalchemy import select  # noqa: F401
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
         from ..db import get_session_factory
         from ..models import ApiCallCounter
@@ -50,11 +56,13 @@ def record_call(family: str, outcome: str) -> None:
             now = datetime.now(tz)
             day = now.strftime("%Y-%m-%d")
             minute = now.hour * 60 + now.minute
-            row = db.get(ApiCallCounter, (day, minute, family, outcome))
-            if row is None:
-                db.add(ApiCallCounter(day=day, minute=minute, family=family, outcome=outcome, count=1))
-            else:
-                row.count += 1
+            stmt = sqlite_insert(ApiCallCounter).values(
+                day=day, minute=minute, family=family, outcome=outcome, count=1
+            ).on_conflict_do_update(
+                index_elements=[ApiCallCounter.day, ApiCallCounter.minute, ApiCallCounter.family, ApiCallCounter.outcome],
+                set_={"count": ApiCallCounter.__table__.c.count + 1},
+            )
+            db.execute(stmt)
             db.commit()
         finally:
             db.close()
