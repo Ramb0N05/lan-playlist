@@ -128,14 +128,18 @@ def get_device_volume() -> dict:
 
 
 def get_state() -> dict:
-    """Read playback metadata via SMTC (available after first playback)."""
+    """Read playback metadata via SMTC (available after first playback).
+
+    D-102: the SMTC path exposes no shuffle/loop state, so `shuffle` and `loop`
+    are always null on Windows (documented limitation; the Web API source still
+    provides both values on the monitoring page)."""
     try:
         from winsdk.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as SMTC
 
         manager = SMTC.request_async().get()
         session = manager.get_current_session()
         if session is None:
-            return {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None}
+            return {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None, "shuffle": None, "loop": None}
         info = session.get_media_properties_async().get()
         timeline = session.get_timeline_properties_async().get()
         duration_ms = None
@@ -153,7 +157,9 @@ def get_state() -> dict:
             "artist": info.artist,
             "position_ms": int(timeline.position.total_seconds() * 1000),
             "duration_ms": duration_ms,
+            "shuffle": None,  # D-102: not exposed via SMTC
+            "loop": None,
         }
     except Exception as exc:
         logger.warning("SMTC read failed: %s", exc)
-        return {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None}
+        return {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None, "shuffle": None, "loop": None}

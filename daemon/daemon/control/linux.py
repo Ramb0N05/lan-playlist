@@ -293,11 +293,16 @@ def _parse_cli_metadata(stdout: str, tool: str) -> dict | None:
 
 
 def _parse_cli_property(stdout: str, tool: str):
-    """Best-effort parse of a scalar property from CLI output; None when unparseable."""
+    """Best-effort parse of a scalar property from CLI output; None when unparseable.
+    Handles strings, int64 and boolean (b true / <true> / variant boolean true) -
+    the boolean form is needed for the MPRIS Shuffle property (D-102)."""
     if tool == "busctl":
         m = re.search(r'^\s*s\s+"(.*)"\s*$', stdout or "", re.MULTILINE)
         if m:
             return m.group(1)
+        m = re.search(r"^\s*b\s+(true|false)\s*$", stdout or "", re.MULTILINE)
+        if m:
+            return m.group(1) == "true"
         m = re.search(r"^\s*x\s+(\d+)\s*$", stdout or "", re.MULTILINE)
         if m:
             return int(m.group(1))
@@ -306,6 +311,9 @@ def _parse_cli_property(stdout: str, tool: str):
         m = re.search(r"\('(.*)',\)", stdout or "")
         if m:
             return m.group(1)
+        m = re.search(r"<(true|false)>", stdout or "")
+        if m:
+            return m.group(1) == "true"
         m = re.search(r"<int64\s+(\d+)\s*>", stdout or "")
         if m:
             return int(m.group(1))
@@ -313,6 +321,9 @@ def _parse_cli_property(stdout: str, tool: str):
     m = re.search(r'string\s+"(.*)"', stdout or "")
     if m:
         return m.group(1)
+    m = re.search(r"variant\s+boolean\s+(true|false)", stdout or "")
+    if m:
+        return m.group(1) == "true"
     m = re.search(r"variant\s+int64\s+(\d+)", stdout or "")
     if m:
         return int(m.group(1))
@@ -696,6 +707,31 @@ def get_device_volume() -> dict:
     return _safe(_do, {"ok": False, "error": {"code": "command_failed", "message": "get_device_volume failed"}})
 
 
+# D-102: MPRIS LoopStatus values mapped to the app's loop vocabulary
+_LOOP_STATUS_MAP = {"None": "off", "Track": "track", "Playlist": "playlist"}
+
+
+def read_shuffle() -> bool | None:
+    """D-102: MPRIS org.mpris.MediaPlayer2.Player.Shuffle (bool, read-write per the
+    MPRIS spec) via the existing pydbus -> dbus-python -> CLI chain. None when
+    unreadable; never raises. No official signal distinguishes Smart Shuffle from
+    regular shuffle (Web API and MPRIS both expose a plain bool), so the plain
+    state is reported."""
+    return _safe(lambda: bool(_mpris_call("org.mpris.MediaPlayer2.Player.Shuffle")), None)
+
+
+def read_loop() -> str | None:
+    """D-102: MPRIS LoopStatus ("None"|"Track"|"Playlist") mapped to
+    "off"|"track"|"playlist"; None when unreadable; never raises."""
+    def _do():
+        raw = _mpris_call("org.mpris.MediaPlayer2.Player.LoopStatus")
+        if raw is None:
+            return None
+        return _LOOP_STATUS_MAP.get(str(raw))
+
+    return _safe(_do, None)
+
+
 def get_state() -> dict:
     def _do() -> dict:
         status = _mpris_call("org.mpris.MediaPlayer2.Player.PlaybackStatus")
@@ -716,6 +752,10 @@ def get_state() -> dict:
             "position_ms": read_position_ms(),
             # MOD-353: total duration from mpris:length (microseconds) for the public status fallback chain
             "duration_ms": int(length_us) // 1000 if isinstance(length_us, int) and length_us > 0 else None,
+            # D-102: client shuffle/loop, each read individually safe (a client without
+            # the property must not break the rest of the state)
+            "shuffle": read_shuffle(),
+            "loop": read_loop(),
         }
 
-    return _safe(_do, {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None, "error": "unavailable"})
+    return _safe(_do, {"playing": False, "title": None, "artist": None, "position_ms": None, "duration_ms": None, "shuffle": None, "loop": None, "error": "unavailable"})

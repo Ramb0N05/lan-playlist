@@ -72,6 +72,15 @@ export function MonitoringAdmin() {
   const daemonOnline = !!device?.last_seen;
   const webApiOnline = !!m?.spotify_accounts?.playback; // token refresh happens server-side on expiry
 
+  // D-102: shuffle/loop display - fresh daemon value wins, Web API is the fallback;
+  // null from both -> "-" without a source suffix
+  const sl = m?.shuffle_loop;
+  const shuffleVal = sl?.daemon?.shuffle !== null && sl?.daemon?.shuffle !== undefined ? sl.daemon.shuffle : sl?.web_api?.shuffle ?? null;
+  const shuffleSrc = sl?.daemon?.shuffle !== null && sl?.daemon?.shuffle !== undefined ? "Daemon" : sl?.web_api?.shuffle != null ? "Web API" : null;
+  const loopVal = sl?.daemon?.loop ?? sl?.web_api?.loop ?? null;
+  const loopSrc = sl?.daemon?.loop != null ? "Daemon" : sl?.web_api?.loop != null ? "Web API" : null;
+  const loopLabel = (v: string | null) => (v === "track" ? "Titel wiederholen" : v === "playlist" ? "Playlist wiederholen" : "Aus");
+
   // keep the Web API channel value in sync with the actual playback volume (initializing only)
   useEffect(() => {
     const vol = m?.watchdog?.volume_percent;
@@ -203,6 +212,15 @@ export function MonitoringAdmin() {
               {m.watchdog?.ts ? ` · letzter Web-API-Abruf ${new Date(m.watchdog.ts).toLocaleTimeString("de-DE")}` : ""}
             </div>
           )}
+          {/* D-102: client shuffle/loop with source suffix like the Quelle line */}
+          <div className="flex gap-2" data-testid="monitoring-shuffle">
+            <span>Shuffle: {shuffleVal === null ? "-" : shuffleVal ? "An" : "Aus"}</span>
+            {shuffleSrc && <span className="text-xs text-gray-400">({shuffleSrc})</span>}
+          </div>
+          <div className="flex gap-2" data-testid="monitoring-loop">
+            <span>Loop: {loopVal === null ? "-" : loopLabel(loopVal)}</span>
+            {loopSrc && <span className="text-xs text-gray-400">({loopSrc})</span>}
+          </div>
           {/* MOD-364: same queue-state hint logic as the public page */}
           <QueueStateHint state={m?.current_track?.queue_state} hasTrack={!!m?.current_track?.title} />
           <div>Spotify-Prozess: {device?.spotify_process_status ?? "unbekannt"}</div>

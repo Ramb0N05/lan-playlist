@@ -614,3 +614,41 @@ def test_queue_state_playlist_uri_built_via_parse_playlist_id(client, mdb):
     mdb.commit()
     mon, pub = _queue_state_via_endpoints(client, mdb)
     assert mon["queue_state"] == "manual_queue" and pub["queue_state"] == "manual_queue"
+
+
+# --- D-102: client shuffle/loop from both sources in the monitoring status ---
+
+
+def test_monitoring_shuffle_loop_from_watchdog_and_fresh_daemon(client, mdb):
+    _seed_song(mdb)
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({
+        "warnings": [], "playing": True, "current_track": "t1",
+        "shuffle_state": True, "repeat_state": "context",
+    })))
+    mdb.commit()
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 1000, "shuffle": False, "loop": "track"}, age_sec=1)
+    _login_admin(client)
+    sl = client.get("/api/admin/playback/status").json()["shuffle_loop"]
+    # Web API repeat_state "context" is mapped to the loop vocabulary "playlist"
+    assert sl["web_api"] == {"shuffle": True, "loop": "playlist"}
+    assert sl["daemon"] == {"shuffle": False, "loop": "track"}
+
+
+def test_monitoring_shuffle_loop_daemon_null_when_report_stale_or_absent(client, mdb):
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({
+        "warnings": [], "shuffle_state": False, "repeat_state": "off",
+    })))
+    mdb.commit()
+    _seed_song(mdb)
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 1, "shuffle": True, "loop": "playlist"}, age_sec=600)
+    _login_admin(client)
+    sl = client.get("/api/admin/playback/status").json()["shuffle_loop"]
+    assert sl["web_api"] == {"shuffle": False, "loop": "off"}
+    assert sl["daemon"] == {"shuffle": None, "loop": None}  # stale report -> no daemon values
+
+
+def test_monitoring_shuffle_loop_nulls_without_any_source(client, mdb):
+    _login_admin(client)
+    sl = client.get("/api/admin/playback/status").json()["shuffle_loop"]
+    assert sl["web_api"] == {"shuffle": None, "loop": None}
+    assert sl["daemon"] == {"shuffle": None, "loop": None}

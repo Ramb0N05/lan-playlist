@@ -846,7 +846,7 @@ def test_pydbus_control_commands_and_get_state(monkeypatch):
     assert control.pause() is True
     assert "Play" in calls and "Pause" in calls  # interface methods on proxy[iface]
     state = control.get_state()
-    assert state == {"playing": True, "title": "Song", "artist": "Artist", "position_ms": 4200, "duration_ms": None}  # MOD-353 adds duration_ms
+    assert state == {"playing": True, "title": "Song", "artist": "Artist", "position_ms": 4200, "duration_ms": None, "shuffle": False, "loop": None}  # MOD-353 adds duration_ms; D-102 adds shuffle/loop (fake props answer Shuffle=False, LoopStatus unknown -> None)
 
 
 def test_pydbus_get_without_path_is_gone(monkeypatch):
@@ -2529,3 +2529,87 @@ def test_mpris_chain_sticky_stage_failure_continues_with_next(monkeypatch):
     # sticky pydbus fails again -> chain continues with dbus-python
     assert control._mpris_call("PlaybackStatus") == "Playing-dbus"
     assert control._sticky_mpris_stage == "dbus-python"
+
+
+# --- D-102: get_state reports MPRIS Shuffle/LoopStatus as shuffle/loop ---
+
+
+def test_linux_get_state_reports_shuffle_and_loop(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "read_position_ms", lambda: 1000)
+
+    def fake_call(method, *args):
+        if method.endswith("PlaybackStatus"):
+            return "Playing"
+        if method.endswith("Metadata"):
+            return {"xesam:title": "T", "xesam:artist": ["A"], "mpris:length": 200000}
+        if method.endswith("Shuffle"):
+            return True
+        if method.endswith("LoopStatus"):
+            return "Playlist"
+        raise AssertionError(method)
+
+    monkeypatch.setattr(control, "_mpris_call", fake_call)
+    state = control.get_state()
+    assert state["shuffle"] is True
+    assert state["loop"] == "playlist"  # MPRIS "Playlist" -> "playlist"
+    assert state["playing"] is True and state["title"] == "T"
+
+
+def test_linux_get_state_shuffle_loop_none_when_unreadable(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "read_position_ms", lambda: 1000)
+
+    def fake_call(method, *args):
+        if method.endswith("PlaybackStatus"):
+            return "Playing"
+        if method.endswith("Metadata"):
+            return {"xesam:title": "T", "xesam:artist": ["A"], "mpris:length": 200000}
+        raise RuntimeError("property not found")  # Shuffle/LoopStatus unreadable
+
+    monkeypatch.setattr(control, "_mpris_call", fake_call)
+    state = control.get_state()
+    assert state["shuffle"] is None and state["loop"] is None  # never crashes the rest
+    assert state["playing"] is True and state["title"] == "T"
+
+
+def test_linux_get_state_loop_mapping(monkeypatch):
+    from daemon.control import linux as control
+
+    monkeypatch.setattr(control, "read_position_ms", lambda: 0)
+    base = {"PlaybackStatus": "Paused", "Metadata": {"xesam:title": "T"}}
+    for raw, expected in (("None", "off"), ("Track", "track"), ("Playlist", "playlist"), ("Garbage", None)):
+        def fake_call(method, _raw=raw, *args):
+            if method.endswith("PlaybackStatus"):
+                return "Paused"
+            if method.endswith("Metadata"):
+                return {"xesam:title": "T"}
+            if method.endswith("Shuffle"):
+                return False
+            if method.endswith("LoopStatus"):
+                return _raw
+            raise AssertionError(method)
+
+        monkeypatch.setattr(control, "_mpris_call", fake_call)
+        assert control.get_state()["loop"] == expected
+
+
+def test_parse_cli_property_boolean_forms():
+    from daemon.control import linux as control
+
+    assert control._parse_cli_property('   b true\n', "busctl") is True
+    assert control._parse_cli_property("   b false\n", "busctl") is False
+    assert control._parse_cli_property("(<true>,)", "gdbus") is True
+    assert control._parse_cli_property("(<false>,)", "gdbus") is False
+    assert control._parse_cli_property("variant       boolean true", "dbus-send") is True
+    assert control._parse_cli_property("variant       boolean false", "dbus-send") is False
+
+
+def test_windows_get_state_shuffle_loop_always_null():
+    from daemon.control import windows as wcontrol
+
+    # on a non-Windows runner the SMTC import fails -> defined fallback with nulls
+    state = wcontrol.get_state()
+    assert state["shuffle"] is None and state["loop"] is None

@@ -519,8 +519,35 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
     state = build_current_playback_state(db, now)
     queue_state = compute_queue_state(db, state, watchdog)  # MOD-364: tri-state queue classification
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
+    # D-102: client shuffle/loop from both sources, DB-only. Web API repeat_state
+    # ("off"|"track"|"context") is mapped to the loop vocabulary ("off"|"track"|"playlist");
+    # the daemon reports MPRIS Shuffle/LoopStatus already mapped. Fresh daemon report
+    # only; otherwise the daemon side stays null.
+    daemon_playback = None
+    device = db.execute(select(PlaybackDevice)).scalars().first()
+    if device is not None and device.last_seen and device.last_report_json:
+        try:
+            report = json.loads(device.last_report_json)
+        except Exception:
+            report = {}
+        playback = report.get("playback") or {}
+        age = (now - parse_iso(device.last_seen)).total_seconds()
+        if playback.get("title") and age <= daemon_freshness_threshold_sec():
+            daemon_playback = playback
+    repeat_map = {"off": "off", "track": "track", "context": "playlist"}
+    repeat_state = watchdog.get("repeat_state")
     return {
         "watchdog": watchdog,
+        "shuffle_loop": {
+            "web_api": {
+                "shuffle": watchdog.get("shuffle_state"),
+                "loop": repeat_map.get(repeat_state) if repeat_state else None,
+            },
+            "daemon": {
+                "shuffle": daemon_playback.get("shuffle") if daemon_playback else None,
+                "loop": daemon_playback.get("loop") if daemon_playback else None,
+            },
+        },
         "current_track": {
             "title": state["title"],
             "artist": state["artist"],
