@@ -63,7 +63,17 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
         max_age=settings.session_lifetime_sec,
         httponly=True, samesite="lax",
     )
-    return {"username": user.username, "display_name": display_name_of(user), "role": user.role}
+    # T2: the login response carries the effective permissions as well, so the
+    # frontend can derive the admin tabs immediately without a refetch
+    from ..auth.dependencies import user_has_permission
+    from ..models import PERMISSIONS
+
+    return {
+        "username": user.username,
+        "display_name": display_name_of(user),
+        "role": user.role,
+        "permissions": {p: user_has_permission(db, user, p) for p in PERMISSIONS},
+    }
 
 
 @router.post("/logout")

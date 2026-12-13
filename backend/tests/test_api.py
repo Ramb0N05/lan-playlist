@@ -499,6 +499,10 @@ def test_permission_matrix_403_without_200_with(client, api_db, seeded, monkeypa
 def test_auth_me_returns_effective_permissions(client, seeded):
     from app.models import PERMISSIONS
 
+    # the login response carries the permissions too (frontend derives tabs from it)
+    r = _login(client, "admin", "admin-password-123")
+    assert set(r.json()["permissions"].keys()) == set(PERMISSIONS) and all(r.json()["permissions"].values())
+    client.cookies.clear()
     _login(client, "admin", "admin-password-123")
     perms = client.get("/api/auth/me").json()["permissions"]
     assert set(perms.keys()) == set(PERMISSIONS)
