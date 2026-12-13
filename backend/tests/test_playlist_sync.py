@@ -35,9 +35,10 @@ class FakeSyncClient:
 
     async def get_playlist_items(self, playlist_id, token, offset=0, limit=100):
         self.calls += 1
-        if offset:
-            return {"items": [], "total": len(self._items), "next": None}
-        return {"items": self._items, "total": len(self._items), "next": None}
+        page = self._items[offset:offset + limit]
+        nxt = offset + limit < len(self._items)
+        # paging object per D-072: total/limit/offset/next
+        return {"items": page, "total": len(self._items), "limit": limit, "offset": offset, "next": "x" if nxt else None}
 
 
 def _run_sync(db, event, client):
