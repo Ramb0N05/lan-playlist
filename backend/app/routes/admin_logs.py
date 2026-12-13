@@ -1,5 +1,6 @@
 """MOD-130: admin log views - backend log (container view) and daemon logs
-(transported via the heartbeat "log" field). Admin-only with audit.view."""
+(transported via the heartbeat "log" field). D-106: /backend requires
+logs.backend.view, /daemon requires logs.daemon.view (was audit.view)."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ def get_backend_logs(
     logger: str | None = None,
     q: str | None = None,
     db=Depends(get_db),
-    admin: User = Depends(require_permission("audit.view")),
+    admin: User = Depends(require_permission("logs.backend.view")),  # D-106
 ):
     # MOD-374: server-side filters; invalid values are ignored, never 422
     return {"entries": logstore.backend_logs(limit, level=level, logger=logger, q=q)}
@@ -34,7 +35,7 @@ def get_daemon_logs(
     q: str | None = None,
     device_id: str | None = None,
     db=Depends(get_db),
-    admin: User = Depends(require_permission("audit.view")),
+    admin: User = Depends(require_permission("logs.daemon.view")),  # D-106
 ):
     # MOD-374: server-side filters incl. device_id; a non-integer device_id is
     # accepted as a query param and ignored here instead of raising 422

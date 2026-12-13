@@ -78,6 +78,8 @@ PERMISSIONS = [
     "spotify.auth",
     "roles.manage",
     "lockdown",
+    "logs.backend.view",  # D-106: replaces audit.view on GET /api/admin/logs/backend
+    "logs.daemon.view",  # D-106: replaces audit.view on GET /api/admin/logs/daemon
 ]
 
 ALL_PERMISSIONS = {p: True for p in PERMISSIONS}

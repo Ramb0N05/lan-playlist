@@ -23,6 +23,7 @@ const PERMISSION_GROUPS: [string, string[]][] = [
   ["Budget/Gaming", ["budget.correct", "gaming.confirm"]],
   ["Monitoring", ["monitoring.view", "monitoring.control"]],
   ["Audit/Statistik", ["audit.view", "stats.view"]],
+  ["Logs", ["logs.backend.view", "logs.daemon.view"]],  // D-106
   ["Geräte/Spotify", ["device.manage", "spotify.auth"]],
   ["System", ["roles.manage", "lockdown"]],
 ];

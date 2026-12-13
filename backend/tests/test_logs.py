@@ -305,3 +305,50 @@ def test_daemon_logs_filter_combined(client, seeded):
     entries = client.get("/api/admin/logs/daemon?level=WARNING&device_id=1").json()["entries"]
     assert entries == []  # the only WARNING belongs to device 2
     logstore.reset()
+
+
+# --- D-106: dedicated log-view permissions (logs.backend.view / logs.daemon.view) ---
+
+
+def _make_role_user(api_db, name, perms):
+    import json as _json
+
+    from app.models import Role, User
+
+    api_db.add(Role(name=name, display_name=name, permissions=_json.dumps(perms), is_default=0, is_admin_role=0))
+    api_db.add(User(username=name, role=name, password_hash=hash_password(f"{name}-password-123"), login_disabled=0, created_at=to_iso(datetime.now(timezone.utc))))
+    api_db.commit()
+
+
+def test_logs_endpoints_403_for_audit_view_only_role(client, seeded, api_db):
+    # D-106: audit.view alone no longer opens the log endpoints
+    _make_role_user(api_db, "auditor", {"audit.view": True})
+    assert _login(client, "auditor", "auditor-password-123").status_code == 200
+    assert client.get("/api/admin/logs/backend").status_code == 403
+    assert client.get("/api/admin/logs/daemon").status_code == 403
+    # audit endpoint itself stays open for audit.view
+    assert client.get("/api/admin/audit").status_code == 200
+
+
+def test_logs_endpoints_200_with_the_new_keys(client, seeded, api_db):
+    _make_role_user(api_db, "logviewer", {"logs.backend.view": True, "logs.daemon.view": True})
+    assert _login(client, "logviewer", "logviewer-password-123").status_code == 200
+    assert client.get("/api/admin/logs/backend").status_code == 200
+    assert client.get("/api/admin/logs/daemon").status_code == 200
+    # but not the audit log
+    assert client.get("/api/admin/audit").status_code == 403
+
+
+def test_logs_endpoints_partial_keys(client, seeded, api_db):
+    _make_role_user(api_db, "backendonly", {"logs.backend.view": True})
+    assert _login(client, "backendonly", "backendonly-password-123").status_code == 200
+    assert client.get("/api/admin/logs/backend").status_code == 200
+    assert client.get("/api/admin/logs/daemon").status_code == 403
+
+
+def test_permission_matrix_has_22_keys_and_admin_role_unchanged():
+    from app.models import ALL_PERMISSIONS, PERMISSIONS
+
+    assert len(PERMISSIONS) == 22
+    assert "logs.backend.view" in PERMISSIONS and "logs.daemon.view" in PERMISSIONS
+    assert ALL_PERMISSIONS["logs.backend.view"] is True and ALL_PERMISSIONS["logs.daemon.view"] is True

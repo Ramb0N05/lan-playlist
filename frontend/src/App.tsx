@@ -80,8 +80,8 @@ export default function App() {
     ["playlist", "Playlist", "playlist.view"],
     ["monitoring", "Monitoring", "monitoring.view"],
     ["audit", "Audit-Log", "audit.view"],
-    ["logs-backend", "Backend-Log", "audit.view"],
-    ["logs-daemon", "Daemon-Log", "audit.view"],
+    ["logs-backend", "Backend-Log", "logs.backend.view"],  // D-106
+    ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
     ["stats", "Statistik", "stats.view"],
   ];
   const tabs = allTabs.filter(([, , perm]) => hasPerm(perm));
