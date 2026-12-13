@@ -64,8 +64,9 @@ class FakeClient:
         self.snapshot = f"snap-add-{self.add_calls}"
         return {"snapshot_id": self.snapshot}
 
-    async def remove_items(self, playlist_id, uri, snapshot_id, token):
+    async def remove_items(self, playlist_id, uris, snapshot_id, token):
         self.remove_calls += 1
+        self.remove_uris = list(uris)
         self.snapshot = f"snap-del-{self.remove_calls}"
         return {"snapshot_id": self.snapshot}
 

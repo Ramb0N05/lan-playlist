@@ -115,7 +115,7 @@ async def test_5xx_raises_server_error():
         await client.get_track("abc", token="tok")
 
 
-async def test_remove_items_carries_uri_and_snapshot():
+async def test_remove_items_carries_uris_and_snapshot():
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -125,12 +125,24 @@ async def test_remove_items_carries_uri_and_snapshot():
         return httpx.Response(200, json={"snapshot_id": "snap-2"})
 
     client = make_client(handler)
-    await client.remove_items("pl1", "spotify:track:abc", "snap-1", token="tok")
+    await client.remove_items("pl1", ["spotify:track:abc"], "snap-1", token="tok")
     assert seen["method"] == "DELETE"
     assert seen["url"] == "https://api.spotify.com/v1/playlists/pl1/items"
-    # ANF-156: uri in tracks[], snapshot_id top-level (fixes Spotify 400 "No uris provided")
-    assert seen["body"]["tracks"] == [{"uri": "spotify:track:abc"}]
+    # ANF-156: top-level "uris" array + snapshot_id (fixes Spotify 400 "No uris provided")
+    assert seen["body"]["uris"] == ["spotify:track:abc"]
     assert seen["body"]["snapshot_id"] == "snap-1"
+
+
+async def test_remove_items_omits_empty_snapshot():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content.decode())
+        return httpx.Response(200, json={"snapshot_id": "snap-3"})
+
+    client = make_client(handler)
+    await client.remove_items("pl1", ["spotify:track:abc"], "", token="tok")
+    assert seen["body"] == {"uris": ["spotify:track:abc"]}  # no empty snapshot_id key
 
 
 async def test_add_items_appends_without_position_by_default():

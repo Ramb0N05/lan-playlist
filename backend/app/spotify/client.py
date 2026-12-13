@@ -279,11 +279,12 @@ class SpotifyClient:
             body["position"] = position
         return await self._request("POST", f"/playlists/{playlist_id}/items", token=token, json=body)
 
-    async def remove_items(self, playlist_id: str, uri: str, snapshot_id: str, token: str) -> dict[str, Any]:
-        # ANF-156: remove requests carry the track uri and the top-level snapshot_id
-        # (Spotify merges concurrent changes via snapshots; body format:
-        # {"tracks": [{"uri": ...}], "snapshot_id": "..."})
-        body: dict[str, Any] = {"tracks": [{"uri": uri}]}
+    async def remove_items(self, playlist_id: str, uris: list[str], snapshot_id: str, token: str) -> dict[str, Any]:
+        # ANF-156: DELETE /v1/playlists/{id}/items takes a top-level "uris" array
+        # (max 100, wire format per the current Web API - the legacy
+        # "tracks": [{"uri": ...}] body is rejected with 400 "No uris provided")
+        # plus the top-level snapshot_id when known.
+        body: dict[str, Any] = {"uris": uris[:100]}
         if snapshot_id:
             body["snapshot_id"] = snapshot_id
         return await self._request(

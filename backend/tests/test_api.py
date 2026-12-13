@@ -360,3 +360,51 @@ def test_admin_playlist_cover_and_display_fallback(client, api_db, seeded):
     row = rows[song.id]
     assert row["title"] == "AdminCache" and row["artist"] == "AdminBand" and row["duration_ms"] == 60000
     assert row["cover_url"] == "http://img/t9"
+
+
+def test_remove_song_uris_payload_on_admin_and_me_routes(client, api_db, seeded, monkeypatch):
+    """T1 regression: both DELETE song routes (admin + "Meine Übersicht") must send
+    the current {"uris": [...]} body - never the legacy tracks[] format (Spotify 400)."""
+    from app.models import Song
+
+    now = datetime.now(timezone.utc)
+    song_admin = Song(event_id=seeded["event"].id, spotify_track_id="a" * 22, title="A", artist="X",
+                      duration_ms=1000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=1)
+    song_user = Song(event_id=seeded["event"].id, spotify_track_id="b" * 22, title="B", artist="Y",
+                     duration_ms=1000, added_by_user_id=seeded["user"].id, added_at=to_iso(now), position_in_playlist=2)
+    api_db.add_all([song_admin, song_user])
+    api_db.commit()
+
+    captured = []
+
+    class FakeSpotify:
+        async def get_playlist(self, playlist_id, token):
+            return {"snapshot_id": "snap-1"}
+
+        async def remove_items(self, playlist_id, uris, snapshot_id, token):
+            captured.append({"uris": list(uris), "snapshot_id": snapshot_id})
+            return {"snapshot_id": "snap-2"}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    import app.routes.admin_playlist as ap
+    import app.routes.user as up
+    import app.services.playback as playback
+
+    monkeypatch.setattr(ap, "SpotifyClient", lambda: FakeSpotify())
+    monkeypatch.setattr(ap, "get_valid_token", fake_token)
+    monkeypatch.setattr(up, "SpotifyClient", lambda: FakeSpotify())
+    monkeypatch.setattr(playback, "get_valid_token", fake_token)  # user.py imports it lazily
+
+    _login(client, "admin", "admin-password-123")
+    r = client.delete(f"/api/admin/playlist/songs/{song_admin.id}")
+    assert r.status_code == 200, r.text
+    client.cookies.clear()
+    _login(client, "bob", "bob-password-123")
+    r = client.delete(f"/api/me/songs/{song_user.id}")
+    assert r.status_code == 200, r.text
+    assert captured == [
+        {"uris": [f"spotify:track:{song_admin.spotify_track_id}"], "snapshot_id": "snap-1"},
+        {"uris": [f"spotify:track:{song_user.spotify_track_id}"], "snapshot_id": "snap-1"},
+    ]

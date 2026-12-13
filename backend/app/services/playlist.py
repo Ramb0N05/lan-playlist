@@ -207,7 +207,7 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
             raise PlaylistError(403, "already_played", "Song wurde bereits abgespielt und kann nicht entfernt werden (ANF-041)")
     playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
     snapshot = playlist.get("snapshot_id")
-    response = await spotify_client.remove_items(event.active_playlist_id, f"spotify:track:{song.spotify_track_id}", snapshot, admin_token)
+    response = await spotify_client.remove_items(event.active_playlist_id, [f"spotify:track:{song.spotify_track_id}"], snapshot, admin_token)
     new_snapshot = (response or {}).get("snapshot_id")
     if new_snapshot:
         _store_snapshot(db, event.id, new_snapshot)

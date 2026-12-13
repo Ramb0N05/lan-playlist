@@ -165,6 +165,14 @@ class SpotifyApiMock:
             # MOD-399: PUT with a "uris" body is the Replace mode of Update Playlist
             # Items (max 100 uris); PUT with range_start is the Reorder mode. Both
             # return a fresh snapshot_id per the docs.
+            # T1: DELETE expects the current wire format {"uris": [...]} - the legacy
+            # {"tracks": [{"uri": ...}]} body is answered with the real 400
+            # "No uris provided", so the mock rejects the old format like Spotify does.
+            if method == "DELETE":
+                if not isinstance(body, dict) or not isinstance(body.get("uris"), list) or not body["uris"]:
+                    return httpx.Response(400, json={"error": {"status": 400, "message": "No uris provided"}})
+                if len(body["uris"]) > 100:
+                    return httpx.Response(400, json={"error": {"status": 400, "message": "Max 100 uris per request"}})
             self.snapshot_counter += 1
             return httpx.Response(200, json={"snapshot_id": f"snap-{self.snapshot_counter}"})
         m = re.fullmatch(r"/v1/playlists/([^/]+)", path)
