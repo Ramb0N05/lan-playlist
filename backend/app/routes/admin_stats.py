@@ -26,6 +26,16 @@ def live_stats(db: Session = Depends(get_db), admin: User = Depends(require_perm
     return stats.live_stats(db, event.id)
 
 
+@router.get("/stats/api-calls")
+def api_calls(day: str | None = Query(default=None), db: Session = Depends(get_db), admin: User = Depends(require_permission("stats.view"))):
+    """WP-5 (D-083): per-minute API-call curve of one day (default: today in the
+    event timezone); only the last 14 days are selectable."""
+    try:
+        return stats.api_calls_day(db, day)
+    except ValueError as exc:
+        raise HTTPException(422, {"error": {"code": "invalid_day", "message": f"Ungültiger Tag: {exc} - maximal die letzten 14 Tage sind wählbar"}})
+
+
 @router.get("/events/{event_id}/export")
 def export_event(event_id: int, format: str = Query(default="json", pattern="^(csv|json)$"), db: Session = Depends(get_db), admin: User = Depends(require_permission("stats.view"))):
     event = db.get(Event, event_id)

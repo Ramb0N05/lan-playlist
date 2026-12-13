@@ -229,6 +229,24 @@ class PlayHistory(Base):
     __table_args__ = (CheckConstraint("observed_via IN ('web_api','daemon')", name="ck_play_history_via"),)
 
 
+class ApiCallCounter(Base):
+    """WP-5 (D-083): per-minute buckets of real Spotify Web API network calls.
+
+    day is YYYY-MM-DD and minute is 0..1439 in the active event's timezone
+    (UTC when no active event exists); count is upserted per (day, minute,
+    family, outcome). Only real network responses are recorded - requests
+    short-circuited by a quota cooldown or the local throttle never land here.
+    """
+
+    __tablename__ = "api_call_counters"
+
+    day: Mapped[str] = mapped_column(String, primary_key=True)
+    minute: Mapped[int] = mapped_column(Integer, primary_key=True)
+    family: Mapped[str] = mapped_column(String, primary_key=True)
+    outcome: Mapped[str] = mapped_column(String, primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
 

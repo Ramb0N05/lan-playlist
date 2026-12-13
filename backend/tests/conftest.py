@@ -29,6 +29,15 @@ def _stub_immediate_watchdog_trigger(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _stub_metrics_record_call(monkeypatch):
+    """WP-5: by default the API-call recorder is a no-op so client tests neither
+    touch the global DB engine nor write counter rows; WP-5 tests re-enable it."""
+    from app.spotify import metrics
+
+    monkeypatch.setattr(metrics, "record_call", lambda family, outcome: None)
+
+
+@pytest.fixture(autouse=True)
 def _reset_family_rate_limiter():
     """WP-3: the process-wide family rate limiter must not leak between tests."""
     from app.spotify.throttle import family_limiter

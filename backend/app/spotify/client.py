@@ -33,6 +33,7 @@ from typing import Any
 
 import httpx
 
+from . import metrics
 from .quota import FALLBACK_COOLDOWN_SECONDS, cooldowns, endpoint_family
 from .throttle import family_limiter
 
@@ -197,6 +198,14 @@ class SpotifyClient:
         attempt = 0
         while True:
             response = await client.request(method, url, headers=headers, params=params, json=json)
+            # WP-5 (D-083): record every real network response (429 and errors included);
+            # cooldown/throttle short-circuits above never reach this point
+            if response.status_code == 429:
+                metrics.record_call(family, metrics.OUTCOME_QUOTA_EXCEEDED if _parse_429_reason(response) == "QUOTA_EXCEEDED" else metrics.OUTCOME_RATE_LIMITED)
+            elif response.status_code < 400:
+                metrics.record_call(family, metrics.OUTCOME_OK)
+            else:
+                metrics.record_call(family, metrics.OUTCOME_ERROR)
             if response.status_code == 429:
                 retry_after = float(response.headers.get("Retry-After", "5"))
                 if _parse_429_reason(response) == "QUOTA_EXCEEDED":

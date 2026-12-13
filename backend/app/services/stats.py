@@ -6,11 +6,84 @@ import csv
 import io
 import json
 from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import AuditLog, Event, Song, User, UserEventState, display_name_of
+from ..models import ApiCallCounter, AuditLog, Event, Song, User, UserEventState, display_name_of
+
+API_CALLS_SELECTABLE_DAYS = 14
+
+
+def _event_timezone(db: Session) -> ZoneInfo | timezone:
+    """WP-5 (D-083): timezone of the active event for minute buckets; UTC fallback."""
+    event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    if event is not None and event.timezone:
+        try:
+            return ZoneInfo(event.timezone)
+        except Exception:
+            pass
+    return timezone.utc
+
+
+def _hour_bucket_sum(db: Session, day: str, hour: int) -> tuple[int, dict[str, int]]:
+    """Sum the minute buckets of one calendar hour (0..23) of a day per family."""
+    rows = db.execute(
+        select(ApiCallCounter.minute, ApiCallCounter.family, func.sum(ApiCallCounter.count))
+        .where(ApiCallCounter.day == day)
+        .group_by(ApiCallCounter.minute, ApiCallCounter.family)
+    ).all()
+    lo = hour * 60
+    hi = lo + 60
+    total = 0
+    by_family: dict[str, int] = {}
+    for minute, family, count in rows:
+        if lo <= minute < hi:
+            total += count
+            by_family[family] = by_family.get(family, 0) + count
+    return total, by_family
+
+
+def api_calls_hour(db: Session) -> dict:
+    """WP-5: API calls of the current and previous calendar hour (event timezone)."""
+    tz = _event_timezone(db)
+    now = datetime.now(tz)
+    current, current_by_family = _hour_bucket_sum(db, now.strftime("%Y-%m-%d"), now.hour)
+    prev = now - timedelta(hours=1)
+    previous, _ = _hour_bucket_sum(db, prev.strftime("%Y-%m-%d"), prev.hour)
+    return {"current": current, "previous": previous, "current_by_family": current_by_family}
+
+
+def api_calls_day(db: Session, day: str | None) -> dict:
+    """WP-5: per-minute API-call curve of one day (all 1440 minute points, zeros
+    omitted) plus the selectable last 14 days. Raises ValueError for days outside
+    the selectable range or in the future."""
+    tz = _event_timezone(db)
+    today = datetime.now(tz).date()
+    if day is None:
+        day = today.isoformat()
+    try:
+        parsed = date.fromisoformat(day)
+    except ValueError:
+        raise ValueError(f"invalid day {day!r}")
+    if parsed > today or (today - parsed).days >= API_CALLS_SELECTABLE_DAYS:
+        raise ValueError(f"day {day} outside the selectable range (last {API_CALLS_SELECTABLE_DAYS} days)")
+    buckets: dict[int, dict[str, int]] = {}
+    rows = db.execute(
+        select(ApiCallCounter.minute, ApiCallCounter.family, func.sum(ApiCallCounter.count))
+        .where(ApiCallCounter.day == day)
+        .group_by(ApiCallCounter.minute, ApiCallCounter.family)
+    ).all()
+    for minute, family, count in rows:
+        buckets.setdefault(minute, {})[family] = buckets.setdefault(minute, {}).get(family, 0) + count
+    minutes = [
+        {"minute": f"{m // 60:02d}:{m % 60:02d}", "counts": buckets.get(m, {})}
+        for m in range(1440)
+    ]
+    days = [(today - timedelta(days=i)).isoformat() for i in range(API_CALLS_SELECTABLE_DAYS)]
+    return {"day": day, "days": days, "minutes": minutes}
 
 
 def live_stats(db: Session, event_id: int) -> dict:
@@ -32,6 +105,7 @@ def live_stats(db: Session, event_id: int) -> dict:
             adds_per_day[str(a.ts[:10])] += 1
     return {
         "event_id": event_id,
+        "api_calls_hour": api_calls_hour(db),
         "total_songs": len(songs),
         "total_duration_ms": sum(s.duration_ms for s in songs),
         "per_user": list(per_user.values()),
