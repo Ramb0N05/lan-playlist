@@ -128,6 +128,7 @@ def test_bonus_in_same_call_does_not_double_credit(db, event, user):
 
 def test_reset_with_gaming_required_carries_per_mode(db, event, user):
     """No daily credit at sunrise; the reset mode decides the carried-over value."""
+    from app.models import AppSetting
     from app.services import gaming
 
     for mode, expected_budget, expected_bonus in (
@@ -138,17 +139,21 @@ def test_reset_with_gaming_required_carries_per_mode(db, event, user):
         cfg = _gaming_cfg(db, event, mode)
         day1 = budget.ensure_state(db, event, cfg, user.id, 1)
         # simulate a day-1 state as if a session had been confirmed and partially spent
+        # (T3: the day-1 allowance flag is set, so day 2 credits the following-days budget)
         day1.budget_remaining_sec = 120
         day1.bonus_sec = 60
         day1.gaming_done = 1
+        flag = db.get(AppSetting, budget.day1_credit_key(event.id, user.id))
+        if flag is None:
+            db.add(AppSetting(key=budget.day1_credit_key(event.id, user.id), value="1"))
+        else:
+            flag.value = "1"
         db.commit()
         sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
         db.add(sunrise)
         db.commit()
         budget.apply_reset(db, event, cfg, sunrise)
         # apply_due_resets would persist this; gaming reads the day index from it
-        from app.models import AppSetting
-
         row = db.get(AppSetting, f"sunrise_applied_{event.id}")
         if row is None:
             db.add(AppSetting(key=f"sunrise_applied_{event.id}", value="2"))
@@ -160,10 +165,12 @@ def test_reset_with_gaming_required_carries_per_mode(db, event, user):
         assert day2.bonus_sec == expected_bonus, mode
         assert day2.gaming_done == 0 and day2.bonus_claimed == 0
         # day without a gaming session: value unchanged (no credit at all)
-        # first session of day 2 now credits the following-days budget
+        # first session of day 2 now credits the following-days budget (flag already set)
         gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
         day2 = budget.get_state(db, event.id, user.id, 2)
         assert day2.budget_remaining_sec == expected_budget + 5 * 60, mode
+        # T3: the day-1 flag is untouched by the sunrise reset
+        assert db.get(AppSetting, budget.day1_credit_key(event.id, user.id)).value == "1"
         # cleanup for the next mode iteration
         db.execute(__import__("sqlalchemy").delete(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 2))
         db.execute(__import__("sqlalchemy").delete(UserEventState).where(UserEventState.event_id == event.id, UserEventState.day_index == 2))
@@ -182,3 +189,82 @@ def test_gaming_required_zero_unchanged(db, event, user):
 
     gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
     assert budget.get_state(db, event.id, user.id, 1).budget_remaining_sec == 10 * 60  # no extra credit
+
+
+# --- T3: "Budget Tag 1" is granted once per (event, user) with the first confirmed
+# --- gaming session of the whole event, on any day (not tied to day_index) ---
+
+
+def _set_day(db, event, day: int) -> None:
+    from app.models import AppSetting
+
+    row = db.get(AppSetting, f"sunrise_applied_{event.id}")
+    if row is None:
+        db.add(AppSetting(key=f"sunrise_applied_{event.id}", value=str(day)))
+    else:
+        row.value = str(day)
+    db.commit()
+
+
+def _reset_to_day(db, event, cfg, day: int) -> None:
+    sunrise = SunriseTime(event_id=event.id, day_index=day, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
+    db.add(sunrise)
+    db.commit()
+    budget.apply_reset(db, event, cfg, sunrise)
+    _set_day(db, event, day)
+
+
+def test_t3_first_session_on_day2_gets_day1_budget(db, event, user):
+    """First confirmed session of the event happens on day 2 -> budget_day1_min."""
+    from app.services import gaming
+
+    cfg = _gaming_cfg(db, event)
+    _set_day(db, event, 2)  # event is already on day 2, no session yet
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    state = budget.get_state(db, event.id, user.id, 2)
+    assert state.budget_remaining_sec == 10 * 60  # budget_day1_min, not following-days
+    # second session on day 2: no further credit
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    assert budget.get_state(db, event.id, user.id, 2).budget_remaining_sec == 10 * 60
+
+
+def test_t3_day3_after_day2_first_session_gets_following_budget(db, event, user):
+    """First session on day 2 -> day-1 budget; first session on day 3 -> following."""
+    from app.services import gaming
+
+    cfg = _gaming_cfg(db, event)
+    _set_day(db, event, 2)
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    assert budget.get_state(db, event.id, user.id, 2).budget_remaining_sec == 10 * 60
+    _reset_to_day(db, event, cfg, 3)  # day 3: additive reset carries the 600 over, no new credit
+    assert budget.get_state(db, event.id, user.id, 3).budget_remaining_sec == 10 * 60
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    assert budget.get_state(db, event.id, user.id, 3).budget_remaining_sec == 10 * 60 + 5 * 60  # following days on top
+
+
+def test_t3_first_session_day1_then_day2_gets_following(db, event, user):
+    """First session on day 1 -> budget_day1_min; first session on day 2 -> following."""
+    from app.services import gaming
+
+    cfg = _gaming_cfg(db, event)
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)  # day 1
+    assert budget.get_state(db, event.id, user.id, 1).budget_remaining_sec == 10 * 60
+    _reset_to_day(db, event, cfg, 2)  # additive carries the 600 over
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)  # day 2
+    assert budget.get_state(db, event.id, user.id, 2).budget_remaining_sec == 10 * 60 + 5 * 60
+
+
+def test_t3_day1_flag_survives_apply_reset(db, event, user):
+    """The persistent per-(event,user) flag is not reset by the sunrise reset."""
+    from app.models import AppSetting
+    from app.services import gaming
+
+    cfg = _gaming_cfg(db, event)
+    assert db.get(AppSetting, budget.day1_credit_key(event.id, user.id)) is None
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    assert db.get(AppSetting, budget.day1_credit_key(event.id, user.id)).value == "1"
+    _reset_to_day(db, event, cfg, 2)
+    # flag still set after the reset; day-2 session therefore gets the following-days budget
+    assert db.get(AppSetting, budget.day1_credit_key(event.id, user.id)).value == "1"
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    assert budget.get_state(db, event.id, user.id, 2).budget_remaining_sec == 10 * 60 + 5 * 60

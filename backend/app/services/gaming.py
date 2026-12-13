@@ -46,9 +46,12 @@ def confirm_gaming_session(
         first_session_today = state.gaming_done == 0
         state.gaming_done = 1
         if first_session_today and config.gaming_required:
-            # MOD-400 (D-090): the daily budget is credited exactly once - with the
-            # first confirmed gaming session of the day (gaming_done 0 -> 1)
-            state.budget_remaining_sec += budget.daily_budget_sec(config, day_index)
+            # MOD-400 (D-090) + T3: the daily budget is credited exactly once per day -
+            # with the first confirmed gaming session of the day (gaming_done 0 -> 1).
+            # T3: the amount no longer depends on the day index but on the persistent
+            # per-(event,user) flag - the first confirmed session of the whole event
+            # grants budget_day1_min, later days grant budget_following_days_min.
+            state.budget_remaining_sec += budget.first_session_budget_sec(db, event, config, uid)
         bonus_granted = False
         if bonus_min is not None:
             if state.bonus_claimed >= config.bonus_per_day:

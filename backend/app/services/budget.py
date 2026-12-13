@@ -14,13 +14,37 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Event, EventConfig, SunriseTime, User, UserEventState
+from ..models import AppSetting, Event, EventConfig, SunriseTime, User, UserEventState
 from ..timeutil import parse_iso, utcnow_iso
 
 
 def daily_budget_sec(config: EventConfig, day_index: int) -> int:
     """Daily budget in seconds for the given day index (day 1 = event start)."""
     if day_index <= 1:
+        return config.budget_day1_min * 60
+    return config.budget_following_days_min * 60
+
+
+def day1_credit_key(event_id: int, user_id: int) -> str:
+    """T3: AppSetting key of the persistent per-(event,user) flag 'Tag-1-Zulage
+    gutgeschrieben'. AppSetting rows are never touched by the sunrise reset, so the
+    flag survives apply_reset and restarts."""
+    return f"day1_budget_credited_{event_id}_{user_id}"
+
+
+def first_session_budget_sec(db: Session, event: Event, config: EventConfig, user_id: int) -> int:
+    """T3: budget credited with the first confirmed gaming session of a day while
+    gaming_required=1. The very first confirmed session of the whole event (on any
+    day) grants budget_day1_min exactly once per (event, user); every later day's
+    first session grants budget_following_days_min. Sets the persistent flag."""
+    key = day1_credit_key(event.id, user_id)
+    row = db.get(AppSetting, key)
+    if row is None or row.value != "1":
+        if row is None:
+            db.add(AppSetting(key=key, value="1"))
+        else:
+            row.value = "1"
+        db.flush()
         return config.budget_day1_min * 60
     return config.budget_following_days_min * 60
 
