@@ -12,7 +12,7 @@ function PayloadDetails({ entry }: { entry: AuditEntry }) {
   const p = (entry.payload ?? {}) as Record<string, any>;
   if (entry.action === "playback_command") {
     return (
-      <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+      <span className="break-all text-neutral-400" data-testid={`audit-details-${entry.id}`}>
         {"Befehl: "}{p.action} · {"Kanal: "}{p.channel}
         {p.device_id != null && <> · {"Gerät: "}{p.device_id}</>} · {"Args: "}{JSON.stringify(p.args ?? {})}
       </span>
@@ -21,7 +21,7 @@ function PayloadDetails({ entry }: { entry: AuditEntry }) {
   if (entry.action === "config_change") {
     if (p.key !== undefined) {
       return (
-        <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+        <span className="break-all text-neutral-400" data-testid={`audit-details-${entry.id}`}>
           {String(p.key)}: {JSON.stringify(p.old_value)} → {JSON.stringify(p.new_value)}
         </span>
       );
@@ -29,25 +29,25 @@ function PayloadDetails({ entry }: { entry: AuditEntry }) {
     const changes = (p.changes ?? p.config_changes) as Record<string, unknown> | undefined;
     if (changes) {
       return (
-        <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+        <span className="break-all text-neutral-400" data-testid={`audit-details-${entry.id}`}>
           {Object.entries(changes).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")}
         </span>
       );
     }
-    return <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>{JSON.stringify(p)}</span>;
+    return <span className="break-all text-neutral-400" data-testid={`audit-details-${entry.id}`}>{JSON.stringify(p)}</span>;
   }
   if (entry.action === "song_add" || entry.action === "song_add_override") {
     const userLabel = p.added_by ?? (p.added_by_user_id ?? p.user_id != null ? `Nutzer ${p.added_by_user_id ?? p.user_id}` : "privilegiert");
     return (
-      <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>
+      <span className="break-all text-neutral-400" data-testid={`audit-details-${entry.id}`}>
         {"Titel: "}{p.title ?? "–"} · {"Interpret: "}{p.artist ?? "–"} · {"Nutzer: "}{userLabel}
       </span>
     );
   }
   if (entry.action === "device_token_rotate") {
-    return <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>{"Gerät: "}{p.device_id}</span>; // never the token
+    return <span className="break-all text-neutral-400" data-testid={`audit-details-${entry.id}`}>{"Gerät: "}{p.device_id}</span>; // never the token
   }
-  return <span className="text-neutral-400" data-testid={`audit-details-${entry.id}`}>{JSON.stringify(p)}</span>;
+  return <span className="break-all text-neutral-400" data-testid={`audit-details-${entry.id}`}>{JSON.stringify(p)}</span>;
 }
 
 export function AuditAdmin() {
@@ -107,10 +107,11 @@ export function AuditAdmin() {
           {entries.data?.entries?.map((e) => (
             <li
               key={e.id}
-              className={`flex items-center justify-between gap-2 ${e.is_override ? "rounded border border-amber-600/70 px-2 py-1" : ""}`}
+              // T7: same wrapping row pattern as LogsAdmin (flex-wrap items-baseline gap-x-2)
+              className={`flex flex-wrap items-baseline gap-x-2 ${e.is_override ? "rounded border border-amber-600/70 px-2 py-1" : ""}`}
               data-testid={`audit-${e.id}`}
             >
-              <span className="flex flex-wrap items-baseline gap-x-2">
+              <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                 <span>
                   {new Date(e.ts).toLocaleString("de-DE")} · {e.actor} · {e.action}
                   {e.reverted ? " · REVERTED" : ""}

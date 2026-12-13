@@ -95,13 +95,15 @@ export default function App() {
         <span className="text-xs text-neutral-400" data-testid="nav-version">
           v{APP_VERSION} · Backend v{status.data?.server_version ?? "?"}
         </span>
-        <Button variant="ghost" onClick={() => setView("public")} testId="nav-public">Startseite</Button>
-        {role && <Button variant="ghost" onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
-        {canAdmin && <Button variant="ghost" onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
+        {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
+        <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
+        {role && <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
+        {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
         {role ? (
-          <Button variant="ghost" onClick={() => logout.mutate()} testId="logout-button">Abmelden</Button>
+          // T9: logout pinned to the far right with the soft danger look
+          <Button variant="dangerSoft" onClick={() => logout.mutate()} testId="logout-button" className="ml-auto">Abmelden</Button>
         ) : (
-          <Button onClick={() => setShowLogin(true)} testId="nav-login">Anmelden</Button>
+          <Button onClick={() => setShowLogin(true)} testId="nav-login" className="ml-auto">Anmelden</Button>
         )}
       </nav>
 

@@ -364,14 +364,16 @@ export function EventAdmin() {
           {(["admin", "playback"] as const).map((account) => {
             const info: any = spotifyStatus.data?.accounts?.[account];
             return (
-              <div key={account} className="flex items-center justify-between gap-2" data-testid={`account-${account}`}>
-                <span>
+              // T8: wraps on narrow screens - status text can wrap, the button group
+              // moves to its own line when space runs out
+              <div key={account} className="flex flex-wrap items-center justify-between gap-2" data-testid={`account-${account}`}>
+                <span className="min-w-0 break-words">
                   {account === "admin" ? "Admin-Konto" : "Wiedergabe-Konto"}:{" "}
                   {info?.has_tokens
                     ? `autorisiert (${info.spotify_display_name || info.spotify_user_id || "unbekannt"}${info.spotify_email ? `, ${info.spotify_email}` : ""}) am ${info.authorized_at}`
                     : "nicht autorisiert"}
                 </span>
-                <span className="flex gap-2">
+                <span className="flex flex-wrap gap-2">
                   <Button onClick={() => startAuth.mutate(account)} testId={`reauth-${account}`}>
                     Re-Auth
                   </Button>

@@ -1280,6 +1280,54 @@ def main() -> int:
 
         check("admin-audit-override-filter", c_audit_override_filter)
 
+        def c_admin_pages_mobile_390():
+            # T6/T7/T8: monitoring, audit and event admin pages must not overflow
+            # horizontally at the 390px mobile viewport
+            driver.set_window_size(390, 1600)
+            time.sleep(0.6)
+
+            def overflow_ok(label):
+                ov = driver.execute_script("const d = document.documentElement; return {sw: d.scrollWidth, cw: d.clientWidth};")
+                assert ov["sw"] <= ov["cw"] + 1, f"{label}: horizontal overflow at 390px: {ov}"
+
+            has("tab-monitoring").click()
+            time.sleep(1)
+            assert has("device-dropdown-box")
+            overflow_ok("monitoring")
+            box = driver.execute_script(
+                "const b = document.querySelector(\"[data-testid='device-dropdown-box']\");"
+                "return {sw: b.scrollWidth, cw: b.clientWidth};"
+            )
+            assert box["sw"] <= box["cw"] + 1, f"device-dropdown-box content overflows: {box}"
+            assert has("device-dropdown") and has("device-refresh") and has("device-set")
+            dd = has("device-dropdown").rect
+            assert dd["x"] + dd["width"] <= 391, f"device dropdown wider than viewport: {dd}"
+
+            has("tab-audit").click()
+            time.sleep(1)
+            overflow_ok("audit")
+            assert has("audit-5") and has("audit-comment-5") and has("override-badge-5")
+            li = driver.execute_script(
+                "const li = document.querySelector(\"[data-testid='audit-5']\");"
+                "return {sw: li.scrollWidth, cw: li.clientWidth};"
+            )
+            assert li["sw"] <= li["cw"] + 1, f"audit entry overflows: {li}"
+
+            has("tab-events").click()
+            time.sleep(1)
+            overflow_ok("events")
+            assert has("account-admin") and has("account-playback") and has("reauth-admin") and has("reauth-playback")
+            acc = driver.execute_script(
+                "const a = document.querySelector(\"[data-testid='account-admin']\");"
+                "return {sw: a.scrollWidth, cw: a.clientWidth};"
+            )
+            assert acc["sw"] <= acc["cw"] + 1, f"account row overflows: {acc}"
+
+            driver.set_window_size(1280, 2000)
+            time.sleep(0.5)
+
+        check("admin-pages-mobile-390", c_admin_pages_mobile_390)
+
         has("tab-stats").click()
         time.sleep(1)
 
@@ -1320,6 +1368,27 @@ def main() -> int:
             assert any(ch in body for ch in "äöüÄÖÜ"), "no umlauts found"
 
         check("german-umlauts", c_umlauts)
+
+        def c_nav_active_and_logout():
+            # T9: active page nav button is emerald (primary), inactive ghost;
+            # logout is the last nav button (ml-auto) with the soft danger look
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            has("nav-public").click()
+            time.sleep(0.5)
+            assert "bg-emerald-600" in (has("nav-public").get_attribute("class") or ""), "active page must be emerald"
+            assert "bg-neutral-800" in (has("nav-admin").get_attribute("class") or ""), "inactive page must stay ghost"
+            logout = has("logout-button")
+            assert "bg-red-900/60" in (logout.get_attribute("class") or ""), "logout must use the soft danger look"
+            assert "ml-auto" in (logout.get_attribute("class") or ""), "logout must be pinned right"
+            nav_btns = driver.find_element(By.CSS_SELECTOR, "nav").find_elements(By.CSS_SELECTOR, "button")
+            assert nav_btns[-1].get_attribute("data-testid") == "logout-button", "logout must be the last nav button"
+            has("nav-admin").click()
+            time.sleep(0.8)
+            assert "bg-emerald-600" in (has("nav-admin").get_attribute("class") or "")
+            assert "bg-neutral-800" in (has("nav-public").get_attribute("class") or "")
+
+        check("nav-active-and-logout", c_nav_active_and_logout)
 
         driver.quit()
     finally:

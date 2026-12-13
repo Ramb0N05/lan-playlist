@@ -327,11 +327,13 @@ export function MonitoringAdmin() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Audiogeräte</h2>
-        <div className="flex items-center gap-2" data-testid="device-dropdown-box">
+        {/* T6: wraps on narrow screens - select max-w-full min-w-0, buttons move to their own line */}
+        <div className="flex flex-wrap items-center gap-2" data-testid="device-dropdown-box">
           <Select
             value={selectedDevice || device?.default_device || ""}
             onChange={(e) => setSelectedDevice(e.target.value)}
             data-testid="device-dropdown"
+            className="max-w-full min-w-0"
           >
             {device?.audio_devices?.length ? (
               device.audio_devices.map((d) => (

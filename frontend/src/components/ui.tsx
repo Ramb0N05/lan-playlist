@@ -14,19 +14,23 @@ export function Button({
   type = "button",
   testId,
   title,
+  className = "",
 }: {
   children: ReactNode;
   onClick?: () => void;
   disabled?: boolean;
-  variant?: "primary" | "danger" | "ghost";
+  variant?: "primary" | "danger" | "ghost" | "dangerSoft";
   type?: "button" | "submit";
   testId?: string;
   title?: string;
+  className?: string;
 }) {
   const styles = {
     primary: "bg-emerald-600 hover:bg-emerald-500 text-white",
     danger: "bg-red-700 hover:bg-red-600 text-white",
     ghost: "bg-neutral-800 hover:bg-neutral-700 text-neutral-200",
+    // T9: soft danger look (same colors as the IconBtn-danger pattern), e.g. the logout button
+    dangerSoft: "bg-red-900/60 hover:bg-red-800 text-neutral-200",
   }[variant];
   return (
     <button
@@ -35,7 +39,7 @@ export function Button({
       disabled={disabled}
       title={title}
       data-testid={testId}
-      className={`rounded px-3 py-1.5 text-sm font-medium disabled:opacity-40 ${styles}`}
+      className={`rounded px-3 py-1.5 text-sm font-medium disabled:opacity-40 ${styles} ${className}`}
     >
       {children}
     </button>
