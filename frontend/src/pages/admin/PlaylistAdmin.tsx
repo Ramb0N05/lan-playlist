@@ -64,6 +64,22 @@ export function PlaylistAdmin() {
     onSuccess: refresh,
     onError: (e: any) => setMessage(e.message),
   });
+  // MOD-399 (D-089): manual shuffle + auto-shuffle toggle
+  const shuffle = useMutation({
+    mutationFn: () => api.post("/api/admin/playlist/shuffle", {}),
+    onSuccess: (data: any) => {
+      refresh();
+      if (data && data.transfer_completed === false) {
+        setMessage("Übertragung läuft beim nächsten Monitoring-Tick");
+      }
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+  const toggleAutoShuffle = useMutation({
+    mutationFn: (enabled: boolean) => api.put("/api/admin/playlist/auto-shuffle", { enabled }),
+    onSuccess: refresh,
+    onError: (e: any) => setMessage(e.message),
+  });
 
   const p = view.data;
   return (
@@ -94,6 +110,18 @@ export function PlaylistAdmin() {
             testId="admin-add"
           >
             Hinzufügen
+          </Button>
+          {/* MOD-399 (D-089): shuffle + auto-shuffle controls in the direct-edit card */}
+          <Button variant="ghost" onClick={() => shuffle.mutate()} disabled={shuffle.isPending} testId="shuffle-playlist">
+            Shuffle
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => toggleAutoShuffle.mutate(!p?.auto_shuffle)}
+            disabled={toggleAutoShuffle.isPending}
+            testId="auto-shuffle-toggle"
+          >
+            {p?.auto_shuffle ? "Auto-Shuffle: An" : "Auto-Shuffle: Aus"}
           </Button>
         </div>
         {message && <div className="mt-2 text-sm text-amber-400" data-testid="playlist-message">{message}</div>}

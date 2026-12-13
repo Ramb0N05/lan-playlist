@@ -664,6 +664,21 @@ def main() -> int:
 
         check("admin-playlist-actions-32x32-single-row", c_playlist_actions_32x32_single_row)
 
+        def c_playlist_shuffle_controls():
+            # MOD-399 (D-089): shuffle button + auto-shuffle toggle in the direct-edit
+            # card; the toggle persists via the playlist polling and flips its label
+            assert has("shuffle-playlist")
+            tgl = has("auto-shuffle-toggle")
+            assert tgl.text == "Auto-Shuffle: Aus", f"unexpected initial label: {tgl.text!r}"
+            tgl.click()
+            time.sleep(1.2)
+            assert has("auto-shuffle-toggle").text == "Auto-Shuffle: An", "toggle did not persist/flip"
+            has("auto-shuffle-toggle").click()
+            time.sleep(1.2)
+            assert has("auto-shuffle-toggle").text == "Auto-Shuffle: Aus", "toggle did not flip back"
+
+        check("admin-playlist-shuffle-controls", c_playlist_shuffle_controls)
+
         set_daemon_playback(True, 1000)  # fresh report: current track present even if the watchdog tick failed meanwhile
         set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
         has("tab-monitoring").click()

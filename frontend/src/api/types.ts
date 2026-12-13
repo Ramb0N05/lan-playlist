@@ -91,6 +91,7 @@ export interface PlaylistView {
   playlist_id: string | null;
   playlist: { name: string | null; public: boolean | null; total_tracks: number | null };
   songs: AdminSong[];
+  auto_shuffle: boolean; // MOD-399 (D-089)
 }
 
 export interface AdminUser {

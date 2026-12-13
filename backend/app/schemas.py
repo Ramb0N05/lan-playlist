@@ -167,6 +167,10 @@ class ReorderRequest(BaseModel):
     new_position: int
 
 
+class AutoShuffleRequest(BaseModel):
+    enabled: bool  # MOD-399 (D-089)
+
+
 class AuthorizeRequest(BaseModel):
     account: str
     redirected_url: str

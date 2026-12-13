@@ -9,9 +9,9 @@ from sqlalchemy.orm import Session
 from ..auth.dependencies import require_permission
 from ..db import get_db
 from ..models import Event, Song, TrackCache, User, display_name_of
-from ..schemas import AdminSongAddRequest, AssignRequest, ReorderRequest
+from ..schemas import AdminSongAddRequest, AssignRequest, AutoShuffleRequest, ReorderRequest
 from ..services.playback import get_valid_token
-from ..services.playlist import PlaylistError, add_song, assign_song, remove_song_async, reorder_song, resolve_track_id, unassign_song
+from ..services.playlist import PlaylistError, add_song, assign_song, remove_song_async, reorder_song, resolve_track_id, shuffle_playlist, unassign_song
 from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api/admin/playlist", tags=["admin-playlist"])
@@ -25,7 +25,10 @@ def _active_event(db: Session) -> Event | None:
 async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
     event = _active_event(db)
     if event is None:
-        return {"songs": [], "playlist_id": None}
+        return {"songs": [], "playlist_id": None, "auto_shuffle": False}
+    from ..models import EventConfig
+
+    config = db.get(EventConfig, event.id)
     from ..services.playlist import sync_playlist_from_spotify
 
     songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)).scalars().all()
@@ -72,7 +75,48 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
         "playlist_id": event.active_playlist_id,
         "playlist": playlist_info,
         "songs": song_rows,
+        "auto_shuffle": bool(config.auto_shuffle) if config else False,  # MOD-399 (D-089)
     }
+
+
+@router.post("/shuffle")
+async def shuffle(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """MOD-399 (D-089): shuffle the active event's playlist - DB order first, then the
+    Spotify transfer with ceil(N/100) calls."""
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    token = await get_valid_token(db, "admin")
+    if not token:
+        raise HTTPException(503, {"error": {"code": "no_token", "message": "Kein Admin-Token vorhanden"}})
+    try:
+        result = await shuffle_playlist(db, SpotifyClient(), event, token, actor)
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
+    return result
+
+
+@router.put("/auto-shuffle")
+async def set_auto_shuffle(payload: AutoShuffleRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """MOD-399 (D-089): persist the auto-shuffle flag on the active event's config."""
+    from ..services import audit
+    from ..models import EventConfig
+
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    config = db.get(EventConfig, event.id)
+    if config is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Event-Konfiguration nicht gefunden"}})
+    old = bool(config.auto_shuffle)
+    config.auto_shuffle = 1 if payload.enabled else 0
+    audit.log_action(
+        db, "config_change",
+        {"event_id": event.id, "key": "auto_shuffle", "old_value": old, "new_value": payload.enabled},
+        actor_user_id=actor.id,
+    )
+    db.commit()
+    return {"ok": True, "auto_shuffle": payload.enabled}
 
 
 @router.post("/songs", status_code=201)

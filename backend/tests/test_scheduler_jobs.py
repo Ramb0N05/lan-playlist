@@ -35,14 +35,16 @@ def test_apply_due_resets_with_mocked_clock(db, event, user):
     db.commit()
     db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="local"))
     db.commit()
-    applied = jobs.apply_due_resets(db, now=datetime.now(timezone.utc))
+    import asyncio
+
+    applied = asyncio.run(jobs.apply_due_resets(db, now=datetime.now(timezone.utc)))
     assert applied == [2]
     day2 = db.execute(select(UserEventState).where(UserEventState.day_index == 2, UserEventState.user_id == user.id)).scalar_one()
     assert day2.budget_remaining_sec == 42 + 5 * 60  # additive mode
     # a second reset for day 3 in the past applies as well
     db.add(SunriseTime(event_id=event.id, day_index=3, sunrise_ts=to_iso(past), source="local"))
     db.commit()
-    applied = jobs.apply_due_resets(db, now=datetime.now(timezone.utc))
+    applied = asyncio.run(jobs.apply_due_resets(db, now=datetime.now(timezone.utc)))
     assert applied == [3]
 
 
@@ -52,7 +54,9 @@ def test_apply_due_resets_skips_future(db, event):
     future = datetime.now(timezone.utc) + timedelta(days=1)
     db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(future), source="local"))
     db.commit()
-    assert jobs.apply_due_resets(db, now=datetime.now(timezone.utc)) == []
+    import asyncio
+
+    assert asyncio.run(jobs.apply_due_resets(db, now=datetime.now(timezone.utc))) == []
 
 
 def test_finish_elapsed_events(db, event):

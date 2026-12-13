@@ -113,8 +113,11 @@ async def ensure_sunrise_times(db: Session, event: Event, now: datetime | None =
     return created
 
 
-def apply_due_resets(db: Session, now: datetime | None = None) -> list[int]:
-    """Apply sunrise resets whose time has passed (ANF-012, ANF-015). Returns applied day indexes."""
+async def apply_due_resets(db: Session, spotify_client=None, now: datetime | None = None) -> list[int]:
+    """Apply sunrise resets whose time has passed (ANF-012, ANF-015). Returns applied day indexes.
+
+    MOD-399 (D-089): after a due reset of an event with auto_shuffle=1 the playlist is
+    shuffled exactly once per applied day via shuffle_playlist (admin token like the watchdog)."""
     now = now or datetime.now(timezone.utc)
     applied: list[int] = []
     active = db.execute(select(Event).where(Event.status == "active")).scalars().all()
@@ -126,13 +129,30 @@ def apply_due_resets(db: Session, now: datetime | None = None) -> list[int]:
             .where(SunriseTime.event_id == event.id, SunriseTime.day_index > last_applied)
             .order_by(SunriseTime.day_index)
         ).scalars().all()
+        event_applied: list[int] = []
         for row in due:
             if parse_iso(row.sunrise_ts) <= now:
                 budget.apply_reset(db, event, config, row)
                 last_applied = row.day_index
                 applied.append(row.day_index)
+                event_applied.append(row.day_index)
                 audit.log_action(db, "config_change", {"reset_day_index": row.day_index, "source": row.source, "key": f"sunrise_applied_{event.id}", "old_value": None, "new_value": row.day_index}, actor_user_id=None)  # MOD-140
         _set_setting(db, f"sunrise_applied_{event.id}", str(last_applied))
+        if event_applied and config is not None and config.auto_shuffle == 1:
+            # auto-shuffle exactly once per applied (due) day
+            try:
+                from ..services.playback import get_valid_token
+                from ..services.playlist import shuffle_playlist
+
+                if spotify_client is None:
+                    from ..spotify.client import SpotifyClient
+
+                    spotify_client = SpotifyClient()
+                admin_token = await get_valid_token(db, "admin", spotify_client)
+                if admin_token:
+                    await shuffle_playlist(db, spotify_client, event, admin_token, None)
+            except Exception:
+                logger.exception("auto-shuffle after reset failed for event %s", event.id)
     db.commit()
     return applied
 
@@ -270,16 +290,24 @@ async def watchdog_tick(
         result["paused"] = not state.get("is_playing")
         if state.get("is_playing"):
             record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
-    # pick up external playlist changes (removals/reorders/new songs) every watchdog tick;
-    # snapshot-gated: an unchanged snapshot costs exactly one playlists call (WP-1)
+    # MOD-399 (D-089): a pending shuffle marker is handled BEFORE the snapshot-gated
+    # sync; while the marker exists the stored snapshot counts as valid, so the sync
+    # must not pull the intermediate Spotify state back into the DB
     try:
-        from ..services.playlist import ensure_playlist_synced
+        from ..services.playlist import ensure_playlist_synced, resume_pending_shuffle
 
         from ..services.playback import get_valid_token
 
         admin_token = await get_valid_token(db, "admin", spotify_client)
         if admin_token:
-            await ensure_playlist_synced(db, spotify_client, event, admin_token)
+            resumed = await resume_pending_shuffle(db, spotify_client, event, admin_token)
+            if not resumed:
+                await ensure_playlist_synced(db, spotify_client, event, admin_token)
+            else:
+                from ..services.playlist import _get_shuffle_marker
+
+                if _get_shuffle_marker(db, event.id) is None:
+                    await ensure_playlist_synced(db, spotify_client, event, admin_token)
     except (QuotaActiveError, QuotaExceededError, ThrottleActiveError) as exc:
         # MOD-380: log family + remaining seconds instead of the generic message
         remaining = exc.remaining if isinstance(exc, (QuotaActiveError, ThrottleActiveError)) else exc.retry_after

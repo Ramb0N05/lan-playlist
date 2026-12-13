@@ -67,10 +67,12 @@ async def _run_watchdog() -> None:
 
 
 async def _run_resets() -> None:
+    from .spotify.client import SpotifyClient
+
     factory = get_session_factory()
     db = factory()
     try:
-        jobs.apply_due_resets(db)
+        await jobs.apply_due_resets(db, SpotifyClient())
         event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
         if event is not None:
             await jobs.ensure_sunrise_times(db, event)

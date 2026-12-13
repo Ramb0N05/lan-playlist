@@ -64,6 +64,10 @@ def _migrate(engine) -> None:
         for col in ("spotify_user_id", "spotify_display_name", "spotify_email"):
             if col not in acc_cols:
                 conn.execute(text(f"ALTER TABLE spotify_accounts ADD COLUMN {col} TEXT"))
+        # MOD-399 (D-089): auto_shuffle flag on event_config
+        cfg_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(event_config)"))]
+        if "auto_shuffle" not in cfg_cols:
+            conn.execute(text("ALTER TABLE event_config ADD COLUMN auto_shuffle INTEGER NOT NULL DEFAULT 0"))
         sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'")).scalar()
         if sql and "ck_users_role" in sql:
             # rebuild users table without the role CHECK constraint

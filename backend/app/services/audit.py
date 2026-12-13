@@ -26,6 +26,7 @@ ACTIONS = {
     "bonus_grant", "gaming_session_confirmed", "config_change",
     "event_status_change", "login", "login_failed", "login_disabled_change",
     "lockdown_change", "device_token_rotate", "playback_command", "revert",
+    "playlist_shuffle",  # MOD-399 (D-089)
 }
 
 # ANF-131: revertible subset (implemented as a constant in the backend)

@@ -311,6 +311,7 @@ def _store_snapshot(db: Session, event_id: int, snapshot_id: str) -> None:
     row = db.get(AppSetting, key)
     if row is None:
         db.add(AppSetting(key=key, value=snapshot_id))
+        db.flush()  # make the new row visible to the next db.get even with autoflush=False
     else:
         row.value = snapshot_id
 
@@ -455,3 +456,128 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     )
     db.commit()
     return {"synced": True, "added": added, "removed": removed, "total": len(spotify_order)}
+
+
+# --- Shuffle (MOD-399, D-089) ---
+
+SHUFFLE_CHUNK_SIZE = 100  # Spotify limit: max 100 URIs per replace/add request
+
+
+def _shuffle_marker_key(event_id: int) -> str:
+    return f"shuffle_pending_{event_id}"
+
+
+def _get_shuffle_marker(db: Session, event_id: int) -> dict | None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _shuffle_marker_key(event_id))
+    if row is None:
+        return None
+    try:
+        return json.loads(row.value)
+    except ValueError:
+        return None
+
+
+def _set_shuffle_marker(db: Session, event_id: int, marker: dict) -> None:
+    from ..models import AppSetting
+
+    key = _shuffle_marker_key(event_id)
+    row = db.get(AppSetting, key)
+    if row is None:
+        db.add(AppSetting(key=key, value=json.dumps(marker, ensure_ascii=False)))
+    else:
+        row.value = json.dumps(marker, ensure_ascii=False)
+
+
+def _clear_shuffle_marker(db: Session, event_id: int) -> None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _shuffle_marker_key(event_id))
+    if row is not None:
+        db.delete(row)
+
+
+async def _transfer_shuffled_order(
+    db: Session,
+    spotify_client,
+    event: Event,
+    token: str,
+    actor: User | None,
+    uris: list[str],
+    *,
+    start_chunk: int = 0,
+) -> dict:
+    """MOD-399 (D-089): transfer a complete target order with the minimal call count
+    ceil(N/100): chunk 0 via one replace_items (PUT uris), every further chunk via one
+    add_items with position = current list end. No get_playlist, no per-song reorder.
+    On a final failure the remaining chunks are persisted in the shuffle_pending marker."""
+    from ..spotify.client import SpotifyError
+
+    n = len(uris)
+    total_chunks = (n + SHUFFLE_CHUNK_SIZE - 1) // SHUFFLE_CHUNK_SIZE
+    calls_used = 0
+    try:
+        for idx in range(start_chunk, total_chunks):
+            chunk = uris[idx * SHUFFLE_CHUNK_SIZE:(idx + 1) * SHUFFLE_CHUNK_SIZE]
+            if idx == 0:
+                response = await spotify_client.replace_items(event.active_playlist_id, chunk, token)
+            else:
+                response = await spotify_client.add_items(event.active_playlist_id, chunk, token, position=idx * SHUFFLE_CHUNK_SIZE)
+            calls_used += 1
+            snapshot = (response or {}).get("snapshot_id")
+            if snapshot:
+                _store_snapshot(db, event.id, snapshot)
+    except SpotifyError as exc:
+        # DB order stays shuffled; the marker carries the full target list + progress,
+        # so the watchdog can finish the transfer without losing songs
+        _set_shuffle_marker(db, event.id, {
+            "uris": uris,
+            "done_chunks": start_chunk + calls_used,
+            "total_chunks": total_chunks,
+        })
+        db.commit()
+        return {"ok": True, "count": n, "calls_used": calls_used, "transfer_completed": False, "error": str(exc)}
+    _clear_shuffle_marker(db, event.id)
+    audit.log_action(
+        db, "playlist_shuffle",
+        {"event_id": event.id, "count": n, "calls_used": calls_used, "transfer_completed": True},
+        actor_user_id=actor.id if actor else None,
+    )
+    db.commit()
+    return {"ok": True, "count": n, "calls_used": calls_used, "transfer_completed": True}
+
+
+async def shuffle_playlist(db: Session, spotify_client, event: Event, token: str, actor: User | None, *, rng=None) -> dict:
+    """MOD-399 (D-089): two-phase shuffle. Phase 1 shuffles the DB order and commits
+    (UI shows the new order immediately); phase 2 transfers it to Spotify with
+    ceil(N/100) calls (see _transfer_shuffled_order). `rng` is injectable for tests."""
+    import random
+
+    songs = db.execute(
+        select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
+    ).scalars().all()
+    order = list(songs)
+    shuffler = rng if rng is not None else random
+    shuffler.shuffle(order)
+    for i, song in enumerate(order, start=1):
+        song.position_in_playlist = i
+    # flush before renumber_positions: with autoflush=False its re-query would otherwise
+    # read the old DB positions and reset the shuffled order
+    db.flush()
+    renumber_positions(db, event.id)
+    db.commit()
+    uris = [f"spotify:track:{s.spotify_track_id}" for s in order]
+    return await _transfer_shuffled_order(db, spotify_client, event, token, actor, uris)
+
+
+async def resume_pending_shuffle(db: Session, spotify_client, event: Event, token: str, actor: User | None = None) -> bool:
+    """MOD-399 (D-089): watchdog path - when a shuffle_pending marker exists, transfer
+    the remaining chunks of the stored target list; returns True while a marker existed."""
+    marker = _get_shuffle_marker(db, event.id)
+    if marker is None:
+        return False
+    uris = marker.get("uris") or []
+    done = int(marker.get("done_chunks") or 0)
+    await _transfer_shuffled_order(db, spotify_client, event, token, actor, uris, start_chunk=done)
+    return True

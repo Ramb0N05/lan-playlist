@@ -311,6 +311,12 @@ class SpotifyClient:
             body["snapshot_id"] = snapshot_id
         return await self._request("PUT", f"/playlists/{playlist_id}/items", token=token, json=body)
 
+    async def replace_items(self, playlist_id: str, uris: list[str], token: str) -> dict[str, Any]:
+        # MOD-399 (D-089): Replace mode of PUT /v1/playlists/{id}/items - uris in the
+        # body (max 100 per request, no snapshot_id needed); response carries a new
+        # snapshot_id. Same family/throttle/metrics/retry handling via _request.
+        return await self._request("PUT", f"/playlists/{playlist_id}/items", token=token, json={"uris": uris[:100]})
+
     # --- Playback control (playback account token, ANF-109) ---
 
     async def get_playback_state(self, token: str) -> dict[str, Any] | None:

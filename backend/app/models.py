@@ -151,6 +151,7 @@ class EventConfig(Base):
     gaming_required: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     budget_reset_mode: Mapped[str] = mapped_column(String, nullable=False, default="additive")
     sunrise_source: Mapped[str] = mapped_column(String, nullable=False, default="api")
+    auto_shuffle: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # MOD-399 (D-089)
 
     __table_args__ = (
         CheckConstraint(

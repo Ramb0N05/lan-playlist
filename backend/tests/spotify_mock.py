@@ -24,6 +24,7 @@ S-03: no real Spotify call is ever made - the mock is an httpx.MockTransport.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections import deque
@@ -73,6 +74,9 @@ class SpotifyApiMock:
         self.quota_retry_after_s = quota_retry_after_s
         self.call_count = 0
         self.calls: list[str] = []
+        # MOD-399 (D-089): per-request JSON bodies, parallel to self.calls, so tests can
+        # distinguish replace (PUT with "uris" body) from reorder (PUT with range_start)
+        self.bodies: list[dict | None] = []
         self.classic_429_count = 0
         self.quota_429_count = 0
         self.snapshot_counter = 0
@@ -120,6 +124,11 @@ class SpotifyApiMock:
         method = request.method
         path = request.url.path
         self.calls.append(f"{method} {path}")
+        try:
+            body = json.loads(request.content.decode()) if request.content else None
+        except ValueError:
+            body = None
+        self.bodies.append(body if isinstance(body, dict) else None)
         limited = self._maybe_429()
         if limited is not None:
             return limited
@@ -153,6 +162,9 @@ class SpotifyApiMock:
             nxt = offset + limit < len(self.playlist_items)
             return httpx.Response(200, json={"items": page, "total": len(self.playlist_items), "limit": limit, "offset": offset, "next": "n" if nxt else None})
         if m and method in ("POST", "DELETE", "PUT"):
+            # MOD-399: PUT with a "uris" body is the Replace mode of Update Playlist
+            # Items (max 100 uris); PUT with range_start is the Reorder mode. Both
+            # return a fresh snapshot_id per the docs.
             self.snapshot_counter += 1
             return httpx.Response(200, json={"snapshot_id": f"snap-{self.snapshot_counter}"})
         m = re.fullmatch(r"/v1/playlists/([^/]+)", path)
