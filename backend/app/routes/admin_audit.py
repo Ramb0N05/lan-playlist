@@ -25,6 +25,7 @@ def list_audit(
     action: str | None = None,
     from_ts: str | None = None,
     to_ts: str | None = None,
+    override: bool | None = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission("audit.view")),
 ):
@@ -38,6 +39,10 @@ def list_audit(
     if to_ts:
         stmt = stmt.where(AuditLog.ts <= parse_iso(to_ts).isoformat())
     entries = db.execute(stmt.order_by(AuditLog.ts.desc(), AuditLog.id.desc())).scalars().all()
+    # T4: override=true -> only override entries (action *_override, comment set
+    # or non-empty overridden_steps in the payload)
+    if override:
+        entries = [e for e in entries if audit.is_override_entry(e)]
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     return {
         "entries": [
@@ -47,9 +52,12 @@ def list_audit(
                 "spotify_snapshot_id": e.spotify_snapshot_id,
                 "reverted": bool(e.reverted), "revert_of_id": e.revert_of_id,
                 "revertible": audit.is_revertible(e),
+                "is_override": audit.is_override_entry(e),  # T4
             }
             for e in entries
-        ]
+        ],
+        # T4: the action filter options come from the backend ACTIONS definition
+        "actions": sorted(audit.ACTIONS),
     }
 
 

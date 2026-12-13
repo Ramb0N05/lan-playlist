@@ -137,3 +137,57 @@ def _select_all_latest():
     from app.models import AuditLog
 
     return select(AuditLog).order_by(AuditLog.id.desc())
+
+
+# --- T4: override entries (action *_override / comment / overridden_steps) ---
+
+
+def test_is_override_entry_definition(db):
+    plain = audit.log_action(db, "song_add", {"x": 1})
+    by_action = audit.log_action(db, "song_remove_override", {"x": 1})
+    by_comment = audit.log_action(db, "config_change", {"x": 1}, comment="Notiz")
+    by_steps = audit.log_action(db, "song_add", {"overridden_steps": ["budget"]})
+    empty_steps = audit.log_action(db, "song_add", {"overridden_steps": []})
+    db.commit()
+    assert not audit.is_override_entry(plain)
+    assert audit.is_override_entry(by_action)
+    assert audit.is_override_entry(by_comment)
+    assert audit.is_override_entry(by_steps)
+    assert not audit.is_override_entry(empty_steps)
+
+
+async def test_remove_song_with_override_comment_logs_song_remove_override(db, user, event):
+    from datetime import datetime, timezone
+
+    from app.models import Song
+    from app.services import playlist
+    from app.timeutil import to_iso
+
+    class FakeSpotify:
+        async def get_playlist(self, *a, **k):
+            return {"snapshot_id": "s1"}
+
+        async def remove_items(self, *a, **k):
+            return {"snapshot_id": "s2"}
+
+    now = to_iso(datetime.now(timezone.utc))
+    song = Song(event_id=event.id, spotify_track_id="z" * 22, title="T", artist="A", duration_ms=1000,
+                added_by_user_id=None, added_at=now, position_in_playlist=1)
+    db.add(song)
+    db.commit()
+    await playlist.remove_song_async(db, FakeSpotify(), event, song, "tok", actor=user, override_comment="manuell entfernt")
+    entry = db.execute(select(AuditLog).order_by(AuditLog.id.desc())).scalars().first()
+    assert entry.action == "song_remove_override"  # T4: not song_remove when a comment is given
+    assert entry.comment == "manuell entfernt"
+    assert audit.is_override_entry(entry)
+    db.commit()
+    # without a comment the action stays song_remove and is no override
+    song2 = Song(event_id=event.id, spotify_track_id="y" * 22, title="T2", artist="A", duration_ms=1000,
+                added_by_user_id=None, added_at=now, position_in_playlist=1)
+    db.add(song2)
+    db.commit()
+    await playlist.remove_song_async(db, FakeSpotify(), event, song2, "tok", actor=user)
+    entry2 = db.execute(select(AuditLog).order_by(AuditLog.id.desc())).scalars().first()
+    assert entry2.action == "song_remove"
+    assert not audit.is_override_entry(entry2)
+    db.commit()

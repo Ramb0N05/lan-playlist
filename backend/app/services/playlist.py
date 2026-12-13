@@ -220,8 +220,9 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
             state.budget_remaining_sec += song.duration_ms // 1000
     db.delete(song)
     renumber_positions(db, event.id)
+    # T4: a removal with an override comment is logged as song_remove_override
     audit.log_action(
-        db, "song_remove",
+        db, "song_remove_override" if override_comment else "song_remove",
         {"event_id": event.id, "song_id": song.id, "spotify_track_id": song.spotify_track_id},
         actor_user_id=actor.id if actor else None,
         spotify_snapshot_id=(response or {}).get("snapshot_id"),

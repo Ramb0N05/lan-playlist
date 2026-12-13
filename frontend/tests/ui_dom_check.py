@@ -99,6 +99,8 @@ def seed() -> None:
     audit.log_action(db, "song_add", {"event_id": event.id, "song_id": 2, "spotify_track_id": "t2", "title": "Adminsong", "artist": "Admin-Band", "added_by_user_id": None, "added_by": None}, actor_user_id=admin.id)
     audit.log_action(db, "config_change", {"event_id": event.id, "key": "name", "old_value": "Alt", "new_value": "Probelauf"}, actor_user_id=admin.id)
     audit.log_action(db, "playback_command", {"channel": "daemon", "device_id": 1, "action": "volume", "args": {"percent": 30}}, actor_user_id=admin.id)
+    # T4: seeded override entry with a visible comment (id 5)
+    audit.log_action(db, "song_remove_override", {"event_id": event.id, "song_id": 2, "spotify_track_id": "t2"}, actor_user_id=admin.id, comment="Manuell entfernt wegen Budget")
     db.commit()
     db.close()
 
@@ -982,6 +984,17 @@ def main() -> int:
             assert "name" in d3 and "Alt" in d3 and "Probelauf" in d3  # config_change key old -> new
             d4 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-4']").text
             assert "volume" in d4 and "daemon" in d4  # playback_command: action, channel
+            # T4: override entry -> badge + comment always rendered on its own line
+            assert has("override-badge-5")
+            assert "Override" in has("override-badge-5").text
+            assert text_of("audit-comment-5").startswith("Kommentar: "), text_of("audit-comment-5")
+            assert "Manuell entfernt wegen Budget" in text_of("audit-comment-5")
+            # non-override entries have no badge
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='override-badge-1']")
+            # T4: the action filter offers the backend ACTIONS incl. the override types
+            action_opts = [o.get_attribute("value") for o in has("filter-action").find_elements(By.TAG_NAME, "option")]
+            for a in ("song_add_override", "song_remove_override", "playlist_shuffle", "gaming_session_confirmed", "revert"):
+                assert a in action_opts, f"{a} missing from action filter: {action_opts}"
 
         check("admin-audit", c_audit)
 
@@ -1203,6 +1216,25 @@ def main() -> int:
             time.sleep(1.2)
 
         check("admin-audit-export-filtered", c_audit_export_respects_action_filter)
+
+        def c_audit_override_filter():
+            # T4: "Nur Overrides" is bound to the backend override param
+            has("tab-audit").click()
+            time.sleep(1)
+            assert has("filter-override")
+            set_select("filter-override", "true")
+            time.sleep(1.2)
+            entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='audit-list'] li")
+            assert entries, "override filter must still show the seeded override entry"
+            badges = driver.find_elements(By.CSS_SELECTOR, "[data-testid^='override-badge-']")
+            assert len(badges) == len(entries), f"every rendered entry must be an override: {len(badges)} badges vs {len(entries)} entries"
+            assert has("override-badge-5") and "song_remove_override" in driver.page_source
+            assert "song_add" not in driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-list']").text.replace("song_add_override", "")
+            set_select("filter-override", "")
+            time.sleep(1.2)
+            assert has("audit-1")  # unfiltered again
+
+        check("admin-audit-override-filter", c_audit_override_filter)
 
         has("tab-stats").click()
         time.sleep(1)

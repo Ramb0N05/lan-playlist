@@ -55,11 +55,18 @@ export function AuditAdmin() {
   const [actionFilter, setActionFilter] = useState("");
   const [userFilter, setUserFilter] = useState("");
   const [fromFilter, setFromFilter] = useState("");
+  const [overrideFilter, setOverrideFilter] = useState(""); // T4: "true" -> nur Overrides
   const params = new URLSearchParams();
   if (actionFilter) params.set("action", actionFilter);
   if (userFilter) params.set("user", userFilter);
   if (fromFilter) params.set("from", fromFilter);
-  const entries = usePollingQuery<{ entries: AuditEntry[] }>(["audit", actionFilter, userFilter, fromFilter], `/api/admin/audit?${params}`);
+  if (overrideFilter) params.set("override", overrideFilter);
+  const entries = usePollingQuery<{ entries: AuditEntry[]; actions: string[] }>(
+    ["audit", actionFilter, userFilter, fromFilter, overrideFilter],
+    `/api/admin/audit?${params}`,
+  );
+  // T4: action filter options come from the backend ACTIONS definition
+  const actionOptions = entries.data?.actions ?? [];
   // MOD-386: export builds the file from the currently loaded entries (filters applied)
   const loaded = entries.data?.entries ?? [];
   const exportLog = () =>
@@ -79,9 +86,13 @@ export function AuditAdmin() {
         <div className="mb-2 flex flex-wrap gap-2" data-testid="audit-filters">
           <Select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} data-testid="filter-action">
             <option value="">Alle Aktionen</option>
-            {["song_add", "song_remove", "reorder", "budget_correction", "bonus_grant", "song_assign", "song_unassign", "config_change", "login", "login_failed", "lockdown_change"].map((a) => (
+            {actionOptions.map((a) => (
               <option key={a} value={a}>{a}</option>
             ))}
+          </Select>
+          <Select value={overrideFilter} onChange={(e) => setOverrideFilter(e.target.value)} data-testid="filter-override">
+            <option value="">Alle Einträge</option>
+            <option value="true">Nur Overrides</option>
           </Select>
           <Input placeholder="Actor-ID" value={userFilter} onChange={(e) => setUserFilter(e.target.value)} data-testid="filter-user" />
           <Input placeholder="Von (ISO)" value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} data-testid="filter-from" />
@@ -94,13 +105,28 @@ export function AuditAdmin() {
         </div>
         <ul className="space-y-1 text-sm" data-testid="audit-list">
           {entries.data?.entries?.map((e) => (
-            <li key={e.id} className="flex items-center justify-between gap-2" data-testid={`audit-${e.id}`}>
+            <li
+              key={e.id}
+              className={`flex items-center justify-between gap-2 ${e.is_override ? "rounded border border-amber-600/70 px-2 py-1" : ""}`}
+              data-testid={`audit-${e.id}`}
+            >
               <span className="flex flex-wrap items-baseline gap-x-2">
                 <span>
                   {new Date(e.ts).toLocaleString("de-DE")} · {e.actor} · {e.action}
                   {e.reverted ? " · REVERTED" : ""}
                 </span>
+                {e.is_override && (
+                  <span className="rounded bg-amber-800 px-1 text-xs" data-testid={`override-badge-${e.id}`}>
+                    Override
+                  </span>
+                )}
                 <PayloadDetails entry={e} />
+                {/* T4: the comment is always rendered on its own line when present */}
+                {e.comment && (
+                  <span className="break-all text-neutral-400" data-testid={`audit-comment-${e.id}`}>
+                    Kommentar: {e.comment}
+                  </span>
+                )}
               </span>
               {e.revertible && !e.reverted && (
                 <Button variant="ghost" onClick={() => revert.mutate(e.id)} testId={`revert-${e.id}`}>

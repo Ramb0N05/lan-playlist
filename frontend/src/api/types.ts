@@ -117,6 +117,7 @@ export interface AuditEntry {
   reverted: boolean;
   revert_of_id: number | null;
   revertible: boolean;
+  is_override: boolean; // T4: server-side override definition
 }
 
 export interface MonitoringStatus {

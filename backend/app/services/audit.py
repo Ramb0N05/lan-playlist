@@ -87,6 +87,21 @@ def is_revertible(entry: AuditLog) -> bool:
     return entry.action in REVERTIBLE_ACTIONS and not entry.reverted
 
 
+def is_override_entry(entry: AuditLog) -> bool:
+    """T4: uniform server-side definition of an override entry - the action ends
+    on "_override" OR a comment is set OR the payload carries non-empty
+    overridden_steps."""
+    if entry.action.endswith("_override"):
+        return True
+    if entry.comment is not None:
+        return True
+    try:
+        payload = json.loads(entry.payload_json)
+    except Exception:
+        return False
+    return bool(payload.get("overridden_steps"))
+
+
 def mark_reverted(db: Session, entry: AuditLog, by_user_id: int | None) -> None:
     entry.reverted = 1
     entry.reverted_by = by_user_id

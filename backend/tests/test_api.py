@@ -514,3 +514,27 @@ def test_auth_me_returns_effective_permissions(client, seeded):
     assert perms["playlist.view"] and perms["playlist.edit"] and perms["playlist.shuffle"] and perms["playlist.reorder"]
     assert perms["budget.correct"] and perms["gaming.confirm"]
     assert not perms["users.view"] and not perms["audit.view"] and not perms["events.view"]
+
+
+def test_audit_override_filter_and_is_override_flag(client, api_db, seeded):
+    """T4: GET /api/admin/audit supports override=true, every entry carries
+    is_override, and the action filter list comes from the backend ACTIONS."""
+    from app.services import audit as audit_svc
+
+    _login(client, "admin", "admin-password-123")
+    e1 = audit_svc.log_action(api_db, "song_add", {"song_id": 1}, actor_user_id=seeded["admin"].id)
+    e2 = audit_svc.log_action(api_db, "song_remove_override", {"song_id": 2}, actor_user_id=seeded["admin"].id, comment="manuell")
+    e3 = audit_svc.log_action(api_db, "config_change", {"key": "x"}, actor_user_id=seeded["admin"].id, comment="notiz")
+    api_db.commit()
+    r = client.get("/api/admin/audit")
+    assert r.status_code == 200
+    data = r.json()
+    assert set(data["actions"]) == set(audit_svc.ACTIONS)
+    assert "song_remove_override" in data["actions"] and "playlist_shuffle" in data["actions"]
+    flags = {e["id"]: e["is_override"] for e in data["entries"]}
+    assert flags[e1.id] is False and flags[e2.id] is True and flags[e3.id] is True
+    r = client.get("/api/admin/audit?override=true")
+    ids = {e["id"] for e in r.json()["entries"]}
+    assert e2.id in ids and e3.id in ids and e1.id not in ids
+    r = client.get("/api/admin/audit?override=false")
+    assert e1.id in {e["id"] for e in r.json()["entries"]}
