@@ -1041,6 +1041,15 @@ def main() -> int:
             assert has("audit-admin")
             assert has("audit-filters")
             assert has("revert-1")  # song_add entry is revertible (ANF-131)
+            # D-107: export buttons are NOT inside the filter row, they have their own row below
+            filter_ids = [e.get_attribute("data-testid") for e in has("audit-filters").find_elements(By.CSS_SELECTOR, "[data-testid]")]
+            assert "export-log-audit" not in filter_ids and "export-json-audit" not in filter_ids, filter_ids
+            exports = has("audit-exports")
+            export_ids = [e.get_attribute("data-testid") for e in exports.find_elements(By.CSS_SELECTOR, "[data-testid]")]
+            assert export_ids == ["export-log-audit", "export-json-audit"], export_ids
+            # D-107: revert buttons use the dangerSoft variant (soft red), testid unchanged
+            rv = has("revert-1")
+            assert "bg-red-900/60" in (rv.get_attribute("class") or ""), rv.get_attribute("class")
             # MOD-140: concrete payload details rendered
             d1 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-1']").text
             assert "Testlied" in d1 and "Künstler" in d1 and "bob" in d1  # title, artist, user
@@ -1072,6 +1081,11 @@ def main() -> int:
             entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-backend']")
             assert entries, "backend log entries expected (startup logs)"
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid^='log-level-']")  # MOD-130: level-colored
+            # D-107: export buttons in their own row below the filters, not inside them
+            filter_ids = [e.get_attribute("data-testid") for e in has("log-filters-backend").find_elements(By.CSS_SELECTOR, "[data-testid]")]
+            assert "export-log-backend" not in filter_ids and "export-json-backend" not in filter_ids, filter_ids
+            export_ids = [e.get_attribute("data-testid") for e in has("log-exports-backend").find_elements(By.CSS_SELECTOR, "[data-testid]")]
+            assert export_ids == ["export-log-backend", "export-json-backend"], export_ids
 
         check("admin-backend-log", c_backend_log)
 
@@ -1090,6 +1104,11 @@ def main() -> int:
             # MOD-362: "Letzter Heartbeat:" line under the Daemon-Log heading (de-DE, seeded device)
             hb = text_of("daemon-last-heartbeat")
             assert hb.startswith("Letzter Heartbeat: ") and hb != "Letzter Heartbeat: -", f"heartbeat line: {hb!r}"
+            # D-107: export buttons in their own row below the filters, not inside them
+            filter_ids = [e.get_attribute("data-testid") for e in has("log-filters-daemon").find_elements(By.CSS_SELECTOR, "[data-testid]")]
+            assert "export-log-daemon" not in filter_ids and "export-json-daemon" not in filter_ids, filter_ids
+            export_ids = [e.get_attribute("data-testid") for e in has("log-exports-daemon").find_elements(By.CSS_SELECTOR, "[data-testid]")]
+            assert export_ids == ["export-log-daemon", "export-json-daemon"], export_ids
 
         check("admin-daemon-log", c_daemon_log)
 

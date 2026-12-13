@@ -72,6 +72,9 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
           {source === "daemon" && (
             <Input placeholder="Gerät" value={deviceFilter} onChange={(e) => setDeviceFilter(e.target.value)} data-testid="log-filter-device-daemon" />
           )}
+        </div>
+        {/* D-107: export buttons live in their own row below the filter row */}
+        <div className="mb-2 flex flex-wrap gap-2" data-testid={`log-exports-${source}`}>
           <Button variant="ghost" onClick={exportLog} testId={`export-log-${source}`}>
             Als .log exportieren
           </Button>

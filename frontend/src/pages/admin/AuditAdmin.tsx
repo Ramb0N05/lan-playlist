@@ -96,6 +96,9 @@ export function AuditAdmin() {
           </Select>
           <Input placeholder="Actor-ID" value={userFilter} onChange={(e) => setUserFilter(e.target.value)} data-testid="filter-user" />
           <Input placeholder="Von (ISO)" value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} data-testid="filter-from" />
+        </div>
+        {/* D-107: export buttons live in their own row below the filter row */}
+        <div className="mb-2 flex flex-wrap gap-2" data-testid="audit-exports">
           <Button variant="ghost" onClick={exportLog} testId="export-log-audit">
             Als .log exportieren
           </Button>
@@ -130,7 +133,8 @@ export function AuditAdmin() {
                 )}
               </span>
               {e.revertible && !e.reverted && (
-                <Button variant="ghost" onClick={() => revert.mutate(e.id)} testId={`revert-${e.id}`}>
+                // D-107: revert buttons use the soft danger variant (testid unchanged)
+                <Button variant="dangerSoft" onClick={() => revert.mutate(e.id)} testId={`revert-${e.id}`}>
                   Revert
                 </Button>
               )}
