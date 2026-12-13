@@ -64,6 +64,7 @@ export interface Me {
   display_name?: string;
   role: string;
   role_display_name?: string;
+  permissions: Record<string, boolean>; // T2: effective permission matrix from the backend
 }
 
 export interface SearchResult {

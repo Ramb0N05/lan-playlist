@@ -55,20 +55,29 @@ class Role(Base):
     is_admin_role: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
-# all permission keys of the granular matrix
+# all permission keys of the granular matrix (T2: one key per protected route,
+# missing keys in a stored role JSON count as false)
 PERMISSIONS = [
+    "events.view",
     "events.manage",
+    "users.view",
+    "users.edit",
+    "users.lock",
     "users.manage",
-    "lockdown",
+    "playlist.view",
     "playlist.edit",
+    "playlist.shuffle",
+    "playlist.reorder",
     "budget.correct",
     "gaming.confirm",
+    "monitoring.view",
     "monitoring.control",
     "audit.view",
     "stats.view",
     "device.manage",
     "spotify.auth",
     "roles.manage",
+    "lockdown",
 ]
 
 ALL_PERMISSIONS = {p: True for p in PERMISSIONS}

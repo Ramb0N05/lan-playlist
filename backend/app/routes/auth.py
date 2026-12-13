@@ -77,15 +77,19 @@ def logout(request: Request, response: Response, user: User = Depends(get_curren
 
 @router.get("/me")
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    from ..models import Role
+    from ..auth.dependencies import user_has_permission
+    from ..models import PERMISSIONS, Role
 
     role = db.get(Role, user.role)
+    # T2: effective permission matrix (admin role resolves to all true via is_admin_role)
+    permissions = {p: user_has_permission(db, user, p) for p in PERMISSIONS}
     return {
         "id": user.id,
         "username": user.username,
         "display_name": display_name_of(user),
         "role": user.role,
         "role_display_name": role.display_name if role else user.role,
+        "permissions": permissions,
     }
 
 

@@ -408,3 +408,109 @@ def test_remove_song_uris_payload_on_admin_and_me_routes(client, api_db, seeded,
         {"uris": [f"spotify:track:{song_admin.spotify_track_id}"], "snapshot_id": "snap-1"},
         {"uris": [f"spotify:track:{song_user.spotify_track_id}"], "snapshot_id": "snap-1"},
     ]
+
+
+# --- T2: granular permission matrix - one 403-without / 200-with case per permission ---
+
+PERMISSION_CASES = [
+    # (permission, method, path template, json payload template)
+    ("events.view", "GET", "/api/admin/events", None),
+    ("events.manage", "PUT", "/api/admin/events/{eid}/config", {}),
+    ("users.view", "GET", "/api/admin/users", None),
+    ("users.edit", "PUT", "/api/admin/users/{uid}", {"display_name": "PermCheck"}),
+    ("users.lock", "PUT", "/api/admin/users/{uid}/login-disabled", {"disabled": False}),
+    ("users.manage", "POST", "/api/admin/users", {"username": "{cname}", "password": "password-123", "password_repeat": "password-123"}),
+    ("playlist.view", "GET", "/api/admin/playlist", None),
+    ("playlist.edit", "PUT", "/api/admin/playlist/songs/{sid}/unassign", None),
+    ("playlist.shuffle", "POST", "/api/admin/playlist/shuffle", {}),
+    ("playlist.reorder", "PUT", "/api/admin/playlist/reorder", {"song_id": "{sid}", "new_position": 1}),
+    ("budget.correct", "PUT", "/api/admin/users/{uid}/budget-correction", {"delta_sec": 60, "comment": "t2-test"}),
+    ("gaming.confirm", "POST", "/api/admin/gaming-sessions", {"user_ids": ["{uid}"]}),
+    ("monitoring.view", "GET", "/api/admin/playback/status", None),
+    ("monitoring.control", "POST", "/api/admin/playback/webapi/pause", {"args": {}}),
+    ("audit.view", "GET", "/api/admin/audit", None),
+    ("stats.view", "GET", "/api/admin/stats/live", None),
+    ("device.manage", "GET", "/api/admin/devices", None),
+    ("spotify.auth", "GET", "/api/admin/spotify/status", None),
+    ("roles.manage", "GET", "/api/admin/roles", None),
+    ("lockdown", "PUT", "/api/admin/lockdown", {"enabled": False}),
+]
+
+
+def test_permission_matrix_403_without_200_with(client, api_db, seeded, monkeypatch):
+    from app.models import PERMISSIONS, Role, Song
+
+    assert set(PERMISSION_CASES[i][0] for i in range(len(PERMISSION_CASES))) == set(PERMISSIONS)
+    now = datetime.now(timezone.utc)
+    song = Song(event_id=seeded["event"].id, spotify_track_id="c" * 22, title="C", artist="Z",
+                duration_ms=1000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=1)
+    api_db.add(song)
+    api_db.commit()
+    ctx = {"eid": seeded["event"].id, "uid": seeded["user"].id, "sid": song.id, "uname": "permuser0"}
+
+    class FakeSpotify:
+        async def get_playlist(self, playlist_id, token):
+            return {"snapshot_id": "snap-1"}
+
+        async def reorder_items(self, *a, **k):
+            return {"snapshot_id": "snap-2"}
+
+        async def replace_items(self, *a, **k):
+            return {"snapshot_id": "snap-3"}
+
+        async def add_items(self, *a, **k):
+            return {"snapshot_id": "snap-4"}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    import app.routes.admin_playlist as ap
+
+    monkeypatch.setattr(ap, "SpotifyClient", lambda: FakeSpotify())
+    monkeypatch.setattr(ap, "get_valid_token", fake_token)
+
+    import json as _json
+
+    for i, (perm, method, path_tpl, payload_tpl) in enumerate(PERMISSION_CASES):
+        path = path_tpl.format(**ctx)
+        payload = None
+        if payload_tpl is not None:
+            raw = _json.dumps(payload_tpl)
+            for key, val in {**ctx, "uname": f"permuser{i}", "cname": f"created{i}"}.items():
+                raw = raw.replace("{" + key + "}", str(val))
+            payload = _json.loads(raw)
+        # without the permission: plain user role -> 403
+        _login(client, "bob", "bob-password-123")
+        r = client.request(method, path, json=payload)
+        assert r.status_code == 403, f"{perm}: expected 403 without permission, got {r.status_code} ({path})"
+        client.cookies.clear()
+        # role with exactly this one permission -> 200
+        role_name = f"perm{i}"
+        api_db.add(Role(name=role_name, display_name=role_name, permissions=_json.dumps({perm: True}), is_default=0, is_admin_role=0))
+        uname = f"permuser{i}"
+        api_db.add(User(username=uname, role=role_name, password_hash=hash_password("password-123"), login_disabled=0, created_at=to_iso(now)))
+        api_db.commit()
+        assert _login(client, uname, "password-123").status_code == 200
+        r = client.request(method, path, json=payload)
+        assert r.status_code in (200, 201), f"{perm}: expected 200/201 with permission, got {r.status_code}: {r.text[:200]} ({path})"
+        client.cookies.clear()
+
+
+def test_auth_me_returns_effective_permissions(client, seeded):
+    from app.models import PERMISSIONS
+
+    _login(client, "admin", "admin-password-123")
+    perms = client.get("/api/auth/me").json()["permissions"]
+    assert set(perms.keys()) == set(PERMISSIONS)
+    assert all(perms.values()), "admin role resolves to all permissions true"
+    client.cookies.clear()
+    _login(client, "bob", "bob-password-123")
+    perms = client.get("/api/auth/me").json()["permissions"]
+    assert set(perms.keys()) == set(PERMISSIONS)
+    assert not any(perms.values()), "plain user role has no permissions"
+    client.cookies.clear()
+    _login(client, "pam", "pam-password-123")
+    perms = client.get("/api/auth/me").json()["permissions"]
+    assert perms["playlist.view"] and perms["playlist.edit"] and perms["playlist.shuffle"] and perms["playlist.reorder"]
+    assert perms["budget.correct"] and perms["gaming.confirm"]
+    assert not perms["users.view"] and not perms["audit.view"] and not perms["events.view"]

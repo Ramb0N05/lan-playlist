@@ -87,13 +87,6 @@ def require_admin(request: Request, db: Session = Depends(get_db)) -> User:
     return user
 
 
-# convenience wrappers mapped onto the permission matrix
-require_staff = require_permission("playlist.edit")  # playlist direct edit + staff functions
-require_any_user = require_permission("__any__")
-
-
-def _any_user(request: Request, db: Session = Depends(get_db)) -> User:
+def require_any_user(request: Request, db: Session = Depends(get_db)) -> User:
+    """Any authenticated user - used by the /api/me/* self-service routes."""
     return get_current_user(request, db)
-
-
-require_any_user = _any_user

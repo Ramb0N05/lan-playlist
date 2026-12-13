@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/admin", tags=["admin-playback"])
 
 
 @router.get("/playback/status")
-async def playback_status(db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
+async def playback_status(db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.view"))):
     return await get_monitoring_status(db)
 
 

@@ -15,6 +15,26 @@ interface RoleItem {
   user_count: number;
 }
 
+// T2: permission checkboxes grouped by prefix with German group headings
+const PERMISSION_GROUPS: [string, string[]][] = [
+  ["Playlist", ["playlist.view", "playlist.edit", "playlist.shuffle", "playlist.reorder"]],
+  ["Nutzer", ["users.view", "users.edit", "users.lock", "users.manage"]],
+  ["Veranstaltung", ["events.view", "events.manage"]],
+  ["Budget/Gaming", ["budget.correct", "gaming.confirm"]],
+  ["Monitoring", ["monitoring.view", "monitoring.control"]],
+  ["Audit/Statistik", ["audit.view", "stats.view"]],
+  ["Geräte/Spotify", ["device.manage", "spotify.auth"]],
+  ["System", ["roles.manage", "lockdown"]],
+];
+
+function permissionGroups(allPerms: string[]): [string, string[]][] {
+  const known = PERMISSION_GROUPS.map(([, perms]) => perms).flat();
+  const groups = PERMISSION_GROUPS.map(([title, perms]) => [title, perms.filter((p) => allPerms.includes(p))] as [string, string[]]);
+  const rest = allPerms.filter((p) => !known.includes(p));
+  if (rest.length) groups.push(["Sonstige", rest]);
+  return groups.filter(([, perms]) => perms.length > 0);
+}
+
 export function RolesAdmin() {
   const queryClient = useQueryClient();
   const roles = usePollingQuery<{ roles: RoleItem[]; all_permissions: string[] }>(["admin-roles"], "/api/admin/roles");
@@ -58,16 +78,23 @@ export function RolesAdmin() {
             Anlegen
           </Button>
         </div>
-        <div className="mt-2 grid gap-2 md:grid-cols-2" data-testid="role-create-perms">
-          {allPerms.map((p) => (
-            <label key={p} className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={!!newPerms[p]}
-                onChange={(e) => setNewPerms({ ...newPerms, [p]: e.target.checked })}
-              />
-              {p}
-            </label>
+        <div className="mt-2 space-y-3" data-testid="role-create-perms">
+          {permissionGroups(allPerms).map(([title, groupPerms]) => (
+            <div key={title}>
+              <div className="mb-1 text-xs font-semibold text-neutral-400">{title}</div>
+              <div className="grid gap-2 md:grid-cols-2">
+                {groupPerms.map((p) => (
+                  <label key={p} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={!!newPerms[p]}
+                      onChange={(e) => setNewPerms({ ...newPerms, [p]: e.target.checked })}
+                    />
+                    {p}
+                  </label>
+                ))}
+              </div>
+            </div>
           ))}
         </div>
       </Card>
@@ -112,18 +139,25 @@ export function RolesAdmin() {
                 )}
               </div>
               {!r.is_admin_role && (
-                <div className="grid gap-2 md:grid-cols-2">
-                  {allPerms.map((p) => (
-                    <label key={p} className="flex items-center gap-2 text-xs">
-                      <input
-                        type="checkbox"
-                        defaultChecked={!!r.permissions[p]}
-                        onChange={(e) =>
-                          updateRole.mutate({ name: r.name, body: { permissions: { ...r.permissions, [p]: e.target.checked } } })
-                        }
-                      />
-                      {p}
-                    </label>
+                <div className="space-y-2">
+                  {permissionGroups(allPerms).map(([title, groupPerms]) => (
+                    <div key={title}>
+                      <div className="mb-1 text-xs font-semibold text-neutral-400">{title}</div>
+                      <div className="grid gap-2 md:grid-cols-2">
+                        {groupPerms.map((p) => (
+                          <label key={p} className="flex items-center gap-2 text-xs">
+                            <input
+                              type="checkbox"
+                              defaultChecked={!!r.permissions[p]}
+                              onChange={(e) =>
+                                updateRole.mutate({ name: r.name, body: { permissions: { ...r.permissions, [p]: e.target.checked } } })
+                              }
+                            />
+                            {p}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
                   ))}
                 </div>
               )}

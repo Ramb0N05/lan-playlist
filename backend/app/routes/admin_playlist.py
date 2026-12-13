@@ -22,7 +22,7 @@ def _active_event(db: Session) -> Event | None:
 
 
 @router.get("")
-async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.view"))):
     event = _active_event(db)
     if event is None:
         return {"songs": [], "playlist_id": None, "auto_shuffle": False}
@@ -80,7 +80,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
 
 
 @router.post("/shuffle")
-async def shuffle(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+async def shuffle(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.shuffle"))):
     """MOD-399 (D-089): shuffle the active event's playlist - DB order first, then the
     Spotify transfer with ceil(N/100) calls."""
     event = _active_event(db)
@@ -97,7 +97,7 @@ async def shuffle(db: Session = Depends(get_db), actor: User = Depends(require_p
 
 
 @router.put("/auto-shuffle")
-async def set_auto_shuffle(payload: AutoShuffleRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+async def set_auto_shuffle(payload: AutoShuffleRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.shuffle"))):
     """MOD-399 (D-089): persist the auto-shuffle flag on the active event's config."""
     from ..services import audit
     from ..models import EventConfig
@@ -192,7 +192,7 @@ async def unassign(song_id: int, db: Session = Depends(get_db), actor: User = De
 
 
 @router.put("/reorder")
-async def reorder(payload: ReorderRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+async def reorder(payload: ReorderRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.reorder"))):
     event = _active_event(db)
     song = db.get(Song, payload.song_id)
     if event is None or song is None or song.event_id != event.id:

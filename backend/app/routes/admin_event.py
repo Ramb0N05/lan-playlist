@@ -58,7 +58,7 @@ async def _playlist_display_name(db: Session, playlist_id: str) -> str | None:
 
 
 @router.get("/events")
-async def list_events(db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+async def list_events(db: Session = Depends(get_db), admin: User = Depends(require_permission("events.view"))):
     events = db.execute(select(Event).order_by(Event.id.desc())).scalars().all()
     out = []
     for e in events:

@@ -72,7 +72,7 @@ def seed() -> None:
     user = User(username="bob", role="user", password_hash=hash_password("bob-password-123"), login_disabled=0, created_at=to_iso(now))
     db.add_all([admin, user])
     db.add(Role(name="admin", display_name="Admin", permissions=_json.dumps(ALL_PERMISSIONS), is_default=0, is_admin_role=1))
-    db.add(Role(name="playlist_manager", display_name="Playlist-Manager", permissions=_json.dumps({p: True for p in ["playlist.edit", "budget.correct", "gaming.confirm"]}), is_default=0, is_admin_role=0))
+    db.add(Role(name="playlist_manager", display_name="Playlist-Manager", permissions=_json.dumps({p: True for p in ["playlist.view", "playlist.edit", "playlist.shuffle", "playlist.reorder", "budget.correct", "gaming.confirm"]}), is_default=0, is_admin_role=0))
     db.add(Role(name="user", display_name="Nutzer", permissions="{}", is_default=1, is_admin_role=0))
     db.commit()
     event = Event(

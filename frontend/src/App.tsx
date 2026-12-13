@@ -66,27 +66,27 @@ export default function App() {
   });
 
   const role = me.data?.role ?? null;
-  const isStaff = role === "admin" || role === "playlist_manager";
+  // T2: admin tabs derive from the effective permissions of /api/auth/me, not from role names
+  const perms = me.data?.permissions ?? {};
+  const hasPerm = (p: string) => !!perms[p];
+  const canAdmin = Object.values(perms).some(Boolean);
   // "Startseite" always shows the general public overview, independent of login
-  const effectiveView: View = view === "public" ? "public" : view === "admin" && isStaff ? "admin" : view === "user" && role ? "user" : "public";
+  const effectiveView: View = view === "public" ? "public" : view === "admin" && canAdmin ? "admin" : view === "user" && role ? "user" : "public";
 
-  const tabs: [string, string][] =
-    role === "playlist_manager"
-      ? [
-          ["playlist", "Playlist"],
-          ["users", "Nutzer"],
-        ]
-      : [
-          ["events", "Veranstaltung"],
-          ["users", "Nutzer"],
-          ["roles", "Rollen"],
-          ["playlist", "Playlist"],
-          ["monitoring", "Monitoring"],
-          ["audit", "Audit-Log"],
-          ["logs-backend", "Backend-Log"],
-          ["logs-daemon", "Daemon-Log"],
-          ["stats", "Statistik"],
-        ];
+  const allTabs: [string, string, string][] = [
+    ["events", "Veranstaltung", "events.view"],
+    ["users", "Nutzer", "users.view"],
+    ["roles", "Rollen", "roles.manage"],
+    ["playlist", "Playlist", "playlist.view"],
+    ["monitoring", "Monitoring", "monitoring.view"],
+    ["audit", "Audit-Log", "audit.view"],
+    ["logs-backend", "Backend-Log", "audit.view"],
+    ["logs-daemon", "Daemon-Log", "audit.view"],
+    ["stats", "Statistik", "stats.view"],
+  ];
+  const tabs = allTabs.filter(([, , perm]) => hasPerm(perm));
+  // fall back to the first permitted tab when the stored tab is not permitted
+  const activeTab = tabs.some(([key]) => key === adminTab) ? adminTab : tabs[0]?.[0] ?? "";
 
   return (
     <div className="min-h-screen">
@@ -97,7 +97,7 @@ export default function App() {
         </span>
         <Button variant="ghost" onClick={() => setView("public")} testId="nav-public">Startseite</Button>
         {role && <Button variant="ghost" onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
-        {isStaff && <Button variant="ghost" onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
+        {canAdmin && <Button variant="ghost" onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
         {role ? (
           <Button variant="ghost" onClick={() => logout.mutate()} testId="logout-button">Abmelden</Button>
         ) : (
@@ -143,24 +143,24 @@ export default function App() {
 
       {effectiveView === "public" && <PublicHome onLogin={() => setShowLogin(true)} isLoggedIn={!!role} />}
       {effectiveView === "user" && <UserView />}
-      {effectiveView === "admin" && isStaff && (
+      {effectiveView === "admin" && canAdmin && (
         <div className="mx-auto max-w-5xl space-y-4 p-4" data-testid="admin-ui">
           <div className="flex flex-wrap gap-2" data-testid="admin-tabs">
             {tabs.map(([key, label]) => (
-              <Button key={key} variant={adminTab === key ? "primary" : "ghost"} onClick={() => setAdminTab(key)} testId={`tab-${key}`}>
+              <Button key={key} variant={activeTab === key ? "primary" : "ghost"} onClick={() => setAdminTab(key)} testId={`tab-${key}`}>
                 {label}
               </Button>
             ))}
           </div>
-          {adminTab === "events" && role === "admin" && <EventAdmin />}
-          {adminTab === "users" && <UsersAdmin staffOnly={role === "playlist_manager"} />}
-          {adminTab === "roles" && role === "admin" && <RolesAdmin />}
-          {adminTab === "playlist" && <PlaylistAdmin />}
-          {adminTab === "monitoring" && role === "admin" && <MonitoringAdmin />}
-          {adminTab === "audit" && role === "admin" && <AuditAdmin />}
-          {adminTab === "logs-backend" && role === "admin" && <LogsAdmin source="backend" />}
-          {adminTab === "logs-daemon" && role === "admin" && <LogsAdmin source="daemon" />}
-          {adminTab === "stats" && role === "admin" && <StatsAdmin />}
+          {activeTab === "events" && <EventAdmin />}
+          {activeTab === "users" && <UsersAdmin staffOnly={!hasPerm("users.manage")} />}
+          {activeTab === "roles" && <RolesAdmin />}
+          {activeTab === "playlist" && <PlaylistAdmin />}
+          {activeTab === "monitoring" && <MonitoringAdmin />}
+          {activeTab === "audit" && <AuditAdmin />}
+          {activeTab === "logs-backend" && <LogsAdmin source="backend" />}
+          {activeTab === "logs-daemon" && <LogsAdmin source="daemon" />}
+          {activeTab === "stats" && <StatsAdmin />}
         </div>
       )}
     </div>

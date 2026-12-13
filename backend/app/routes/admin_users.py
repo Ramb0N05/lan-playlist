@@ -23,7 +23,7 @@ def _active_event(db: Session) -> Event | None:
 
 
 @router.get("/users")
-def list_users(db: Session = Depends(get_db), admin: User = Depends(require_permission("users.manage"))):
+def list_users(db: Session = Depends(get_db), admin: User = Depends(require_permission("users.view"))):
     import json
 
     from ..models import AuditLog
@@ -70,7 +70,7 @@ def create_user(payload: UserCreateRequest, db: Session = Depends(get_db), admin
 
 
 @router.put("/users/{user_id}")
-def update_user(user_id: int, payload: UserUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("users.manage"))):
+def update_user(user_id: int, payload: UserUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("users.edit"))):
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Nutzer nicht gefunden"}})
@@ -112,7 +112,7 @@ def delete_user(user_id: int, db: Session = Depends(get_db), admin: User = Depen
 
 
 @router.put("/users/{user_id}/login-disabled")
-def set_login_disabled(user_id: int, payload: LoginDisabledRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("users.manage"))):
+def set_login_disabled(user_id: int, payload: LoginDisabledRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("users.lock"))):
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Nutzer nicht gefunden"}})
