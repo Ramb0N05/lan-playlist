@@ -81,6 +81,21 @@ export function MonitoringAdmin() {
   const loopSrc = sl?.daemon?.loop != null ? "Daemon" : sl?.web_api?.loop != null ? "Web API" : null;
   const loopLabel = (v: string | null) => (v === "track" ? "Titel wiederholen" : v === "playlist" ? "Playlist wiederholen" : "Aus");
 
+  // D-103: shuffle toggle + repeat cycle (off -> track -> context) for both channels
+  const shuffleOn = shuffleVal === true;
+  const currentLoop = (loopVal ?? "off") as string;
+  const REPEAT_CYCLE = ["off", "track", "context"];
+  const nextRepeatWeb = REPEAT_CYCLE[(REPEAT_CYCLE.indexOf(currentLoop === "playlist" ? "context" : currentLoop) + 1) % REPEAT_CYCLE.length];
+  const nextLoopDaemonRaw = REPEAT_CYCLE[(REPEAT_CYCLE.indexOf(currentLoop === "playlist" ? "context" : currentLoop) + 1) % REPEAT_CYCLE.length];
+  const nextLoopDaemon = nextLoopDaemonRaw === "context" ? "playlist" : nextLoopDaemonRaw; // daemon vocabulary uses "playlist"
+  const loopLabelTarget = (v: string) => (v === "track" ? "Titel wiederholen" : v === "context" || v === "playlist" ? "Playlist wiederholen" : "Aus");
+
+  const toggleAutoDisable = useMutation({
+    mutationFn: (enabled: boolean) => api.put("/api/admin/playback/auto-disable-shuffle", { enabled }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["monitoring"] }),
+    onError: (e: any) => setMessage(e.message),
+  });
+
   // keep the Web API channel value in sync with the actual playback volume (initializing only)
   useEffect(() => {
     const vol = m?.watchdog?.volume_percent;
@@ -277,6 +292,14 @@ export function MonitoringAdmin() {
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/pause", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-pause">Pause</Button>
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/start_playlist", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-start">Playlist starten</Button>
               <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/next", body: { args: { device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-next">Skip</Button>
+              {/* D-103: shuffle toggle (label shows the current state, click flips it) */}
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/shuffle", body: { args: { state: !shuffleOn, device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-shuffle-toggle">
+                Shuffle: {shuffleOn ? "An" : "Aus"}
+              </Button>
+              {/* D-103: repeat button cycling off -> track -> context; label shows the target state */}
+              <Button onClick={() => run.mutate({ path: "/api/admin/playback/webapi/repeat", body: { args: { state: nextRepeatWeb, device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } })} disabled={!webApiOnline} testId="webapi-repeat">
+                Loop: {loopLabelTarget(nextRepeatWeb)}
+              </Button>
             </div>
           </div>
           <div data-testid="actions-daemon" className={daemonOnline ? "" : "opacity-40"}>
@@ -288,9 +311,28 @@ export function MonitoringAdmin() {
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/open_playlist` })} disabled={!daemonOnline} testId="daemon-open">Playlist starten</Button>
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_start` })} disabled={!daemonOnline} testId="daemon-client-start">Client starten</Button>
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_restart` })} disabled={!daemonOnline} testId="daemon-client-restart">Client neu starten</Button>
+              {/* D-103: daemon-side skip + shuffle/loop equivalents, disabled when offline */}
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/next` })} disabled={!daemonOnline} testId="daemon-skip">Skip</Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/set_shuffle`, body: { args: { state: !shuffleOn } } })} disabled={!daemonOnline} testId="daemon-shuffle-toggle">
+                Shuffle: {shuffleOn ? "An" : "Aus"}
+              </Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/set_loop`, body: { args: { mode: nextLoopDaemon } } })} disabled={!daemonOnline} testId="daemon-repeat">
+                Loop: {loopLabelTarget(nextLoopDaemon)}
+              </Button>
             </div>
           </div>
         </div>
+        {/* D-103: global watchdog auto-disable flag */}
+        <label className="mt-2 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            data-testid="auto-disable-shuffle"
+            checked={!!m?.auto_disable_shuffle}
+            onChange={(e) => toggleAutoDisable.mutate(e.target.checked)}
+            className="h-4 w-4 accent-emerald-500"
+          />
+          Shuffle automatisch deaktivieren
+        </label>
         {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
       </Card>
 

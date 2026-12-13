@@ -16,6 +16,12 @@ Spotify endpoint may be called from anywhere in the codebase:
   PUT    /v1/me/player/pause
   PUT    /v1/me/player/volume
   POST   /v1/me/player/next
+  PUT    /v1/me/player/shuffle
+  PUT    /v1/me/player/repeat
+
+(D-103: the last two are beyond the original ANF-155 whitelist - Toggle Playback
+Shuffle and Set Repeat Mode on Playback, both verified against
+developer.spotify.com.)
 
 All calls use a user token of the admin account (metadata/playlist) or the
 playback account (player control); client credentials are never used
@@ -345,6 +351,22 @@ class SpotifyClient:
     async def next_track(self, token: str, device_id: str | None = None) -> Any:
         params = {"device_id": device_id} if device_id else None
         return await self._request("POST", "/me/player/next", token=token, params=params)
+
+    async def set_shuffle(self, token: str, state: bool, device_id: str | None = None) -> Any:
+        """D-103: PUT /v1/me/player/shuffle?state={true|false} (Toggle Playback Shuffle,
+        verified against developer.spotify.com; returns 204)."""
+        params: dict[str, Any] = {"state": "true" if state else "false"}
+        if device_id:
+            params["device_id"] = device_id
+        return await self._request("PUT", "/me/player/shuffle", token=token, params=params)
+
+    async def set_repeat(self, token: str, state: str, device_id: str | None = None) -> Any:
+        """D-103: PUT /v1/me/player/repeat?state={off|track|context} (Set Repeat Mode on
+        Playback, verified against developer.spotify.com; returns 204)."""
+        params: dict[str, Any] = {"state": state}
+        if device_id:
+            params["device_id"] = device_id
+        return await self._request("PUT", "/me/player/repeat", token=token, params=params)
 
     # --- Token endpoints (accounts.spotify.com) ---
 

@@ -228,6 +228,7 @@ def test_only_whitelisted_endpoints_used():
         "/tracks/{track_id}", "/search", "/me/playlists", "/playlists/{playlist_id}",
         "/playlists/{playlist_id}/items", "/me/player", "/me/player/currently-playing",
         "/me/player/play", "/me/player/pause", "/me/player/volume", "/me/player/next",
+        "/me/player/shuffle", "/me/player/repeat",  # D-103, beyond ANF-155
         "/me",  # GET /v1/me for the authorized account identity (shown in AdminUI)
     }
     path = pathlib.Path(__file__).resolve().parent.parent / "app" / "spotify" / "client.py"

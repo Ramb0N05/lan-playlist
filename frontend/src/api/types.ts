@@ -138,6 +138,7 @@ export interface MonitoringStatus {
     default_device: string | null;
   }[];
   spotify_accounts: Record<string, { authorized_at: string; expires_at: string | null; has_tokens: boolean; scopes: string }>;
+  auto_disable_shuffle?: boolean; // D-103
   server_time: string;
 }
 

@@ -149,6 +149,15 @@ async def webapi_action(db: Session, action: str, spotify_client, actor_id: int 
         await spotify_client.start_playback(token, context_uri=f"spotify:playlist:{event.active_playlist_id}", device_id=device_id)
     elif action == "next":
         await spotify_client.next_track(token, device_id=device_id)
+    elif action == "shuffle":
+        # D-103: args {"state": bool} -> PUT /v1/me/player/shuffle
+        await spotify_client.set_shuffle(token, bool(args.get("state", False)), device_id=device_id)
+    elif action == "repeat":
+        # D-103: args {"state": "off"|"track"|"context"} -> PUT /v1/me/player/repeat
+        mode = str(args.get("state", ""))
+        if mode not in ("off", "track", "context"):
+            return {"ok": False, "error": {"code": "bad_args", "message": "state muss off, track oder context sein"}}
+        await spotify_client.set_repeat(token, mode, device_id=device_id)
     else:
         return {"ok": False, "error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}}
     audit.log_action(db, "playback_command", {"channel": "web_api", "action": action, "args": args, "device_id": device_id}, actor_user_id=actor_id)  # MOD-140: device_id where present
@@ -519,6 +528,7 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
     state = build_current_playback_state(db, now)
     queue_state = compute_queue_state(db, state, watchdog)  # MOD-364: tri-state queue classification
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
+    auto_disable = db.get(AppSetting, "auto_disable_shuffle")  # D-103: global watchdog flag
     # D-102: client shuffle/loop from both sources, DB-only. Web API repeat_state
     # ("off"|"track"|"context") is mapped to the loop vocabulary ("off"|"track"|"playlist");
     # the daemon reports MPRIS Shuffle/LoopStatus already mapped. Fresh daemon report
@@ -563,5 +573,6 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
         },
         "devices": device_info,
         "spotify_accounts": accounts,
+        "auto_disable_shuffle": bool(auto_disable and auto_disable.value == "1"),  # D-103
         "server_time": utcnow_iso(),
     }

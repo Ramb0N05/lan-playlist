@@ -2613,3 +2613,70 @@ def test_windows_get_state_shuffle_loop_always_null():
     # on a non-Windows runner the SMTC import fails -> defined fallback with nulls
     state = wcontrol.get_state()
     assert state["shuffle"] is None and state["loop"] is None
+
+
+# --- D-103: listener commands next / set_shuffle / set_loop ---
+
+
+class FakeControlFull(FakeControl):
+    def next(self):
+        self.calls.append("next")
+        return True
+
+    def set_shuffle(self, state):
+        self.calls.append(("set_shuffle", state))
+        return True
+
+    def set_loop(self, mode):
+        self.calls.append(("set_loop", mode))
+        return True
+
+
+def test_listener_next_set_shuffle_set_loop_commands():
+    config = FakeConfig()
+    control = FakeControlFull()
+    c = TestClient(create_listener(config, control, FakeDevices()))
+    h = {"X-Device-Token": config.device_token}
+    r = c.post("/command", json={"command": "next", "args": {}}, headers=h)
+    assert r.json()["ok"] is True and "state" in r.json()
+    r = c.post("/command", json={"command": "set_shuffle", "args": {"state": True}}, headers=h)
+    assert r.json()["ok"] is True
+    r = c.post("/command", json={"command": "set_loop", "args": {"mode": "playlist"}}, headers=h)
+    assert r.json()["ok"] is True
+    assert control.calls == ["next", ("set_shuffle", True), ("set_loop", "playlist")]
+
+
+def test_listener_unsupported_platform_without_control_method(listener_client):
+    # FakeControl has no next/set_shuffle/set_loop -> defined unsupported_platform error
+    client, config = listener_client
+    h = {"X-Device-Token": config.device_token}
+    for cmd, args in (("next", {}), ("set_shuffle", {"state": True}), ("set_loop", {"mode": "off"})):
+        r = client.post("/command", json={"command": cmd, "args": args}, headers=h)
+        body = r.json()
+        assert body["ok"] is False and body["error"]["code"] == "unsupported_platform", cmd
+
+
+def test_linux_next_set_shuffle_set_loop(monkeypatch):
+    from daemon.control import linux as control
+
+    calls = {"call": [], "set": []}
+    monkeypatch.setattr(control, "_mpris_call", lambda m, *a: calls["call"].append(m) or True)
+    monkeypatch.setattr(control, "_mpris_set_property", lambda p, v: calls["set"].append((p, v)) or True)
+    assert control.next() is True
+    assert control.set_shuffle(True) is True
+    assert control.set_shuffle(False) is True
+    assert control.set_loop("playlist") is True
+    assert control.set_loop("off") is True
+    assert control.set_loop("bogus") is False  # unknown mode -> False, no D-Bus call
+    assert calls["call"] == ["Next"]
+    assert calls["set"] == [("Shuffle", True), ("Shuffle", False), ("LoopStatus", "Playlist"), ("LoopStatus", "None")]
+
+
+def test_linux_set_shuffle_failure_returns_false(monkeypatch):
+    from daemon.control import linux as control
+
+    def boom(prop, value):
+        raise RuntimeError("no binding")
+
+    monkeypatch.setattr(control, "_mpris_set_property", boom)
+    assert control.set_shuffle(True) is False  # _safe fallback, never raises

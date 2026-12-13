@@ -25,7 +25,7 @@ async def playback_status(db: Session = Depends(get_db), admin: User = Depends(r
 
 @router.post("/playback/webapi/{action}")
 async def webapi_control(action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
-    if action not in ("play", "pause", "volume", "start_playlist", "next"):
+    if action not in ("play", "pause", "volume", "start_playlist", "next", "shuffle", "repeat"):  # D-103 adds shuffle/repeat
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
     try:
         result = await webapi_action(db, action, SpotifyClient(), admin.id, payload.get("args") if payload else None)
@@ -36,7 +36,7 @@ async def webapi_control(action: str, payload: dict | None = None, db: Session =
 
 @router.post("/playback/daemon/{device_id}/{action}")
 async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
-    if action not in ("play", "pause", "volume", "device_volume", "get_volume", "get_device_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device"):
+    if action not in ("play", "pause", "volume", "device_volume", "get_volume", "get_device_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device", "next", "set_shuffle", "set_loop"):  # D-103 adds next/set_shuffle/set_loop
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
     result = await daemon_action(db, device_id, action, admin.id, payload.get("args") if payload else None)
     # MOD-352: keep the stored daemon report in sync with the device state that
@@ -60,6 +60,29 @@ async def daemon_control(device_id: int, action: str, payload: dict | None = Non
             device.last_report_json = json.dumps(report, ensure_ascii=False)
             db.commit()
     return result
+
+
+@router.put("/playback/auto-disable-shuffle")
+async def set_auto_disable_shuffle(payload: dict, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
+    """D-103: global watchdog flag - when enabled, each tick disables an active
+    client shuffle (daemon channel first, Web API fallback). Audit: config_change."""
+    from ..models import AppSetting
+
+    enabled = bool(payload.get("enabled"))
+    row = db.get(AppSetting, "auto_disable_shuffle")
+    old = bool(row and row.value == "1")
+    if row is None:
+        row = AppSetting(key="auto_disable_shuffle", value="1" if enabled else "0")
+        db.add(row)
+    else:
+        row.value = "1" if enabled else "0"
+    audit.log_action(
+        db, "config_change",
+        {"key": "auto_disable_shuffle", "old_value": old, "new_value": enabled},
+        actor_user_id=admin.id,
+    )
+    db.commit()
+    return {"ok": True, "auto_disable_shuffle": enabled}
 
 
 @router.post("/devices", status_code=201)

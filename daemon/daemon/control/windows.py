@@ -50,6 +50,16 @@ def toggle() -> bool:
     return play()
 
 
+def next() -> bool:
+    """D-103: skip via the media key VK_MEDIA_NEXT_TRACK (existing SendInput path)."""
+    return _send_input_key(VK_MEDIA_NEXT_TRACK)
+
+
+# D-103: set_shuffle/set_loop are intentionally NOT implemented here - the SMTC/
+# media-key path exposes no client shuffle/loop control, so the listener answers
+# ok:false with code "unsupported_platform" (D-028 pattern).
+
+
 def open_uri(uri: str) -> bool:
     """MOD-370: no MPRIS on Windows - the listener hands the URI to the client
     process directly (best effort, opens the view); returns False so the

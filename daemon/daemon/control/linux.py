@@ -485,6 +485,103 @@ def toggle() -> bool:
     return _safe(lambda: _mpris_call("PlayPause") or True, False)
 
 
+def next() -> bool:
+    """D-103: MPRIS org.mpris.MediaPlayer2.Player.Next via the existing chain
+    ("Next" is already in _CONTROL_METHODS, so the CLI fallback drives it too)."""
+    return _safe(lambda: _mpris_call("Next") or True, False)
+
+
+def _mpris_set_property_pydbus(prop: str, value) -> object:
+    from pydbus import SessionBus
+
+    bus = SessionBus()
+    proxy = bus.get(MPRIS_NAME, MPRIS_PATH)
+    iface = proxy[MPRIS_IFACE]
+    setattr(iface, prop, value)  # writable MPRIS properties set via Properties.Set
+    return True
+
+
+def _mpris_set_property_dbuspython(prop: str, value) -> object:
+    bus = dbus.SessionBus()
+    obj = bus.get_object(MPRIS_NAME, MPRIS_PATH)
+    props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+    if isinstance(value, bool):
+        props.Set(MPRIS_IFACE, prop, dbus.Boolean(value))
+    else:
+        props.Set(MPRIS_IFACE, prop, dbus.String(str(value)))
+    return True
+
+
+def _cli_set_property_stages(prop: str, sig: str, value_text: str):
+    """D-103: org.freedesktop.DBus.Properties.Set(iface, prop, variant) per CLI tool.
+    sig/value_text: "b" "true"|"false" for Shuffle, "s" "'Playlist'" for LoopStatus."""
+    return (
+        ("busctl", ("busctl", "--user", "set-property", MPRIS_NAME, MPRIS_PATH, MPRIS_IFACE, prop, sig, value_text)),
+        ("gdbus", ("gdbus", "call", "--session", "--dest", MPRIS_NAME, "--object-path", MPRIS_PATH, "--method", "org.freedesktop.DBus.Properties.Set", MPRIS_IFACE, prop, f"<{value_text}>")),
+        ("dbus-send", ("dbus-send", "--session", "--print-reply", f"--dest={MPRIS_NAME}", MPRIS_PATH, "org.freedesktop.DBus.Properties.Set", f"string:{MPRIS_IFACE}", f"string:{prop}", f"variant:{sig}:{value_text}")),
+    )
+
+
+def _mpris_set_property(prop: str, value) -> object:
+    """D-103: set a writable MPRIS property (Shuffle bool, LoopStatus string) via
+    the same runtime fallback chain as _mpris_call (pydbus -> dbus-python -> CLI);
+    the last working stage is sticky like in _mpris_call."""
+    global _sticky_mpris_stage
+    is_bool = isinstance(value, bool)
+    sig = "b" if is_bool else "s"
+    value_text = ("true" if value else "false") if is_bool else f"'{value}'"
+
+    def _cli():
+        for tool, cmd in _cli_set_property_stages(prop, sig, value_text):
+            if not shutil.which(tool):
+                _log_stage_skip(tool, "tool not installed")
+                continue
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            except Exception as exc:
+                _log_stage_skip(tool, f"{type(exc).__name__}: {exc}")
+                continue
+            if proc.returncode == 0:
+                return True
+            _log_stage_skip(tool, f"exit code {proc.returncode}")
+        raise RuntimeError(_no_binding_message())
+
+    stages: list[tuple[str, object]] = []
+    if _HAS_PYDBUS:
+        stages.append(("pydbus", lambda: _mpris_set_property_pydbus(prop, value)))
+    if _HAS_DBUS:
+        stages.append(("dbus-python", lambda: _mpris_set_property_dbuspython(prop, value)))
+    stages.append(("cli", _cli))
+    if _sticky_mpris_stage is not None:
+        stages.sort(key=lambda s: s[0] != _sticky_mpris_stage)
+    for stage, fn in stages:
+        try:
+            result = fn()
+        except Exception as exc:
+            _log_stage_failure(stage, f"{type(exc).__name__}: {exc}")
+            continue
+        _sticky_mpris_stage = stage
+        return result
+    raise RuntimeError(_no_binding_message())
+
+
+_LOOP_TO_MPRIS = {"off": "None", "track": "Track", "playlist": "Playlist"}  # D-103
+
+
+def set_shuffle(state: bool) -> bool:
+    """D-103: MPRIS Shuffle (read-write per the MPRIS spec) via Properties.Set."""
+    return _safe(lambda: bool(_mpris_set_property("Shuffle", bool(state))), False)
+
+
+def set_loop(mode: str) -> bool:
+    """D-103: MPRIS LoopStatus ("None"|"Track"|"Playlist") via Properties.Set;
+    app vocabulary "off"|"track"|"playlist" is mapped; unknown mode -> False."""
+    mpris = _LOOP_TO_MPRIS.get(str(mode))
+    if mpris is None:
+        return False
+    return _safe(lambda: bool(_mpris_set_property("LoopStatus", mpris)), False)
+
+
 def open_uri(uri: str) -> bool:
     """MOD-370: MPRIS org.mpris.MediaPlayer2.Player.OpenUri - the only documented
     local-client mechanism to load a URI without the Web API (pydbus -> dbus-python

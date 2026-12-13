@@ -207,6 +207,9 @@ class SpotifyApiMock:
             return httpx.Response(204)
         if path in ("/v1/me/player/next",) and method == "POST":
             return httpx.Response(204)
+        if path in ("/v1/me/player/shuffle", "/v1/me/player/repeat") and method == "PUT":
+            # D-103: Toggle Playback Shuffle / Set Repeat Mode return 204 per the docs
+            return httpx.Response(204)
         if path == "/v1/me/playlists" and method == "POST":
             self.snapshot_counter += 1
             return httpx.Response(201, json={"id": self.playlist_id, "snapshot_id": f"snap-{self.snapshot_counter}"})

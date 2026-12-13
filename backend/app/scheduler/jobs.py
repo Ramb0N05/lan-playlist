@@ -281,6 +281,55 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
                 await sync_event_playlist(db, spotify_client, event, admin_token)  # at most once per hour
 
 
+async def _maybe_auto_disable_shuffle(db: Session, spotify_client, playback_token: str, state: dict | None, daemon_playback: dict | None, now: datetime) -> None:
+    """D-103: when the global auto_disable_shuffle flag is on, disable an active
+    client shuffle detected this tick (Web API shuffle_state true or fresh daemon
+    playback.shuffle true). Daemon channel first (set_shuffle on the device with a
+    fresh heartbeat); only when that path is unavailable or answers ok:false the
+    Web API fallback runs (set_shuffle(false) with the playback token). Zero calls
+    when no shuffle is active. Each auto-disable is audit-logged with its channel.
+    Note: disabling plain shuffle does NOT end Smart Shuffle in the desktop client
+    (verified: community reports + the Web API docs expose no Smart-Shuffle toggle)."""
+    if (_get_setting(db, "auto_disable_shuffle") or "0") != "1":
+        return
+    web_shuffle = (state or {}).get("shuffle_state")
+    daemon_shuffle = (daemon_playback or {}).get("shuffle")
+    if web_shuffle is not True and daemon_shuffle is not True:
+        return  # steady state: no call at all
+    from ..services import audit as audit_svc
+    from ..services.playback import daemon_action, daemon_freshness_threshold_sec
+
+    device = db.execute(select(PlaybackDevice)).scalars().first()
+    if device is not None and device.last_seen and device.listener_address:
+        age = (now - parse_iso(device.last_seen)).total_seconds()
+        if age <= daemon_freshness_threshold_sec():
+            try:
+                result = await daemon_action(db, device.id, "set_shuffle", None, {"state": False})
+            except Exception as exc:
+                logger.warning("auto-disable shuffle via daemon failed: %s", exc)
+                result = {"ok": False}
+            if isinstance(result, dict) and result.get("ok"):
+                audit_svc.log_action(
+                    db, "playback_command",
+                    {"auto": True, "channel": "daemon", "action": "set_shuffle", "device_id": device.id, "args": {"state": False}},
+                    actor_user_id=None,
+                )
+                db.commit()
+                return
+    # fallback: Web API with the playback token
+    try:
+        await spotify_client.set_shuffle(playback_token, False)
+    except Exception as exc:
+        logger.warning("auto-disable shuffle via web api failed: %s", exc)
+        return
+    audit_svc.log_action(
+        db, "playback_command",
+        {"auto": True, "channel": "web_api", "action": "shuffle", "args": {"state": False}},
+        actor_user_id=None,
+    )
+    db.commit()
+
+
 def record_play_observation(
     db: Session,
     event_id: int,
@@ -417,6 +466,12 @@ async def watchdog_tick(
         logger.warning("playlist sync skipped: cooldown/throttle for family %s, %.0fs remaining", exc.family, remaining)
     except Exception as exc:
         logger.warning("playlist sync failed: %s", exc)
+
+    # D-103: auto-disable an active client shuffle when the global flag is on
+    try:
+        await _maybe_auto_disable_shuffle(db, spotify_client, token, state, _fresh_daemon_playback(db, now), now)
+    except Exception as exc:
+        logger.warning("auto-disable shuffle failed: %s", exc)
 
     _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
     db.commit()

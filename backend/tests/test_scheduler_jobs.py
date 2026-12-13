@@ -241,6 +241,7 @@ def test_spotify_client_endpoint_set_unchanged():
         "/v1/tracks/{id}", "/v1/search", "/v1/me/playlists", "/v1/playlists/{id}",
         "/v1/playlists/{id}/items", "/v1/me/player", "/v1/me/player/currently-playing",
         "/v1/me/player/play", "/v1/me/player/pause", "/v1/me/player/volume", "/v1/me/player/next",
+        "/v1/me/player/shuffle", "/v1/me/player/repeat",  # D-103, beyond ANF-155
     }
     assert endpoints == expected
 

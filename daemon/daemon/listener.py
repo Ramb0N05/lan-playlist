@@ -20,7 +20,11 @@ open_playlist (args {"playlist_uri": "spotify:playlist:{id}",
 "context_track_uri": "spotify:track:{first}?context=spotify:playlist:{id}"} - MOD-370: no Web API),
 client_start (args {"playlist_uri": ...}), client_restart,
 list_devices (response: device array with default marking),
-set_device (args {"device_id": "..."}).
+set_device (args {"device_id": "..."}),
+next (no args; MPRIS Next on Linux, media key on Windows),
+set_shuffle (args {"state": bool}; MPRIS Shuffle on Linux, unsupported_platform on Windows),
+set_loop (args {"mode": "off"|"track"|"playlist"}; MPRIS LoopStatus on Linux,
+unsupported_platform on Windows).
 """
 
 from __future__ import annotations
@@ -41,7 +45,15 @@ logger = logging.getLogger(__name__)
 ALLOWED_COMMANDS = {
     "play", "pause", "volume", "device_volume", "get_volume", "get_device_volume",
     "open_playlist", "client_start", "client_restart", "list_devices", "set_device",
+    # D-103: skip + client shuffle/loop control
+    "next", "set_shuffle", "set_loop",
 }
+
+
+def _unsupported_platform() -> dict:
+    """D-103 (D-028 pattern): the platform control module has no mechanism for
+    this command (e.g. Windows set_shuffle/set_loop) -> defined error."""
+    return {"ok": False, "error": {"code": "unsupported_platform", "message": "Auf dieser Plattform nicht unterst\u00fctzt"}}
 
 
 def _open_playlist(config, control, uri: str | None, context_track_uri: str | None = None) -> tuple[bool, str | None]:
@@ -120,6 +132,25 @@ def create_listener(config, control, devices) -> FastAPI:
                 ok = control.play()
             elif cmd == "pause":
                 ok = control.pause()
+            elif cmd == "next":
+                # D-103: MPRIS Next on Linux, media key on Windows; platforms without
+                # the method get the defined unsupported_platform error
+                fn = getattr(control, "next", None)
+                if fn is None:
+                    return _unsupported_platform()
+                ok = fn()
+            elif cmd == "set_shuffle":
+                # D-103: args {"state": bool} -> MPRIS Shuffle; Windows: unsupported
+                fn = getattr(control, "set_shuffle", None)
+                if fn is None:
+                    return _unsupported_platform()
+                ok = fn(bool(args.get("state", False)))
+            elif cmd == "set_loop":
+                # D-103: args {"mode": "off"|"track"|"playlist"} -> MPRIS LoopStatus
+                fn = getattr(control, "set_loop", None)
+                if fn is None:
+                    return _unsupported_platform()
+                ok = fn(str(args.get("mode", "off")))
             elif cmd in ("volume", "device_volume"):
                 fn = control.set_volume if cmd == "volume" else control.set_device_volume
                 result = fn(int(args.get("percent", 50)))
