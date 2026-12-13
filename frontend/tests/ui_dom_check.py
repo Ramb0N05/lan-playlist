@@ -647,10 +647,10 @@ def main() -> int:
                 rect = has(tid).rect
                 assert abs(rect["width"] - 32) < 0.6, f"{tid} width {rect['width']} != 32"
                 assert abs(rect["height"] - 32) < 0.6, f"{tid} height {rect['height']} != 32"
-            tops = {round(has(t).rect["top"], 1) for t in ("up-1", "down-1", "del-1", "unassign-1")}
+            tops = {round(has(t).rect["y"], 1) for t in ("up-1", "down-1", "del-1", "unassign-1")}
             assert len(tops) == 1, f"action buttons wrapped onto multiple lines: {tops}"
-            sel_top = round(has("assign-select-2").rect["top"], 1)
-            sel_tops = {round(has(t).rect["top"], 1) for t in ("up-2", "down-2", "del-2", "assign-2", "assign-select-2")}
+            sel_top = round(has("assign-select-2").rect["y"], 1)
+            sel_tops = {round(has(t).rect["y"], 1) for t in ("up-2", "down-2", "del-2", "assign-2", "assign-select-2")}
             assert len(sel_tops) == 1 and sel_top in sel_tops, f"dropdown not on the same line as the buttons: {sel_tops}"
             # the action cell itself must not wrap (scroll size == client size)
             td = driver.execute_script(
