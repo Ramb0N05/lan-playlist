@@ -135,7 +135,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     />
                   )}
                   {q.cover_url && (
-                    <img src={q.cover_url} alt="" className="h-8 w-8 rounded object-cover" data-testid={`cover-${q.position}`} />
+                    // MOD-398 (D-088): queue covers on the public page are 48x48 (h-12 w-12)
+                    <img src={q.cover_url} alt="" className="h-12 w-12 rounded object-cover" data-testid={`cover-${q.position}`} />
                   )}
                   <span className="relative">
                     {q.position}. {q.title} – {q.artist} ({formatDuration(q.duration_ms)})

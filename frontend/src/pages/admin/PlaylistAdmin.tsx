@@ -140,7 +140,8 @@ export function PlaylistAdmin() {
                 <td>{s.position}</td>
                 <td>
                   {s.cover_url && (
-                    <img src={s.cover_url} alt="" className="h-8 w-8 rounded object-cover" data-testid={`cover-${s.id}`} />
+                    // MOD-398 (D-088): admin playlist row covers are 48x48 (h-12 w-12)
+                    <img src={s.cover_url} alt="" className="h-12 w-12 rounded object-cover" data-testid={`cover-${s.id}`} />
                   )}
                 </td>
                 <td>{s.title}</td>

@@ -222,6 +222,11 @@ def main() -> int:
             link = has("playlist-link")
             assert "open.spotify.com/playlist/pl1" in link.get_attribute("href")
             assert has("copy-playlist-link")
+            # MOD-398 (D-088): queue covers on the public page are 48x48
+            qcov = has("cover-1")
+            assert "h-12 w-12 rounded object-cover" in (qcov.get_attribute("class") or "")
+            qrect = qcov.rect
+            assert abs(qrect["width"] - 48) < 0.6 and abs(qrect["height"] - 48) < 0.6, f"queue cover {qrect} != 48x48"
 
         check("public-home", c_public)
 
@@ -597,10 +602,12 @@ def main() -> int:
             assert has("playlist-admin")
             assert has("playlist-table")
             assert "Testlied" in driver.find_element(By.CSS_SELECTOR, "[data-testid='playlist-table']").text
-            # MOD-387: cover per row (same look as the public queue)
+            # MOD-387: cover per row; MOD-398 (D-088): 48x48 on the admin playlist page
             cov = has("cover-1")
-            assert "h-8 w-8 rounded object-cover" in (cov.get_attribute("class") or "")
+            assert "h-12 w-12 rounded object-cover" in (cov.get_attribute("class") or "")
             assert cov.get_attribute("src") == "http://img/t1"
+            crect = cov.rect
+            assert abs(crect["width"] - 48) < 0.6 and abs(crect["height"] - 48) < 0.6, f"row cover {crect} != 48x48"
             assert has("cover-2")
             # MOD-387: icon buttons with the old texts as tooltips; testids unchanged
             assert has("del-1").get_attribute("title") == "Entfernen"
