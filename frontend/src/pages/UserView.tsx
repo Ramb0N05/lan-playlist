@@ -122,8 +122,9 @@ export function UserView() {
                       {t.title} – {t.artist} ({formatDuration(t.duration_ms)})
                     </span>
                   </span>
-                  <Button onClick={() => submit.mutate({ spotify_track_id: t.id })} testId={`add-${t.id}`}>
-                    Hinzufügen
+                  {/* MOD-397 (D-087): already contained -> disabled "In Playlist" */}
+                  <Button onClick={() => submit.mutate({ spotify_track_id: t.id })} disabled={t.in_playlist} testId={`add-${t.id}`}>
+                    {t.in_playlist ? "In Playlist" : "Hinzufügen"}
                   </Button>
                 </li>
               ))}

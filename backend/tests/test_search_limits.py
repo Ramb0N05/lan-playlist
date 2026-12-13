@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -156,3 +156,55 @@ def test_rate_limit_zero_disables_limit(sclient, monkeypatch):
         r = client.get(f"/api/search?q=vie{i}")
         assert r.status_code == 200
     assert fake.search_calls == 20
+
+
+def test_in_playlist_flag_true_for_song_in_active_event(sclient, sdb):
+    """MOD-397 (D-087): a Song row (privileged included) in the active event marks the
+    matching search item in_playlist=true; others stay false."""
+    from app.models import Song
+
+    event = sdb.execute(select(Event).where(Event.status == "active")).scalars().first()
+    sdb.add(Song(event_id=event.id, spotify_track_id="t1", title="Song", artist="A", duration_ms=1000,
+                 added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    sdb.commit()
+    client, fake = sclient
+    _login(client, "bob", "bob-password-123")
+    r = client.get("/api/search?q=egal")
+    assert r.status_code == 200
+    item = r.json()["items"][0]
+    assert item["id"] == "t1" and item["in_playlist"] is True
+
+
+def test_in_playlist_flag_fresh_on_cache_hit(sclient, sdb):
+    """MOD-397 (D-087): the flag is computed per request, not cached - after adding the
+    song, an identical (cached) query already reports in_playlist=true."""
+    from app.models import Song
+
+    client, fake = sclient
+    _login(client, "bob", "bob-password-123")
+    r1 = client.get("/api/search?q=cachetest")
+    assert r1.json()["items"][0]["in_playlist"] is False
+    assert fake.search_calls == 1
+    event = sdb.execute(select(Event).where(Event.status == "active")).scalars().first()
+    sdb.add(Song(event_id=event.id, spotify_track_id="t1", title="Song", artist="A", duration_ms=1000,
+                 added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    sdb.commit()
+    r2 = client.get("/api/search?q=cachetest")  # identical query -> server cache hit
+    assert fake.search_calls == 1
+    assert r2.json()["items"][0]["in_playlist"] is True
+
+
+def test_in_playlist_false_without_active_event(sclient, sdb):
+    """MOD-397 (D-087): without an active event every item reports in_playlist=false."""
+    from app.models import Song
+
+    event = sdb.execute(select(Event).where(Event.status == "active")).scalars().first()
+    sdb.add(Song(event_id=event.id, spotify_track_id="t1", title="Song", artist="A", duration_ms=1000,
+                 added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    event.status = "finished"
+    sdb.commit()
+    client, fake = sclient
+    _login(client, "bob", "bob-password-123")
+    r = client.get("/api/search?q=ohne-event")
+    assert r.status_code == 200
+    assert r.json()["items"][0]["in_playlist"] is False

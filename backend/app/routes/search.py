@@ -65,7 +65,10 @@ def _cache_put(key: tuple[str, int], ttl: float, payload: dict, now: float) -> N
         _search_cache.popitem(last=False)  # evict oldest
 
 
-def _map_result(result: dict, offset: int) -> dict:
+def _map_result(result: dict, offset: int, in_playlist_ids: set[str] | None = None) -> dict:
+    # MOD-397 (D-087): in_playlist is computed fresh per request against the Song
+    # table (never cached - the cache holds the raw Spotify result only)
+    in_playlist_ids = in_playlist_ids or set()
     items = [
         {
             "id": t["id"],
@@ -73,10 +76,27 @@ def _map_result(result: dict, offset: int) -> dict:
             "artist": ", ".join(a["name"] for a in t.get("artists", [])),
             "duration_ms": t["duration_ms"],
             "cover_url": (t.get("album", {}).get("images") or [{}])[-1].get("url"),
+            "in_playlist": t["id"] in in_playlist_ids,
         }
         for t in result.get("tracks", {}).get("items", [])
     ]
     return {"items": items, "total": result.get("tracks", {}).get("total", 0), "offset": offset, "limit": 10}
+
+
+def _in_playlist_track_ids(db: Session) -> set[str]:
+    """MOD-397 (D-087): one bulk query - spotify_track_ids of all songs of the active
+    event (privileged included); empty set without an active event."""
+    from sqlalchemy import select
+
+    from ..models import Event, Song
+
+    event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    if event is None:
+        return set()
+    return {
+        row[0]
+        for row in db.execute(select(Song.spotify_track_id).where(Song.event_id == event.id)).all()
+    }
 
 
 @router.get("/search")
@@ -86,12 +106,13 @@ async def search(q: str = Query(min_length=1), offset: int = Query(default=0, ge
     limit = settings.search_rate_limit_per_user_per_min
     if limit > 0:
         _check_search_rate_limit(user.id, limit, now)
+    in_playlist_ids = _in_playlist_track_ids(db)  # MOD-397: fresh per request, incl. cache hits
     cache_key = (q.strip().lower(), offset)
     cache_ttl = settings.search_cache_ttl_sec
     if cache_ttl > 0:
         cached = _cache_get(cache_key, now)
         if cached is not None:
-            return _map_result(cached, offset)
+            return _map_result(cached, offset, in_playlist_ids)
     token = await get_valid_token(db, "admin")
     if not token:
         raise HTTPException(503, {"error": {"code": "no_token", "message": "Kein Admin-Token vorhanden"}})
@@ -107,4 +128,4 @@ async def search(q: str = Query(min_length=1), offset: int = Query(default=0, ge
         raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
     if cache_ttl > 0:
         _cache_put(cache_key, cache_ttl, result, now)
-    return _map_result(result, offset)
+    return _map_result(result, offset, in_playlist_ids)

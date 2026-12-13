@@ -67,7 +67,7 @@ export interface Me {
 }
 
 export interface SearchResult {
-  items: { id: string; title: string; artist: string; duration_ms: number; cover_url: string | null }[];
+  items: { id: string; title: string; artist: string; duration_ms: number; cover_url: string | null; in_playlist: boolean }[]; // MOD-397: in_playlist from the backend
   total: number;
   offset: number;
   limit: number;

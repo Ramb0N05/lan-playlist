@@ -253,7 +253,7 @@ def main() -> int:
                   const q = sp.get('q') ?? '';
                   const offset = Number(sp.get('offset') ?? '0');
                   const items = [
-                    { id: 'r' + offset + 'a', title: 'Lied ' + q, artist: 'Band A', duration_ms: 200000, cover_url: 'http://img/' + 'r' + offset + 'a', in_playlist: false },
+                    { id: 'r' + offset + 'a', title: 'Lied ' + q, artist: 'Band A', duration_ms: 200000, cover_url: 'http://img/' + 'r' + offset + 'a', in_playlist: true },
                     { id: 'r' + offset + 'b', title: 'Song ' + q, artist: 'Band B', duration_ms: 180000, cover_url: null, in_playlist: false },
                   ];
                   return new Response(JSON.stringify({ items, total: 30, offset, limit: 10 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -510,6 +510,17 @@ def main() -> int:
             assert "search-cover-r10b" not in driver.page_source, "no cover img expected for null cover_url"
 
         check("search-covers-32x32", c_search_covers_32x32)
+
+        def c_search_in_playlist_button():
+            # MOD-397 (D-087): contained song -> disabled button labeled "In Playlist"
+            btn_in = has("add-r10a")
+            assert btn_in.text == "In Playlist"
+            assert btn_in.get_attribute("disabled"), "in-playlist button must be disabled"
+            btn_out = has("add-r10b")
+            assert btn_out.text == "Hinzufügen"
+            assert not btn_out.get_attribute("disabled")
+
+        check("search-in-playlist-button", c_search_in_playlist_button)
 
         # --- login as admin -> AdminUI (ANF-070..084) ---
         driver.get(BACKEND_URL)
