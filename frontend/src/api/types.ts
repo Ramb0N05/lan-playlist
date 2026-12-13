@@ -135,12 +135,19 @@ export interface MonitoringStatus {
 
 export interface LiveStats {
   event_id: number;
+  api_calls_hour: { current: number; previous: number; current_by_family: Record<string, number> };
   total_songs: number;
   total_duration_ms: number;
   per_user: { username: string; songs: number; total_ms: number }[];
   top_songs: { title: string; count: number }[];
   adds_per_day: Record<string, number>;
   budgets: { user_id: number; username: string; day_index: number; budget_remaining_sec: number; bonus_sec: number; gaming_done: boolean; bonus_claimed: boolean }[];
+}
+
+export interface ApiCallsDay {
+  day: string;
+  days: string[];
+  minutes: { minute: string; counts: Record<string, number> }[];
 }
 
 export interface LogEntry {

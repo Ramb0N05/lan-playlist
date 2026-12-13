@@ -1138,6 +1138,10 @@ def main() -> int:
         def c_stats():
             assert has("stats-admin")
             assert has("export-csv") and has("export-json")
+            # WP-5 (D-083): API-call curve with day select + hourly counter
+            assert has("api-calls-chart")
+            assert has("api-calls-day-select")
+            assert has("api-calls-hour-counter")
 
         check("admin-stats", c_stats)
 

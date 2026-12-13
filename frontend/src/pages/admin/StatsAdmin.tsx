@@ -1,15 +1,39 @@
 // ANF-083, ANF-084, ANF-140: live statistics with charts + export buttons.
+// WP-5 (D-083): API-call minute curve with day selection (on demand) + hourly counter.
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { usePollingQuery } from "../../hooks/polling";
-import type { LiveStats } from "../../api/types";
+import { api } from "../../api/client";
+import type { ApiCallsDay, LiveStats } from "../../api/types";
 import { Card, formatDuration, formatSec } from "../../components/ui";
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
+const FAMILY_COLORS: Record<string, string> = {
+  playlists: "#10b981",
+  search: "#6366f1",
+  player: "#f59e0b",
+  tracks: "#ec4899",
+  me: "#8b5cf6",
+  other: "#9ca3af",
+};
 
 export function StatsAdmin() {
   const stats = usePollingQuery<LiveStats>(["live-stats"], "/api/admin/stats/live");
   const s = stats.data;
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  // on demand: no polling for the curve, only refetch when the day changes
+  const apiCalls = useQuery<ApiCallsDay>({
+    queryKey: ["api-calls", selectedDay ?? "default"],
+    queryFn: () => api.get<ApiCallsDay>(`/api/admin/stats/api-calls${selectedDay ? `?day=${selectedDay}` : ""}`),
+    refetchOnWindowFocus: false,
+  });
+  const dayData = apiCalls.data;
+  const effectiveDay = selectedDay ?? dayData?.day ?? null;
 
   const chartData = (s?.per_user ?? []).map((u) => ({ name: u.username, Minuten: Math.round(u.total_ms / 60000) }));
-  const dayData = Object.entries(s?.adds_per_day ?? {}).map(([day, count]) => ({ Tag: day, Zugaben: count }));
+  const addsPerDay = Object.entries(s?.adds_per_day ?? {}).map(([day, count]) => ({ Tag: day, Zugaben: count }));
+  const families = Array.from(new Set((dayData?.minutes ?? []).flatMap((m) => Object.keys(m.counts))));
+  const minuteData = (dayData?.minutes ?? []).map((m) => ({ minute: m.minute, ...m.counts }));
 
   return (
     <div className="space-y-4" data-testid="stats-admin">
@@ -43,6 +67,43 @@ export function StatsAdmin() {
         </table>
       </Card>
       <Card>
+        <h2 className="mb-2 text-lg font-semibold">API-Calls (aktuelle Stunde)</h2>
+        <div className="text-sm" data-testid="api-calls-hour-counter">
+          {s?.api_calls_hour?.current ?? 0} Calls (vorherige Stunde: {s?.api_calls_hour?.previous ?? 0})
+        </div>
+      </Card>
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">API-Calls je Minute</h2>
+        <div className="mb-2 flex items-center gap-2 text-sm">
+          <label htmlFor="api-calls-day-select">Tag:</label>
+          <select
+            id="api-calls-day-select"
+            className="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-sm"
+            data-testid="api-calls-day-select"
+            value={effectiveDay ?? ""}
+            onChange={(e) => setSelectedDay(e.target.value)}
+          >
+            {(dayData?.days ?? []).map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="h-64" data-testid="api-calls-chart">
+          <ResponsiveContainer>
+            <LineChart data={minuteData}>
+              <XAxis dataKey="minute" interval={119} tick={{ fontSize: 10 }} />
+              <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+              <Tooltip />
+              {families.map((f) => (
+                <Line key={f} type="monotone" dataKey={f} stroke={FAMILY_COLORS[f] ?? "#9ca3af"} dot={false} isAnimationActive={false} />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </Card>
+      <Card>
         <h2 className="mb-2 text-lg font-semibold">Verbrauch je Nutzer (Minuten)</h2>
         <div className="h-48" data-testid="chart-users">
           <ResponsiveContainer>
@@ -59,7 +120,7 @@ export function StatsAdmin() {
         <h2 className="mb-2 text-lg font-semibold">Zugaben je Tag</h2>
         <div className="h-48" data-testid="chart-days">
           <ResponsiveContainer>
-            <BarChart data={dayData}>
+            <BarChart data={addsPerDay}>
               <XAxis dataKey="Tag" />
               <YAxis />
               <Tooltip />
