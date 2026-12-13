@@ -160,13 +160,16 @@ export function PlaylistAdmin() {
                     </>
                   )}
                 </td>
-                <td className="flex flex-wrap gap-2 py-2">
-                  <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(1, s.position - 1) })} testId={`up-${s.id}`}>
+                {/* MOD-395 (D-085): no flex-wrap - actions and the user dropdown stay on one line;
+                    all action buttons are exactly 32x32 px (IconBtn fixed h-8 w-8) */}
+                <td className="whitespace-nowrap py-2">
+                  <div className="flex items-center gap-2">
+                  <IconBtn testId={`up-${s.id}`} title="Nach oben" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(1, s.position - 1) })}>
                     ↑
-                  </Button>
-                  <Button variant="ghost" onClick={() => reorder.mutate({ song_id: s.id, new_position: s.position + 1 })} testId={`down-${s.id}`}>
+                  </IconBtn>
+                  <IconBtn testId={`down-${s.id}`} title="Nach unten" onClick={() => reorder.mutate({ song_id: s.id, new_position: s.position + 1 })}>
                     ↓
-                  </Button>
+                  </IconBtn>
                   {/* MOD-387: action buttons as icons with tooltip (old text as title) */}
                   <IconBtn testId={`del-${s.id}`} title="Entfernen" danger onClick={() => removeSong.mutate(s.id)}>
                     🗑
@@ -199,6 +202,7 @@ export function PlaylistAdmin() {
                       ❌
                     </IconBtn>
                   )}
+                  </div>
                 </td>
               </tr>
             ))}

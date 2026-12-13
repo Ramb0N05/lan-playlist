@@ -43,6 +43,8 @@ export function Button({
 }
 
 // MOD-387: shared icon button with title tooltip (pattern from UsersAdmin, now central)
+// MOD-395: fixed 32x32 px square (h-8 w-8 = 32 px on the 4 px grid) with centered
+// content, so all playlist action buttons share one exact size (D-085)
 export function IconBtn({ testId, title, onClick, danger, children, disabled }: {
   testId: string; title: string; onClick: () => void; danger?: boolean; children: ReactNode; disabled?: boolean;
 }) {
@@ -52,7 +54,7 @@ export function IconBtn({ testId, title, onClick, danger, children, disabled }: 
       disabled={disabled}
       title={title}
       data-testid={testId}
-      className={`rounded px-1.5 py-0.5 text-xs ${danger ? "bg-red-900/60 hover:bg-red-800" : "bg-neutral-800 hover:bg-neutral-700"} disabled:opacity-40`}
+      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-xs ${danger ? "bg-red-900/60 hover:bg-red-800" : "bg-neutral-800 hover:bg-neutral-700"} disabled:opacity-40`}
     >
       {children}
     </button>

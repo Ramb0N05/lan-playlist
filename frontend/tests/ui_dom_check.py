@@ -607,6 +607,33 @@ def main() -> int:
 
         check("admin-playlist", c_playlist)
 
+        def c_playlist_actions_32x32_single_row():
+            # MOD-395 (D-085): every action button measures exactly 32x32 px and the
+            # whole action cell (buttons + user dropdown) stays on one line without
+            # wrapping, even in a narrow viewport
+            driver.set_window_size(520, 2000)
+            time.sleep(0.6)
+            for tid in ("up-1", "down-1", "del-1", "unassign-1", "up-2", "down-2", "del-2", "assign-2"):
+                rect = has(tid).rect
+                assert abs(rect["width"] - 32) < 0.6, f"{tid} width {rect['width']} != 32"
+                assert abs(rect["height"] - 32) < 0.6, f"{tid} height {rect['height']} != 32"
+            tops = {round(has(t).rect["top"], 1) for t in ("up-1", "down-1", "del-1", "unassign-1")}
+            assert len(tops) == 1, f"action buttons wrapped onto multiple lines: {tops}"
+            sel_top = round(has("assign-select-2").rect["top"], 1)
+            sel_tops = {round(has(t).rect["top"], 1) for t in ("up-2", "down-2", "del-2", "assign-2", "assign-select-2")}
+            assert len(sel_tops) == 1 and sel_top in sel_tops, f"dropdown not on the same line as the buttons: {sel_tops}"
+            # the action cell itself must not wrap (scroll size == client size)
+            td = driver.execute_script(
+                "const b = document.querySelector(\"[data-testid='up-1']\");"
+                "const td = b.closest('td');"
+                "return {sw: td.scrollWidth, cw: td.clientWidth, sh: td.scrollHeight, ch: td.clientHeight};"
+            )
+            assert td["sw"] <= td["cw"] + 1 and td["sh"] <= td["ch"] + 1, f"action cell wraps: {td}"
+            driver.set_window_size(1280, 2000)
+            time.sleep(0.4)
+
+        check("admin-playlist-actions-32x32-single-row", c_playlist_actions_32x32_single_row)
+
         set_daemon_playback(True, 1000)  # fresh report: current track present even if the watchdog tick failed meanwhile
         set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
         has("tab-monitoring").click()
