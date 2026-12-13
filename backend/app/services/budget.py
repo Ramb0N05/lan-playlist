@@ -36,14 +36,20 @@ def get_state(db: Session, event_id: int, user_id: int, day_index: int) -> UserE
 
 
 def ensure_state(db: Session, event: Event, config: EventConfig, user_id: int, day_index: int) -> UserEventState:
-    """Get or create the user state for a day; new states start with the daily budget."""
+    """Get or create the user state for a day.
+
+    MOD-400 (D-090): with gaming_required=1 a NEW state starts at 0 (the daily budget
+    is only credited with the first confirmed gaming session of the day, see
+    gaming.confirm_gaming_session); with gaming_required=0 it starts with the full
+    daily budget as before."""
     state = get_state(db, event.id, user_id, day_index)
     if state is None:
+        initial_budget = 0 if config.gaming_required else daily_budget_sec(config, day_index)
         state = UserEventState(
             event_id=event.id,
             user_id=user_id,
             day_index=day_index,
-            budget_remaining_sec=daily_budget_sec(config, day_index),
+            budget_remaining_sec=initial_budget,
             bonus_sec=0,
             gaming_done=0,
             bonus_claimed=0,
@@ -73,7 +79,20 @@ def apply_reset(db: Session, event: Event, config: EventConfig, sunrise: Sunrise
             continue
         new_state = get_state(db, event.id, user.id, new_day)
         daily = daily_budget_sec(config, new_day)
-        if config.budget_reset_mode == "additive":
+        if config.gaming_required:
+            # MOD-400 (D-090): the daily budget is NOT credited at sunrise; it is granted
+            # with the first confirmed gaming session of the day. The reset mode decides
+            # what survives until then.
+            if config.budget_reset_mode == "additive":
+                budget = old.budget_remaining_sec
+                bonus = old.bonus_sec
+            elif config.budget_reset_mode == "hard_bonus_lost":
+                budget = 0
+                bonus = 0
+            else:  # hard_bonus_kept
+                budget = old.bonus_sec
+                bonus = old.bonus_sec
+        elif config.budget_reset_mode == "additive":
             # ANF-015(a): remaining budget kept, daily budget added; bonus stays inside budget
             budget = old.budget_remaining_sec + daily
             bonus = old.bonus_sec

@@ -80,3 +80,105 @@ def test_reset_hard_bonus_kept(db, event, user):
     day2 = db.execute(select(UserEventState).where(UserEventState.event_id == event.id, UserEventState.user_id == user.id, UserEventState.day_index == 2)).scalar_one()
     assert day2.budget_remaining_sec == 5 * 60 + 60
     assert day2.bonus_sec == 60
+
+
+# --- MOD-400 (D-090): gaming_required=1 -> daily budget only with the first confirmed session ---
+
+
+def _gaming_cfg(db, event, mode="additive"):
+    from app.models import EventConfig
+
+    cfg = db.get(EventConfig, event.id)
+    cfg.gaming_required = 1
+    cfg.budget_reset_mode = mode
+    db.commit()
+    return cfg
+
+
+def test_ensure_state_day1_zero_budget_when_gaming_required(db, event, user):
+    cfg = _gaming_cfg(db, event)
+    state = budget.ensure_state(db, event, cfg, user.id, 1)
+    assert state.budget_remaining_sec == 0  # no credit before the first gaming session
+    assert state.bonus_sec == 0
+
+
+def test_first_gaming_session_credits_daily_budget_once(db, event, user):
+    from app.services import gaming
+
+    cfg = _gaming_cfg(db, event)
+    result = gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    state = budget.get_state(db, event.id, user.id, 1)
+    assert state.gaming_done == 1
+    assert state.budget_remaining_sec == 10 * 60  # budget_day1_min, credited exactly once
+    assert result["confirmed"][0]["gaming_done"] is True
+    # second confirmation the same day: no double credit
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    assert budget.get_state(db, event.id, user.id, 1).budget_remaining_sec == 10 * 60
+
+
+def test_bonus_in_same_call_does_not_double_credit(db, event, user):
+    from app.services import gaming
+
+    cfg = _gaming_cfg(db, event)
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], 3, actor=user)  # bonus 3 min in range 2..5
+    state = budget.get_state(db, event.id, user.id, 1)
+    assert state.budget_remaining_sec == 10 * 60 + 3 * 60  # daily budget once + bonus
+    assert state.bonus_sec == 3 * 60 and state.bonus_claimed == 1
+
+
+def test_reset_with_gaming_required_carries_per_mode(db, event, user):
+    """No daily credit at sunrise; the reset mode decides the carried-over value."""
+    from app.services import gaming
+
+    for mode, expected_budget, expected_bonus in (
+        ("additive", 120, 60),
+        ("hard_bonus_lost", 0, 0),
+        ("hard_bonus_kept", 60, 60),
+    ):
+        cfg = _gaming_cfg(db, event, mode)
+        day1 = budget.ensure_state(db, event, cfg, user.id, 1)
+        # simulate a day-1 state as if a session had been confirmed and partially spent
+        day1.budget_remaining_sec = 120
+        day1.bonus_sec = 60
+        day1.gaming_done = 1
+        db.commit()
+        sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
+        db.add(sunrise)
+        db.commit()
+        budget.apply_reset(db, event, cfg, sunrise)
+        # apply_due_resets would persist this; gaming reads the day index from it
+        from app.models import AppSetting
+
+        row = db.get(AppSetting, f"sunrise_applied_{event.id}")
+        if row is None:
+            db.add(AppSetting(key=f"sunrise_applied_{event.id}", value="2"))
+        else:
+            row.value = "2"
+        db.commit()
+        day2 = db.execute(select(UserEventState).where(UserEventState.event_id == event.id, UserEventState.user_id == user.id, UserEventState.day_index == 2)).scalar_one()
+        assert day2.budget_remaining_sec == expected_budget, mode
+        assert day2.bonus_sec == expected_bonus, mode
+        assert day2.gaming_done == 0 and day2.bonus_claimed == 0
+        # day without a gaming session: value unchanged (no credit at all)
+        # first session of day 2 now credits the following-days budget
+        gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+        day2 = budget.get_state(db, event.id, user.id, 2)
+        assert day2.budget_remaining_sec == expected_budget + 5 * 60, mode
+        # cleanup for the next mode iteration
+        db.execute(__import__("sqlalchemy").delete(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 2))
+        db.execute(__import__("sqlalchemy").delete(UserEventState).where(UserEventState.event_id == event.id, UserEventState.day_index == 2))
+        db.commit()
+
+
+def test_gaming_required_zero_unchanged(db, event, user):
+    """gaming_required=0 keeps the old behavior: full budget at ensure_state and at reset."""
+    from app.models import EventConfig
+
+    cfg = db.get(EventConfig, event.id)
+    assert cfg.gaming_required == 0
+    state = budget.ensure_state(db, event, cfg, user.id, 1)
+    assert state.budget_remaining_sec == 10 * 60
+    from app.services import gaming
+
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    assert budget.get_state(db, event.id, user.id, 1).budget_remaining_sec == 10 * 60  # no extra credit

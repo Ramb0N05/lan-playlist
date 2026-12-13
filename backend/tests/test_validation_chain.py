@@ -84,7 +84,13 @@ def test_gaming_required_blocks(db, event, user):
     with pytest.raises(ChainViolation) as exc:
         run_chain(db, ctx)
     assert exc.value.step == "gaming_required"
-    ctx.state.gaming_done = 1
+    # MOD-400 (D-090): with gaming_required=1 the budget exists only after the first
+    # confirmed gaming session - use the real path, not a hand-set flag
+    from app.services import gaming
+
+    gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
+    ctx = _ctx(db, event, user)
+    assert ctx.state.gaming_done == 1 and ctx.state.budget_remaining_sec == 10 * 60
     run_chain(db, ctx)
 
 
