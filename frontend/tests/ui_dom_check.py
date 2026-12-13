@@ -259,6 +259,34 @@ def main() -> int:
 
         check("queue-progress-animation", c_queue_progress_animation)
 
+        def c_queue_rows_three_lines():
+            # D-108: every queue row renders exactly three text lines next to the cover
+            item1 = has("queue-item-1")
+            lines1 = item1.find_elements(By.XPATH, "./span[contains(@class,'relative')]/div")
+            assert len(lines1) == 3, f"queue-item-1 must have 3 lines, got {len(lines1)}"
+            assert lines1[0].text == "1. Testlied", repr(lines1[0].text)
+            assert lines1[1].text == "K\u00fcnstler", repr(lines1[1].text)
+            # current row: duration slot carries the interpolated "m:ss von m:ss" inside queue-progress-1
+            qp = has("queue-progress-1")
+            assert re.fullmatch(r"\d+:\d{2} von 3:20", qp.text), f"queue-progress-1 text: {qp.text!r}"
+            assert qp.text in lines1[2].text
+            assert " - bob" in lines1[2].text, repr(lines1[2].text)  # "{duration} - {user}"
+            assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
+            # non-current privileged row: plain m:ss duration, " - ", Privileged badge in the user slot
+            item2 = has("queue-item-2")
+            lines2 = item2.find_elements(By.XPATH, "./span[contains(@class,'relative')]/div")
+            assert len(lines2) == 3, f"queue-item-2 must have 3 lines, got {len(lines2)}"
+            assert lines2[0].text == "2. Adminsong", repr(lines2[0].text)
+            assert lines2[1].text == "Admin-Band", repr(lines2[1].text)
+            assert lines2[2].text.startswith("3:00 - "), repr(lines2[2].text)
+            assert has("privileged-badge-2")
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-progress-2']")
+            # cover still left of the text block, spanning all lines
+            cov = has("cover-1")
+            assert "h-12 w-12" in (cov.get_attribute("class") or "")
+
+        check("queue-rows-three-lines", c_queue_rows_three_lines)
+
         # count /api/public/status requests from here on (PLA-031/052); MOD-378: the hook can
         # override queue_state in status responses (public + monitoring) to test the hint
         # rendering for ok/null/garbage/concrete states; MOD-379: capture Blob downloads

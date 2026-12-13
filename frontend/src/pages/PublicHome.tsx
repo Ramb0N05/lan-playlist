@@ -169,30 +169,38 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     // MOD-398 (D-088): queue covers on the public page are 48x48 (h-12 w-12)
                     <img src={q.cover_url} alt="" className="h-12 w-12 rounded object-cover" data-testid={`cover-${q.position}`} />
                   )}
-                  <span className="relative">
-                    {q.position}. {q.title} – {q.artist} ({formatDuration(q.duration_ms)})
-                    {q.privileged ? (
-                      <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
-                        Privileged
-                      </span>
-                    ) : (
-                      q.added_by && (
-                        <>
-                          {" – "}
-                          {q.added_by}
-                          {q.added_by_role && q.added_by_role !== s.default_role && (
-                            <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
-                              {q.added_by_role}
-                            </span>
-                          )}
-                        </>
-                      )
-                    )}
-                    {isCurrent && (
-                      <span className="ml-1" data-testid={`queue-progress-${q.position}`}>
-                        ({formatDuration(progressMs)} von {formatDuration(s.current!.duration_ms)})
-                      </span>
-                    )}
+                  {/* D-108: three text lines next to the cover (cover spans all lines);
+                      all three lines always render so row heights stay stable */}
+                  <span className="relative min-w-0 flex-1">
+                    <div>{q.position}. {q.title}</div>
+                    <div>{q.artist}</div>
+                    <div>
+                      {isCurrent ? (
+                        // current row: the duration slot carries the interpolated "m:ss von m:ss"
+                        <span data-testid={`queue-progress-${q.position}`}>
+                          {formatDuration(progressMs)} von {formatDuration(s.current!.duration_ms)}
+                        </span>
+                      ) : (
+                        formatDuration(q.duration_ms)
+                      )}
+                      {" - "}
+                      {q.privileged ? (
+                        <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
+                          Privileged
+                        </span>
+                      ) : (
+                        q.added_by && (
+                          <>
+                            {q.added_by}
+                            {q.added_by_role && q.added_by_role !== s.default_role && (
+                              <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
+                                {q.added_by_role}
+                              </span>
+                            )}
+                          </>
+                        )
+                      )}
+                    </div>
                   </span>
                 </li>
               );
