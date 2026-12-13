@@ -59,6 +59,8 @@ class SpotifyApiMock:
         playlist_items: list[dict] | None = None,
         search_tracks: list[dict] | None = None,
         playback_playing: bool = False,
+        shuffle_state: bool = False,
+        repeat_state: str = "off",
         rate_limit_after_calls: int | None = None,
         retry_after_s: int = 5,
         quota_after_calls: int | None = None,
@@ -68,6 +70,8 @@ class SpotifyApiMock:
         self.playlist_items = list(playlist_items or [])
         self.search_tracks = list(search_tracks or [])
         self.playback_playing = playback_playing
+        self.shuffle_state = shuffle_state
+        self.repeat_state = repeat_state
         self.rate_limit_after_calls = rate_limit_after_calls
         self.retry_after_s = retry_after_s
         self.quota_after_calls = quota_after_calls
@@ -139,6 +143,8 @@ class SpotifyApiMock:
             current = self.playlist_items[0]["item"] if self.playlist_items else None
             return httpx.Response(200, json={
                 "is_playing": True,
+                "shuffle_state": self.shuffle_state,
+                "repeat_state": self.repeat_state,
                 "device": {"id": "dev1", "name": "Lautsprecher", "volume_percent": 80},
                 "context": {"uri": f"spotify:playlist:{self.playlist_id}"},
                 "item": current,

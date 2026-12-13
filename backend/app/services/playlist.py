@@ -105,6 +105,7 @@ async def add_song(
     snapshot = (response or {}).get("snapshot_id")
     if snapshot:
         _store_snapshot(db, event.id, snapshot)
+        _set_sync_pending(db, event.id)  # D-101: next tick reconciles once
     position = _next_position(db, event)
     song = Song(
         event_id=event.id,
@@ -211,6 +212,7 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
     new_snapshot = (response or {}).get("snapshot_id")
     if new_snapshot:
         _store_snapshot(db, event.id, new_snapshot)
+        _set_sync_pending(db, event.id)  # D-101
     if song.added_by_user_id is not None:
         from ..models import AppSetting
 
@@ -246,6 +248,7 @@ async def reorder_song(db: Session, spotify_client, event: Event, song: Song, ne
     new_snapshot = (response or {}).get("snapshot_id")
     if new_snapshot:
         _store_snapshot(db, event.id, new_snapshot)
+        _set_sync_pending(db, event.id)  # D-101
     song.position_in_playlist = new_position
     renumber_positions(db, event.id)
     audit.log_action(
@@ -315,6 +318,78 @@ def _store_snapshot(db: Session, event_id: int, snapshot_id: str) -> None:
         db.flush()  # make the new row visible to the next db.get even with autoflush=False
     else:
         row.value = snapshot_id
+
+
+# --- D-101: event-driven sync markers and playlist meta cache ---
+
+def _sync_pending_key(event_id: int) -> str:
+    return f"playlist_sync_pending_{event_id}"
+
+
+def _get_sync_pending(db: Session, event_id: int) -> bool:
+    """True when a successful write since the last reconcile asks for a sync (D-101)."""
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _sync_pending_key(event_id))
+    return bool(row and row.value == "1")
+
+
+def _set_sync_pending(db: Session, event_id: int) -> None:
+    """Mark the event playlist as dirty: the next watchdog tick runs one full
+    reconcile (multiple actions before the tick coalesce into this one sync)."""
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _sync_pending_key(event_id))
+    if row is None:
+        db.add(AppSetting(key=_sync_pending_key(event_id), value="1"))
+        db.flush()
+    else:
+        row.value = "1"
+
+
+def _clear_sync_pending(db: Session, event_id: int) -> None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _sync_pending_key(event_id))
+    if row is not None:
+        db.delete(row)
+
+
+def _playlist_meta_key(event_id: int) -> str:
+    return f"playlist_meta_{event_id}"
+
+
+def _store_playlist_meta(db: Session, event_id: int, meta: dict) -> None:
+    """Cache playlist name/public/total_tracks (JSON) so the admin playlist view
+    needs no Spotify call (D-101); written by every full sync."""
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _playlist_meta_key(event_id))
+    value = json.dumps(meta, ensure_ascii=False)
+    if row is None:
+        db.add(AppSetting(key=_playlist_meta_key(event_id), value=value))
+        db.flush()
+    else:
+        row.value = value
+
+
+def _get_playlist_meta(db: Session, event_id: int) -> dict | None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _playlist_meta_key(event_id))
+    if row is None:
+        return None
+    try:
+        meta = json.loads(row.value)
+    except ValueError:
+        return None
+    if not isinstance(meta, dict):
+        return None
+    return {
+        "name": meta.get("name"),
+        "public": meta.get("public"),
+        "total_tracks": meta.get("total_tracks"),
+    }
 
 
 async def ensure_playlist_synced(db: Session, spotify_client, event: Event, admin_token: str) -> dict:
@@ -459,6 +534,30 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     return {"synced": True, "added": added, "removed": removed, "total": len(spotify_order)}
 
 
+async def sync_event_playlist(db: Session, spotify_client, event: Event, admin_token: str) -> dict:
+    """D-101: full reconcile triggered by an event (pending flag, initial fill,
+    desync detection, manual endpoint). One GET /v1/playlists/{id} for the
+    snapshot + meta, then the paginated item reconcile; stores the new snapshot
+    and the playlist meta cache. Audit stays the playlist_sync pattern of
+    sync_playlist_from_spotify."""
+    if not admin_token:
+        return {"synced": False, "reason": "no admin token"}
+    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
+    snapshot = playlist.get("snapshot_id")
+    # MOD-377: items collection key is "items" today, legacy "tracks"
+    items_page = playlist.get("items") or playlist.get("tracks") or {}
+    _store_playlist_meta(db, event.id, {
+        "name": playlist.get("name"),
+        "public": playlist.get("public"),
+        "total_tracks": items_page.get("total"),
+    })
+    result = await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
+    if snapshot is not None:
+        _store_snapshot(db, event.id, snapshot)
+        db.commit()
+    return result
+
+
 # --- Shuffle (MOD-399, D-089) ---
 
 SHUFFLE_CHUNK_SIZE = 100  # Spotify limit: max 100 URIs per replace/add request
@@ -529,6 +628,7 @@ async def _transfer_shuffled_order(
             snapshot = (response or {}).get("snapshot_id")
             if snapshot:
                 _store_snapshot(db, event.id, snapshot)
+                _set_sync_pending(db, event.id)  # D-101: reconcile once after the transfer
     except SpotifyError as exc:
         # DB order stays shuffled; the marker carries the full target list + progress,
         # so the watchdog can finish the transfer without losing songs

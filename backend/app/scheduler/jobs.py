@@ -11,7 +11,7 @@ import logging
 import threading
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -171,6 +171,116 @@ def finish_elapsed_events(db: Session, now: datetime | None = None) -> list[int]
     return finished
 
 
+def _fresh_daemon_playback(db: Session, now: datetime) -> dict | None:
+    """D-101/D-103: the daemon's playback dict from the stored report, but only
+    when a title is present and the report is still fresh (same threshold as the
+    monitoring merge). DB-only, never calls Spotify."""
+    from ..services.playback import daemon_freshness_threshold_sec
+
+    device = db.execute(select(PlaybackDevice)).scalars().first()
+    if device is None or not device.last_seen or not device.last_report_json:
+        return None
+    try:
+        report = json.loads(device.last_report_json)
+    except Exception:
+        return None
+    playback = report.get("playback") or {}
+    if not playback.get("title"):
+        return None
+    age = (now - parse_iso(device.last_seen)).total_seconds()
+    if age > daemon_freshness_threshold_sec():
+        return None
+    return playback
+
+
+def _lowest_unplayed_position(db: Session, event_id: int) -> int | None:
+    """D-101 desync B: lowest position among songs without a PlayHistory row;
+    when every song was already played, the lowest position overall."""
+    songs = db.execute(
+        select(Song).where(Song.event_id == event_id).order_by(Song.position_in_playlist, Song.id)
+    ).scalars().all()
+    if not songs:
+        return None
+    played_ids = {
+        ph.song_id
+        for ph in db.execute(select(PlayHistory).where(PlayHistory.event_id == event_id)).scalars().all()
+    }
+    pool = [s for s in songs if s.id not in played_ids] or songs
+    return min(s.position_in_playlist for s in pool)
+
+
+async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, admin_token: str, state: dict | None, daemon_playback: dict | None, now: datetime) -> None:
+    """D-101: event-driven playlist sync decision for one watchdog tick. First
+    match wins, decided purely from DB + the already-fetched playback state:
+      1. shuffle_pending marker -> resume_pending_shuffle; afterwards case 2 runs
+         once when its flag is also set.
+      2. playlist_sync_pending_{event_id} == "1" (set by every successful write)
+         -> one full reconcile, store snapshot + meta, clear the flag.
+      3. event has no Song rows -> initial sync.
+      4. desync A: context is the event playlist and the playing track id has no
+         Song row -> full reconcile.
+      5. desync B: a track plays, context is the event playlist, shuffle inactive
+         (Web API shuffle_state == false and fresh daemon shuffle is not true),
+         and the playing track's Song position is not the lowest unplayed position
+         -> full reconcile, at most once per hour per event.
+    Otherwise this tick makes zero playlists-family calls."""
+    from ..services.playlist import (
+        _clear_sync_pending,
+        _get_shuffle_marker,
+        _get_sync_pending,
+        resume_pending_shuffle,
+        sync_event_playlist,
+    )
+
+    marker = _get_shuffle_marker(db, event.id)
+    if marker is not None:
+        await resume_pending_shuffle(db, spotify_client, event, admin_token)
+        if _get_sync_pending(db, event.id):
+            await sync_event_playlist(db, spotify_client, event, admin_token)
+            _clear_sync_pending(db, event.id)
+            db.commit()
+        return
+    if _get_sync_pending(db, event.id):
+        await sync_event_playlist(db, spotify_client, event, admin_token)
+        _clear_sync_pending(db, event.id)
+        db.commit()
+        return
+    song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
+    if song_count == 0:
+        await sync_event_playlist(db, spotify_client, event, admin_token)  # initial sync
+        return
+    state = state or {}
+    context = state.get("context") or {}
+    context_uri = context.get("uri")
+    playlist_uri = f"spotify:playlist:{event.active_playlist_id}"
+    current = state.get("item") or {}
+    track_id = current.get("id")
+    if context_uri == playlist_uri and track_id:
+        known = db.execute(
+            select(Song.id).where(Song.event_id == event.id, Song.spotify_track_id == track_id)
+        ).first() is not None
+        if not known:
+            await sync_event_playlist(db, spotify_client, event, admin_token)  # desync A
+            return
+        # desync B (order violation)
+        if not state.get("is_playing"):
+            return
+        web_shuffle = state.get("shuffle_state")
+        daemon_shuffle = (daemon_playback or {}).get("shuffle")
+        if web_shuffle is not False or daemon_shuffle is True:
+            return  # shuffle active: order heuristics do not apply
+        song = db.execute(
+            select(Song).where(Song.event_id == event.id, Song.spotify_track_id == track_id)
+        ).scalar_one_or_none()
+        lowest = _lowest_unplayed_position(db, event.id)
+        if song is not None and lowest is not None and song.position_in_playlist != lowest:
+            last = _get_setting(db, f"last_desync_sync_{event.id}")
+            if last is None or (now - parse_iso(last)).total_seconds() >= 3600:
+                _set_setting(db, f"last_desync_sync_{event.id}", to_iso(now))
+                db.commit()
+                await sync_event_playlist(db, spotify_client, event, admin_token)  # at most once per hour
+
+
 def record_play_observation(
     db: Session,
     event_id: int,
@@ -276,6 +386,9 @@ async def watchdog_tick(
 
     currently = state.get("item") if state else None
     if state is not None:
+        # D-101/D-102: shuffle/loop cost no extra call - they ride on GET /v1/me/player
+        result["shuffle_state"] = state.get("shuffle_state")
+        result["repeat_state"] = state.get("repeat_state")
         result["volume_percent"] = (state.get("device") or {}).get("volume_percent")
         result["active_device_id"] = (state.get("device") or {}).get("id")
         result["active_device_name"] = (state.get("device") or {}).get("name")
@@ -290,24 +403,14 @@ async def watchdog_tick(
         result["paused"] = not state.get("is_playing")
         if state.get("is_playing"):
             record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
-    # MOD-399 (D-089): a pending shuffle marker is handled BEFORE the snapshot-gated
-    # sync; while the marker exists the stored snapshot counts as valid, so the sync
-    # must not pull the intermediate Spotify state back into the DB
+    # D-101: playlist syncs are strictly event-driven - no unconditional
+    # playlists-family call per tick anymore (steady state = 0 such calls)
     try:
-        from ..services.playlist import ensure_playlist_synced, resume_pending_shuffle
-
         from ..services.playback import get_valid_token
 
         admin_token = await get_valid_token(db, "admin", spotify_client)
         if admin_token:
-            resumed = await resume_pending_shuffle(db, spotify_client, event, admin_token)
-            if not resumed:
-                await ensure_playlist_synced(db, spotify_client, event, admin_token)
-            else:
-                from ..services.playlist import _get_shuffle_marker
-
-                if _get_shuffle_marker(db, event.id) is None:
-                    await ensure_playlist_synced(db, spotify_client, event, admin_token)
+            await _evaluate_playlist_sync(db, spotify_client, event, admin_token, state, _fresh_daemon_playback(db, now), now)
     except (QuotaActiveError, QuotaExceededError, ThrottleActiveError) as exc:
         # MOD-380: log family + remaining seconds instead of the generic message
         remaining = exc.remaining if isinstance(exc, (QuotaActiveError, ThrottleActiveError)) else exc.retry_after

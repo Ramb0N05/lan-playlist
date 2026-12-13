@@ -23,13 +23,16 @@ def _active_event(db: Session) -> Event | None:
 
 @router.get("")
 async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.view"))):
+    """D-101: DB state only, instantly - no Spotify call on page view/poll.
+    Playlist meta (name/public/total_tracks) comes from the AppSetting cache
+    written by the last sync; null values when never synced."""
     event = _active_event(db)
     if event is None:
         return {"songs": [], "playlist_id": None, "auto_shuffle": False}
     from ..models import EventConfig
 
     config = db.get(EventConfig, event.id)
-    from ..services.playlist import sync_playlist_from_spotify
+    from ..services.playlist import _get_playlist_meta
 
     songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)).scalars().all()
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
@@ -41,19 +44,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
         default_role_name = default_role.name if default_role else "user"
     except Exception:
         default_role_name = "user"
-    client = SpotifyClient()
-    token = await get_valid_token(db, "admin")
-    playlist_info = {"name": None, "public": None, "total_tracks": None}
-    if token:
-        try:
-            playlist = await client.get_playlist(event.active_playlist_id, token)
-            # MOD-377: the items collection of the playlist object is "items" today, legacy "tracks"
-            items_page = playlist.get("items") or playlist.get("tracks") or {}
-            playlist_info = {"name": playlist.get("name"), "public": playlist.get("public"), "total_tracks": items_page.get("total")}
-            await sync_playlist_from_spotify(db, client, event, token)
-            songs = db.execute(select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)).scalars().all()
-        except Exception:
-            pass  # Spotify unreachable -> show DB state only
+    playlist_info = _get_playlist_meta(db, event.id) or {"name": None, "public": None, "total_tracks": None}
     # MOD-383: covers from the TrackCache + DB-only display fallback (same as public queue)
     from ..services.playlist import song_display_fields
 
@@ -77,6 +68,25 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
         "songs": song_rows,
         "auto_shuffle": bool(config.auto_shuffle) if config else False,  # MOD-399 (D-089)
     }
+
+
+@router.post("/sync")
+async def sync_playlist_now(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """D-101: manual full reconcile immediately (no waiting for a tick); stores
+    the new snapshot + playlist meta; audit stays the playlist_sync pattern."""
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    token = await get_valid_token(db, "admin")
+    if not token:
+        raise HTTPException(503, {"error": {"code": "no_token", "message": "Kein Admin-Token vorhanden"}})
+    from ..services.playlist import sync_event_playlist
+
+    try:
+        result = await sync_event_playlist(db, SpotifyClient(), event, token)
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
+    return result
 
 
 @router.post("/shuffle")
