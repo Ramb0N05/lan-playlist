@@ -253,8 +253,8 @@ def main() -> int:
                   const q = sp.get('q') ?? '';
                   const offset = Number(sp.get('offset') ?? '0');
                   const items = [
-                    { id: 'r' + offset + 'a', title: 'Lied ' + q, artist: 'Band A', duration_ms: 200000, cover_url: null },
-                    { id: 'r' + offset + 'b', title: 'Song ' + q, artist: 'Band B', duration_ms: 180000, cover_url: null },
+                    { id: 'r' + offset + 'a', title: 'Lied ' + q, artist: 'Band A', duration_ms: 200000, cover_url: 'http://img/' + 'r' + offset + 'a', in_playlist: false },
+                    { id: 'r' + offset + 'b', title: 'Song ' + q, artist: 'Band B', duration_ms: 180000, cover_url: null, in_playlist: false },
                   ];
                   return new Response(JSON.stringify({ items, total: 30, offset, limit: 10 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
                 }
@@ -498,6 +498,18 @@ def main() -> int:
             assert len(calls) == 2 and "q=abc" in calls[1] and "offset=10" in calls[1], f"pagination must fetch offset=10: {calls}"
 
         check("search-pagination-next-offset", c_search_pagination_fetches_next_offset)
+
+        def c_search_covers_32x32():
+            # MOD-396 (D-086): cover 32x32 left of the text when cover_url is set,
+            # no img element when it is null
+            cov = has("search-cover-r10a")
+            assert "h-8 w-8" in (cov.get_attribute("class") or "") and "shrink-0" in cov.get_attribute("class")
+            assert cov.get_attribute("src") == "http://img/r10a"
+            rect = cov.rect
+            assert abs(rect["width"] - 32) < 0.6 and abs(rect["height"] - 32) < 0.6
+            assert "search-cover-r10b" not in driver.page_source, "no cover img expected for null cover_url"
+
+        check("search-covers-32x32", c_search_covers_32x32)
 
         # --- login as admin -> AdminUI (ANF-070..084) ---
         driver.get(BACKEND_URL)

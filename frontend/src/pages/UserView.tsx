@@ -113,8 +113,14 @@ export function UserView() {
             <ul className="space-y-1 text-sm" data-testid="search-results">
               {search.data.items.map((t) => (
                 <li key={t.id} className="flex items-center justify-between gap-2">
-                  <span>
-                    {t.title} – {t.artist} ({formatDuration(t.duration_ms)})
+                  {/* MOD-396 (D-086): cover left of the text, same 32x32 pattern as the queue covers */}
+                  <span className="flex items-center gap-2">
+                    {t.cover_url && (
+                      <img src={t.cover_url} alt="" className="h-8 w-8 shrink-0 rounded object-cover" data-testid={`search-cover-${t.id}`} />
+                    )}
+                    <span>
+                      {t.title} – {t.artist} ({formatDuration(t.duration_ms)})
+                    </span>
                   </span>
                   <Button onClick={() => submit.mutate({ spotify_track_id: t.id })} testId={`add-${t.id}`}>
                     Hinzufügen
