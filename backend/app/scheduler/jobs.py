@@ -260,15 +260,16 @@ async def watchdog_tick(
         result["paused"] = not state.get("is_playing")
         if state.get("is_playing"):
             record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
-    # pick up external playlist changes (removals/reorders/new songs) every watchdog tick
+    # pick up external playlist changes (removals/reorders/new songs) every watchdog tick;
+    # snapshot-gated: an unchanged snapshot costs exactly one playlists call (WP-1)
     try:
-        from ..services.playlist import sync_playlist_from_spotify
+        from ..services.playlist import ensure_playlist_synced
 
         from ..services.playback import get_valid_token
 
         admin_token = await get_valid_token(db, "admin", spotify_client)
         if admin_token:
-            await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
+            await ensure_playlist_synced(db, spotify_client, event, admin_token)
     except (QuotaActiveError, QuotaExceededError) as exc:
         # MOD-380: log family + remaining seconds instead of the generic message
         remaining = exc.remaining if isinstance(exc, QuotaActiveError) else exc.retry_after

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Event, EventConfig, PlayHistory, Song, TrackCache, User, UserEventState, display_name_of
@@ -103,6 +103,8 @@ async def add_song(
 
     response = await spotify_client.add_items(event.active_playlist_id, [f"spotify:track:{track_id}"], admin_token)
     snapshot = (response or {}).get("snapshot_id")
+    if snapshot:
+        _store_snapshot(db, event.id, snapshot)
     position = await _next_position(db, spotify_client, event, admin_token)
     song = Song(
         event_id=event.id,
@@ -210,6 +212,9 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
     playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
     snapshot = playlist.get("snapshot_id")
     response = await spotify_client.remove_items(event.active_playlist_id, f"spotify:track:{song.spotify_track_id}", snapshot, admin_token)
+    new_snapshot = (response or {}).get("snapshot_id")
+    if new_snapshot:
+        _store_snapshot(db, event.id, new_snapshot)
     if song.added_by_user_id is not None:
         from ..models import AppSetting
 
@@ -241,6 +246,9 @@ async def reorder_song(db: Session, spotify_client, event: Event, song: Song, ne
         token=admin_token,
         snapshot_id=snapshot,
     )
+    new_snapshot = (response or {}).get("snapshot_id")
+    if new_snapshot:
+        _store_snapshot(db, event.id, new_snapshot)
     song.position_in_playlist = new_position
     renumber_positions(db, event.id)
     audit.log_action(
@@ -290,6 +298,47 @@ def renumber_positions(db: Session, event_id: int) -> None:
     for i, s in enumerate(songs, start=1):
         s.position_in_playlist = i
     db.flush()
+
+
+def _get_stored_snapshot(db: Session, event_id: int) -> str | None:
+    """Last known playlist snapshot_id persisted in AppSetting (WP-1)."""
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, f"playlist_snapshot_id_{event_id}")
+    return row.value if row else None
+
+
+def _store_snapshot(db: Session, event_id: int, snapshot_id: str) -> None:
+    from ..models import AppSetting
+
+    key = f"playlist_snapshot_id_{event_id}"
+    row = db.get(AppSetting, key)
+    if row is None:
+        db.add(AppSetting(key=key, value=snapshot_id))
+    else:
+        row.value = snapshot_id
+
+
+async def ensure_playlist_synced(db: Session, spotify_client, event: Event, admin_token: str) -> dict:
+    """Snapshot-gated playlist sync: exactly one get_playlist call per invocation.
+
+    The paginated items are only loaded when the snapshot is missing from the
+    response, differs from the stored snapshot, or the event has no song rows
+    yet; an unchanged snapshot with existing songs skips the item fetch entirely.
+    """
+    if not admin_token:
+        return {"synced": False, "reason": "no admin token"}
+    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
+    snapshot = playlist.get("snapshot_id")
+    stored = _get_stored_snapshot(db, event.id)
+    song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
+    if snapshot is not None and snapshot == stored and song_count > 0:
+        return {"synced": True, "skipped": True, "snapshot_id": snapshot, "songs": song_count}
+    result = await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
+    if snapshot is not None:
+        _store_snapshot(db, event.id, snapshot)
+        db.commit()
+    return result
 
 
 async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, admin_token: str) -> dict:
