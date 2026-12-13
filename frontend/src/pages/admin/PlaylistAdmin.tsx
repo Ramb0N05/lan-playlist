@@ -1,13 +1,27 @@
 // ANF-075: playlist direct edit - list, remove, reorder, privileged add, assign/unassign.
-import { useState } from "react";
+// T5: mobile card per song below md, table from md on; square cover in a fixed 48x48 box;
+// the add row stacks vertically on phones; shuffle buttons live in their own row.
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
-import type { AdminUser, PlaylistView } from "../../api/types";
+import type { AdminSong, AdminUser, PlaylistView } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
+
+function useIsMobile() {
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return isMobile;
+}
 
 export function PlaylistAdmin() {
   const queryClient = useQueryClient();
+  const isMobile = useIsMobile();
   const view = usePollingQuery<PlaylistView>(["admin-playlist"], "/api/admin/playlist");
   const users = usePollingQuery<{ users: AdminUser[] }>(["admin-users"], "/api/admin/users");
   const [link, setLink] = useState("");
@@ -82,6 +96,72 @@ export function PlaylistAdmin() {
   });
 
   const p = view.data;
+
+  const songActions = (s: AdminSong) => (
+    <>
+      <IconBtn testId={`up-${s.id}`} title="Nach oben" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(1, s.position - 1) })}>
+        ↑
+      </IconBtn>
+      <IconBtn testId={`down-${s.id}`} title="Nach unten" onClick={() => reorder.mutate({ song_id: s.id, new_position: s.position + 1 })}>
+        ↓
+      </IconBtn>
+      {/* MOD-387: action buttons as icons with tooltip (old text as title) */}
+      <IconBtn testId={`del-${s.id}`} title="Entfernen" danger onClick={() => removeSong.mutate(s.id)}>
+        🗑
+      </IconBtn>
+      {s.privileged ? (
+        <>
+          <Select
+            value={assignUser[s.id] ?? ""}
+            onChange={(e) => setAssignUser({ ...assignUser, [s.id]: e.target.value })}
+            data-testid={`assign-select-${s.id}`}
+          >
+            <option value="">Nutzer zuordnen…</option>
+            {users.data?.users?.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.username}
+              </option>
+            ))}
+          </Select>
+          <IconBtn
+            testId={`assign-${s.id}`}
+            title="Zuordnen"
+            disabled={!assignUser[s.id]}
+            onClick={() => assign.mutate({ id: s.id, userId: Number(assignUser[s.id]) })}
+          >
+            👤
+          </IconBtn>
+        </>
+      ) : (
+        <IconBtn testId={`unassign-${s.id}`} title="Zuordnung aufheben" onClick={() => unassign.mutate(s.id)}>
+          ❌
+        </IconBtn>
+      )}
+    </>
+  );
+
+  const addedBy = (s: AdminSong) =>
+    s.privileged ? (
+      "privileged"
+    ) : (
+      <>
+        {s.added_by}
+        {s.added_by_role && s.added_by_role !== (p?.songs?.[0]?.default_role ?? "user") && (
+          <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-song-${s.id}`}>
+            {s.added_by_role}
+          </span>
+        )}
+      </>
+    );
+
+  const cover = (s: AdminSong) =>
+    s.cover_url ? (
+      // T5: the cover lives in a fixed square box so the cell can never squeeze it (48x48, D-088)
+      <div className="h-12 w-12 shrink-0">
+        <img src={s.cover_url} alt="" className="h-full w-full rounded object-cover" data-testid={`cover-${s.id}`} />
+      </div>
+    ) : null;
+
   return (
     <div className="space-y-4" data-testid="playlist-admin">
       <Card>
@@ -92,10 +172,22 @@ export function PlaylistAdmin() {
             {p.playlist.total_tracks ?? 0} Songs
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2">
-          <Input placeholder="Track-Link oder ID" value={link} onChange={(e) => setLink(e.target.value)} data-testid="admin-link" />
+        {/* T5: the add row stacks vertically on phones (inputs never wider than the display) */}
+        <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
+          <Input
+            placeholder="Track-Link oder ID"
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+            data-testid="admin-link"
+            className="w-full max-w-full md:w-auto"
+          />
           {/* MOD-367: exactly one select, always visible; the privileged option replaces the old checkbox */}
-          <Select value={assignedUser} onChange={(e) => setAssignedUser(e.target.value)} data-testid="add-user-select">
+          <Select
+            value={assignedUser}
+            onChange={(e) => setAssignedUser(e.target.value)}
+            data-testid="add-user-select"
+            className="w-full max-w-full md:w-auto"
+          >
             <option value="">Nutzer wählen…</option>
             {users.data?.users?.map((u) => (
               <option key={u.id} value={u.id}>
@@ -111,12 +203,15 @@ export function PlaylistAdmin() {
           >
             Hinzufügen
           </Button>
-          {/* MOD-399 (D-089): shuffle + auto-shuffle controls in the direct-edit card */}
-          <Button variant="ghost" onClick={() => shuffle.mutate()} disabled={shuffle.isPending} testId="shuffle-playlist">
+        </div>
+        {/* T5: shuffle buttons in their own row below the add row */}
+        <div className="mt-2 flex flex-wrap gap-2" data-testid="shuffle-row">
+          {/* T5: shuffle is emerald (primary); the toggle is emerald when An, neutral when Aus */}
+          <Button variant="primary" onClick={() => shuffle.mutate()} disabled={shuffle.isPending} testId="shuffle-playlist">
             Shuffle
           </Button>
           <Button
-            variant="ghost"
+            variant={p?.auto_shuffle ? "primary" : "ghost"}
             onClick={() => toggleAutoShuffle.mutate(!p?.auto_shuffle)}
             disabled={toggleAutoShuffle.isPending}
             testId="auto-shuffle-toggle"
@@ -134,6 +229,7 @@ export function PlaylistAdmin() {
                 value={overrideComment}
                 onChange={(e) => setOverrideComment(e.target.value)}
                 data-testid="add-override-comment"
+                className="w-full max-w-full md:w-auto"
               />
               <Button
                 variant="danger"
@@ -150,94 +246,65 @@ export function PlaylistAdmin() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Songs</h2>
-        <table className="w-full text-left text-sm" data-testid="playlist-table">
-          <thead>
-            <tr className="text-neutral-400">
-              <th>Pos</th>
-              <th>Cover</th>
-              <th>Titel</th>
-              <th>Interpret</th>
-              <th>Länge</th>
-              <th>Hinzugefügt von</th>
-              <th>Aktionen</th>
-            </tr>
-          </thead>
-          <tbody>
-            {p?.songs?.map((s, idx) => (
-              <tr key={s.id} data-testid={`song-row-${s.id}`} className="border-b border-neutral-800 last:border-0">
-                <td>{s.position}</td>
-                <td>
-                  {s.cover_url && (
-                    // MOD-398 (D-088): admin playlist row covers are 48x48 (h-12 w-12)
-                    <img src={s.cover_url} alt="" className="h-12 w-12 rounded object-cover" data-testid={`cover-${s.id}`} />
-                  )}
-                </td>
-                <td>{s.title}</td>
-                <td>{s.artist}</td>
-                <td>{formatDuration(s.duration_ms)}</td>
-                <td>
-                  {s.privileged ? (
-                    "privileged"
-                  ) : (
-                    <>
-                      {s.added_by}
-                      {s.added_by_role && s.added_by_role !== (p?.songs?.[0]?.default_role ?? "user") && (
-                        <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-song-${s.id}`}>
-                          {s.added_by_role}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </td>
-                {/* MOD-395 (D-085): no flex-wrap - actions and the user dropdown stay on one line;
-                    all action buttons are exactly 32x32 px (IconBtn fixed h-8 w-8) */}
-                <td className="whitespace-nowrap py-2">
-                  <div className="flex items-center gap-2">
-                  <IconBtn testId={`up-${s.id}`} title="Nach oben" onClick={() => reorder.mutate({ song_id: s.id, new_position: Math.max(1, s.position - 1) })}>
-                    ↑
-                  </IconBtn>
-                  <IconBtn testId={`down-${s.id}`} title="Nach unten" onClick={() => reorder.mutate({ song_id: s.id, new_position: s.position + 1 })}>
-                    ↓
-                  </IconBtn>
-                  {/* MOD-387: action buttons as icons with tooltip (old text as title) */}
-                  <IconBtn testId={`del-${s.id}`} title="Entfernen" danger onClick={() => removeSong.mutate(s.id)}>
-                    🗑
-                  </IconBtn>
-                  {s.privileged ? (
-                    <>
-                      <Select
-                        value={assignUser[s.id] ?? ""}
-                        onChange={(e) => setAssignUser({ ...assignUser, [s.id]: e.target.value })}
-                        data-testid={`assign-select-${s.id}`}
-                      >
-                        <option value="">Nutzer zuordnen…</option>
-                        {users.data?.users?.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.username}
-                          </option>
-                        ))}
-                      </Select>
-                      <IconBtn
-                        testId={`assign-${s.id}`}
-                        title="Zuordnen"
-                        disabled={!assignUser[s.id]}
-                        onClick={() => assign.mutate({ id: s.id, userId: Number(assignUser[s.id]) })}
-                      >
-                        👤
-                      </IconBtn>
-                    </>
-                  ) : (
-                    <IconBtn testId={`unassign-${s.id}`} title="Zuordnung aufheben" onClick={() => unassign.mutate(s.id)}>
-                      ❌
-                    </IconBtn>
-                  )}
+        {isMobile ? (
+          // T5: below md one card per song; all data-testids identical to the table variant
+          <div className="space-y-2" data-testid="playlist-cards">
+            {p?.songs?.map((s) => (
+              <div key={s.id} className="space-y-1 rounded-lg border border-neutral-800 p-2" data-testid={`song-row-${s.id}`}>
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 text-neutral-400">#{s.position}</span>
+                  {cover(s)}
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{s.title}</div>
+                    <div className="truncate text-sm text-neutral-400">{s.artist}</div>
                   </div>
-                </td>
-              </tr>
+                </div>
+                <div className="text-xs text-neutral-400">
+                  {formatDuration(s.duration_ms)} · Hinzugefügt von: {addedBy(s)}
+                </div>
+                {/* MOD-395 (D-085): actions stay on one line; T5 adds the wrapper testid for both variants */}
+                <div className="flex flex-wrap items-center gap-2" data-testid={`actions-${s.id}`}>
+                  {songActions(s)}
+                </div>
+              </div>
             ))}
-          </tbody>
-        </table>
-        <Input className="mt-2" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
+          </div>
+        ) : (
+          <table className="w-full text-left text-sm" data-testid="playlist-table">
+            <thead>
+              <tr className="text-neutral-400">
+                {/* T5: px-1.5 between all columns and py-0.5 vertical - also in the header row */}
+                <th className="px-1.5 py-0.5">Pos</th>
+                <th className="px-1.5 py-0.5">Cover</th>
+                <th className="px-1.5 py-0.5">Titel</th>
+                <th className="px-1.5 py-0.5">Interpret</th>
+                <th className="px-1.5 py-0.5">Länge</th>
+                <th className="px-1.5 py-0.5">Hinzugefügt von</th>
+                <th className="px-1.5 py-0.5">Aktionen</th>
+              </tr>
+            </thead>
+            <tbody>
+              {p?.songs?.map((s) => (
+                <tr key={s.id} data-testid={`song-row-${s.id}`} className="border-b border-neutral-800 last:border-0">
+                  <td className="px-1.5 py-0.5">{s.position}</td>
+                  <td className="px-1.5 py-0.5">{cover(s)}</td>
+                  <td className="px-1.5 py-0.5">{s.title}</td>
+                  <td className="px-1.5 py-0.5">{s.artist}</td>
+                  <td className="px-1.5 py-0.5">{formatDuration(s.duration_ms)}</td>
+                  <td className="px-1.5 py-0.5">{addedBy(s)}</td>
+                  {/* MOD-395 (D-085): no flex-wrap - actions and the user dropdown stay on one line;
+                      all action buttons are exactly 32x32 px (IconBtn fixed h-8 w-8); T5: py-0.5 per row */}
+                  <td className="whitespace-nowrap px-1.5 py-0.5">
+                    <div className="flex items-center gap-2" data-testid={`actions-${s.id}`}>
+                      {songActions(s)}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <Input className="mt-2 w-full max-w-full" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
       </Card>
     </div>
   );

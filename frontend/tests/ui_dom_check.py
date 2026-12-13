@@ -604,12 +604,19 @@ def main() -> int:
             assert has("playlist-admin")
             assert has("playlist-table")
             assert "Testlied" in driver.find_element(By.CSS_SELECTOR, "[data-testid='playlist-table']").text
-            # MOD-387: cover per row; MOD-398 (D-088): 48x48 on the admin playlist page
+            # MOD-387: cover per row; MOD-398 (D-088): 48x48 on the admin playlist page;
+            # T5: the img fills a fixed square h-12 w-12 box (h-full w-full object-cover)
             cov = has("cover-1")
-            assert "h-12 w-12 rounded object-cover" in (cov.get_attribute("class") or "")
+            assert "h-full w-full rounded object-cover" in (cov.get_attribute("class") or "")
             assert cov.get_attribute("src") == "http://img/t1"
             crect = cov.rect
             assert abs(crect["width"] - 48) < 0.6 and abs(crect["height"] - 48) < 0.6, f"row cover {crect} != 48x48"
+            box = driver.execute_script(
+                "const i = document.querySelector(\"[data-testid='cover-1']\"); const b = i.parentElement;"
+                "const r = b.getBoundingClientRect(); return {w: r.width, h: r.height, cls: b.className};"
+            )
+            assert "h-12 w-12" in box["cls"] and "shrink-0" in box["cls"], box
+            assert abs(box["w"] - 48) < 0.6 and abs(box["h"] - 48) < 0.6, f"cover box {box} != 48x48"
             assert has("cover-2")
             # MOD-387: icon buttons with the old texts as tooltips; testids unchanged
             assert has("del-1").get_attribute("title") == "Entfernen"
@@ -654,13 +661,14 @@ def main() -> int:
             sel_top = round(has("assign-select-2").rect["y"], 1)
             sel_tops = {round(has(t).rect["y"], 1) for t in ("up-2", "down-2", "del-2", "assign-2", "assign-select-2")}
             assert len(sel_tops) == 1 and sel_top in sel_tops, f"dropdown not on the same line as the buttons: {sel_tops}"
-            # the action cell itself must not wrap (scroll size == client size)
-            td = driver.execute_script(
+            # the action container itself must not wrap (scroll size == client size);
+            # T5: below md the actions live in the card variant (wrapper actions-{id}, no td)
+            box = driver.execute_script(
                 "const b = document.querySelector(\"[data-testid='up-1']\");"
-                "const td = b.closest('td');"
-                "return {sw: td.scrollWidth, cw: td.clientWidth, sh: td.scrollHeight, ch: td.clientHeight};"
+                "const wrap = b.closest(\"[data-testid='actions-1']\") || b.closest('td');"
+                "return {sw: wrap.scrollWidth, cw: wrap.clientWidth, sh: wrap.scrollHeight, ch: wrap.clientHeight};"
             )
-            assert td["sw"] <= td["cw"] + 1 and td["sh"] <= td["ch"] + 1, f"action cell wraps: {td}"
+            assert box["sw"] <= box["cw"] + 1 and box["sh"] <= box["ch"] + 1, f"action cell wraps: {box}"
             driver.set_window_size(1280, 2000)
             time.sleep(0.4)
 
@@ -670,16 +678,52 @@ def main() -> int:
             # MOD-399 (D-089): shuffle button + auto-shuffle toggle in the direct-edit
             # card; the toggle persists via the playlist polling and flips its label
             assert has("shuffle-playlist")
+            # T5: shuffle buttons in their own row below the add row; shuffle is emerald,
+            # the toggle is emerald when An and neutral when Aus
+            assert has("shuffle-row")
+            shuffle_row = has("shuffle-row")
+            assert shuffle_row.find_element(By.CSS_SELECTOR, "[data-testid='shuffle-playlist']")
+            assert "bg-emerald-600" in (has("shuffle-playlist").get_attribute("class") or "")
             tgl = has("auto-shuffle-toggle")
             assert tgl.text == "Auto-Shuffle: Aus", f"unexpected initial label: {tgl.text!r}"
+            assert "bg-neutral-800" in (tgl.get_attribute("class") or ""), "Aus must be neutral"
             tgl.click()
             time.sleep(1.2)
             assert has("auto-shuffle-toggle").text == "Auto-Shuffle: An", "toggle did not persist/flip"
+            assert "bg-emerald-600" in (has("auto-shuffle-toggle").get_attribute("class") or ""), "An must be emerald"
             has("auto-shuffle-toggle").click()
             time.sleep(1.2)
             assert has("auto-shuffle-toggle").text == "Auto-Shuffle: Aus", "toggle did not flip back"
+            assert "bg-neutral-800" in (has("auto-shuffle-toggle").get_attribute("class") or "")
 
         check("admin-playlist-shuffle-controls", c_playlist_shuffle_controls)
+
+        def c_playlist_mobile_390():
+            # T5: at 390px the song list renders as cards (no table), nothing overflows
+            # horizontally, and the add-row inputs never exceed the display width
+            driver.set_window_size(390, 1600)
+            time.sleep(0.8)
+            assert has("playlist-admin")
+            assert "playlist-table" not in driver.page_source, "table must not render below md"
+            assert has("playlist-cards")
+            for tid in ("song-row-1", "song-row-2", "cover-1", "up-1", "down-1", "del-1", "unassign-1", "assign-select-2", "assign-2"):
+                assert has(tid), f"{tid} missing in the card variant"
+            assert has("shuffle-playlist") and has("auto-shuffle-toggle")
+            ov = driver.execute_script(
+                "const d = document.documentElement; return {sw: d.scrollWidth, cw: d.clientWidth};"
+            )
+            assert ov["sw"] <= ov["cw"] + 1, f"horizontal overflow at 390px: {ov}"
+            for tid in ("admin-link", "add-user-select", "shuffle-playlist", "auto-shuffle-toggle", "override-comment"):
+                r = has(tid).rect
+                assert r["x"] >= -1 and r["x"] + r["width"] <= 391, f"{tid} exceeds the 390px viewport: {r}"
+            # stacked add row: link input above the select (flex-col below md)
+            assert has("admin-link").rect["y"] < has("add-user-select").rect["y"]
+            driver.set_window_size(1280, 2000)
+            time.sleep(0.6)
+            assert has("playlist-table"), "table must render again at md+"
+            assert "playlist-cards" not in driver.page_source
+
+        check("admin-playlist-mobile-390", c_playlist_mobile_390)
 
         set_daemon_playback(True, 1000)  # fresh report: current track present even if the watchdog tick failed meanwhile
         set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
