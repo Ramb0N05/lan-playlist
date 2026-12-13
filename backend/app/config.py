@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     watchdog_interval_sec: int = 60  # NFR-005 (clamped to >= 1s at scheduler setup)
     heartbeat_expected_interval_sec: int = 1  # NFR-006: daemon heartbeats every 1 s
 
+    # WP-3: local per-family rate guard, "family=limit" comma-separated, max calls
+    # per 60 s sliding window; families not named (or limit <= 0) are unlimited
+    family_rate_limits_per_min: str = "playlists=10"
+    # WP-4: per-user search limit per 60 s sliding window (0 disables)
+    search_rate_limit_per_user_per_min: int = 15
+    # WP-4: server-side cache TTL in seconds for identical search queries (0 disables)
+    search_cache_ttl_sec: int = 60
+
     database_url: str = "sqlite:///./data/app.db"
 
 

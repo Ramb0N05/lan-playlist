@@ -26,7 +26,7 @@ from ..models import (
 )
 from ..services import audit, budget
 from ..services.sunrise import sunrise_for_day
-from ..spotify.client import QuotaActiveError, QuotaExceededError
+from ..spotify.client import QuotaActiveError, QuotaExceededError, ThrottleActiveError
 from ..timeutil import parse_iso, to_iso, utcnow_iso
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,16 @@ async def watchdog_tick(
         _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
         db.commit()
         return result
+    except ThrottleActiveError as exc:
+        # WP-3 (D-081): local family rate limit -> same warning shape, no crash
+        minutes = max(1, round(exc.remaining / 60))
+        result["warnings"].append({
+            "code": "local_throttle",
+            "message": f"Lokales Rate-Limit für {exc.family} - pausiert für ca. {minutes} Min.",
+        })
+        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
+        db.commit()
+        return result
     except Exception as exc:
         result["warnings"].append({"code": "watchdog_error", "message": str(exc)})
         _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
@@ -270,10 +280,10 @@ async def watchdog_tick(
         admin_token = await get_valid_token(db, "admin", spotify_client)
         if admin_token:
             await ensure_playlist_synced(db, spotify_client, event, admin_token)
-    except (QuotaActiveError, QuotaExceededError) as exc:
+    except (QuotaActiveError, QuotaExceededError, ThrottleActiveError) as exc:
         # MOD-380: log family + remaining seconds instead of the generic message
-        remaining = exc.remaining if isinstance(exc, QuotaActiveError) else exc.retry_after
-        logger.warning("playlist sync skipped: quota cooldown for family %s, %.0fs remaining", exc.family, remaining)
+        remaining = exc.remaining if isinstance(exc, (QuotaActiveError, ThrottleActiveError)) else exc.retry_after
+        logger.warning("playlist sync skipped: cooldown/throttle for family %s, %.0fs remaining", exc.family, remaining)
     except Exception as exc:
         logger.warning("playlist sync failed: %s", exc)
 

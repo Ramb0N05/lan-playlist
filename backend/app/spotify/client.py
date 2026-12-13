@@ -34,6 +34,7 @@ from typing import Any
 import httpx
 
 from .quota import FALLBACK_COOLDOWN_SECONDS, cooldowns, endpoint_family
+from .throttle import family_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,20 @@ class QuotaActiveError(SpotifyError):
             f"Spotify quota cooldown active for {family}, {remaining:.0f}s remaining",
             status=429,
             code="quota_cooldown",
+        )
+        self.family = family
+        self.remaining = remaining
+
+
+class ThrottleActiveError(SpotifyError):
+    """WP-3 (D-081): the local per-family rate limit (sliding 60 s window) is
+    reached; raised without any network call, carries family and remaining seconds."""
+
+    def __init__(self, family: str, remaining: float):
+        super().__init__(
+            f"local rate limit active for {family}, {remaining:.0f}s remaining",
+            status=429,
+            code="local_throttle",
         )
         self.family = family
         self.remaining = remaining
@@ -172,6 +187,10 @@ class SpotifyClient:
         cooldown_left = cooldowns.remaining(family)
         if cooldown_left is not None:
             raise QuotaActiveError(family, cooldown_left)
+        # WP-3: local per-family rate guard right after the quota cooldown check
+        throttle_left = family_limiter.acquire(family)
+        if throttle_left is not None:
+            raise ThrottleActiveError(family, throttle_left)
         client = await self._client()
         url = f"{API_BASE}{path}"
         headers = {"Authorization": f"Bearer {token}"}
