@@ -246,6 +246,8 @@ export function PlaylistAdmin() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Songs</h2>
+        {/* D-104: the override comment sits directly under the heading, above the table and the mobile card list, full width */}
+        <Input className="mb-2 w-full max-w-full" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
         {isMobile ? (
           // T5: below md one card per song; all data-testids identical to the table variant
           <div className="space-y-2" data-testid="playlist-cards">
@@ -304,7 +306,6 @@ export function PlaylistAdmin() {
             </tbody>
           </table>
         )}
-        <Input className="mt-2 w-full max-w-full" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
       </Card>
     </div>
   );
