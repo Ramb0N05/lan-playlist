@@ -145,6 +145,23 @@ def test_add_song_adopts_snapshot_and_skips_refetch(db, event, user):
     assert client.get_items_calls == 0  # no refetch after own write
 
 
+def test_add_song_makes_no_get_playlist_call(db, event):
+    """WP-2 (D-080): _next_position is DB-only (song row count + 1); add_song
+    never calls get_playlist anymore."""
+    from app.models import EventConfig
+
+    class NoPlaylistClient(FakeClient):
+        async def get_playlist(self, playlist_id, token):
+            raise AssertionError("get_playlist must not be called by add_song (WP-2)")
+
+    client = NoPlaylistClient(items=[])
+    _add_song_row(db, event, "a" * 22)
+    config = db.get(EventConfig, event.id)
+    song = _run(add_song(db, client, event, config, "b" * 22, "tok", user=None))
+    assert song.position_in_playlist == 2  # 1 existing row + 1
+    assert client.add_calls == 1
+
+
 def test_remove_and_reorder_adopt_snapshot(db, event, user):
     client = FakeClient(snapshot="snap-1", items=[_item("a" * 22), _item("b" * 22)])
     song_a = _add_song_row(db, event, "a" * 22)

@@ -105,7 +105,7 @@ async def add_song(
     snapshot = (response or {}).get("snapshot_id")
     if snapshot:
         _store_snapshot(db, event.id, snapshot)
-    position = await _next_position(db, spotify_client, event, admin_token)
+    position = _next_position(db, event)
     song = Song(
         event_id=event.id,
         spotify_track_id=track_id,
@@ -167,16 +167,12 @@ def _playlist_entry_track(entry: dict) -> dict | None:
     return payload
 
 
-async def _next_position(db: Session, spotify_client, event: Event, admin_token: str) -> int:
-    # positions are stored 1-based in the app (ANF-043): the appended song is last
-    playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
-    # MOD-377: the items collection of the playlist object is "items" today,
-    # legacy "tracks" (deprecated); fall back to the /items total when neither is present
-    total = (playlist.get("items") or playlist.get("tracks") or {}).get("total")
-    if total is None:
-        page = await spotify_client.get_playlist_items(event.active_playlist_id, admin_token, limit=1)
-        total = page.get("total") or 0
-    return (total or 0) + 1
+def _next_position(db: Session, event: Event) -> int:
+    """WP-2: positions are stored 1-based in the app (ANF-043): the appended song
+    is last, so the next position is the number of existing song rows + 1 - no
+    Spotify API call needed."""
+    count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
+    return count + 1
 
 
 def _current_day_index(db: Session, event: Event) -> int:
