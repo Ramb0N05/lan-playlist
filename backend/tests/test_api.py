@@ -434,6 +434,8 @@ PERMISSION_CASES = [
     ("spotify.auth", "GET", "/api/admin/spotify/status", None),
     ("roles.manage", "GET", "/api/admin/roles", None),
     ("lockdown", "PUT", "/api/admin/lockdown", {"enabled": False}),
+    ("logs.backend.view", "GET", "/api/admin/logs/backend", None),  # D-106
+    ("logs.daemon.view", "GET", "/api/admin/logs/daemon", None),  # D-106
 ]
 
 
