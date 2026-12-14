@@ -226,8 +226,10 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
     Otherwise this tick makes zero playlists-family calls."""
     from ..services.playlist import (
         _clear_sync_pending,
+        _get_initial_sync_done,
         _get_shuffle_marker,
         _get_sync_pending,
+        _set_initial_sync_done,
         resume_pending_shuffle,
         sync_event_playlist,
     )
@@ -247,7 +249,10 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
         return
     song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
     if song_count == 0:
-        await sync_event_playlist(db, spotify_client, event, admin_token)  # initial sync
+        if not _get_initial_sync_done(db, event.id):
+            await sync_event_playlist(db, spotify_client, event, admin_token)  # initial sync, once per event
+            _set_initial_sync_done(db, event.id)
+            db.commit()
         return
     state = state or {}
     context = state.get("context") or {}

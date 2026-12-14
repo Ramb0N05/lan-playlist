@@ -355,6 +355,30 @@ def _clear_sync_pending(db: Session, event_id: int) -> None:
         db.delete(row)
 
 
+def _initial_sync_key(event_id: int) -> str:
+    return f"initial_sync_done_{event_id}"
+
+
+def _get_initial_sync_done(db: Session, event_id: int) -> bool:
+    """True once the initial playlist sync ran for the event (even when the playlist
+    stayed empty) - the initial sync must happen exactly once per event."""
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _initial_sync_key(event_id))
+    return bool(row and row.value == "1")
+
+
+def _set_initial_sync_done(db: Session, event_id: int) -> None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _initial_sync_key(event_id))
+    if row is None:
+        db.add(AppSetting(key=_initial_sync_key(event_id), value="1"))
+        db.flush()
+    else:
+        row.value = "1"
+
+
 def _playlist_meta_key(event_id: int) -> str:
     return f"playlist_meta_{event_id}"
 
@@ -407,7 +431,12 @@ async def ensure_playlist_synced(db: Session, spotify_client, event: Event, admi
     song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
     if snapshot is not None and snapshot == stored and song_count > 0:
         return {"synced": True, "skipped": True, "snapshot_id": snapshot, "songs": song_count}
+    if song_count == 0 and _get_initial_sync_done(db, event.id):
+        # initial sync already ran once for this event (playlist may legitimately stay empty)
+        return {"synced": True, "skipped": True, "snapshot_id": snapshot, "songs": 0}
     result = await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
+    if song_count == 0:
+        _set_initial_sync_done(db, event.id)
     if snapshot is not None:
         _store_snapshot(db, event.id, snapshot)
         db.commit()

@@ -230,6 +230,21 @@ def test_initial_sync_when_event_has_no_songs(db, event):
     assert len(songs) == 2  # initial fill happened
 
 
+def test_initial_sync_runs_exactly_once_for_empty_playlist(db, event):
+    """Block 3: empty playlist + two watchdog ticks -> exactly one sync_event_playlist
+    call and the initial_sync_done marker is set (no endless sync of an empty playlist)."""
+    from app.services.playlist import _get_initial_sync_done
+
+    _accounts(db)
+    client = TickClient(items=[])  # Spotify playlist is empty
+    client.state = _state(event, None, playing=False)
+    _tick(db, event, client)
+    assert client.playlist_calls == 1 and client.items_calls == 1  # one initial sync
+    assert _get_initial_sync_done(db, event.id) is True  # marker set even though playlist stayed empty
+    _tick(db, event, client)  # second tick: no further sync
+    assert client.playlist_calls == 1 and client.items_calls == 1
+
+
 # --- desync A: playing track unknown to the event, context = event playlist ---
 
 
