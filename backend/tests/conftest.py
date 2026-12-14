@@ -26,6 +26,8 @@ def _stub_immediate_watchdog_trigger(monkeypatch):
     from app.scheduler import jobs
 
     monkeypatch.setattr(jobs, "_watchdog_trigger_enabled", False)
+    # D-453: same for the waveform background fetch triggered by record_play_observation
+    monkeypatch.setattr(jobs, "_waveform_trigger_enabled", False)
 
 
 @pytest.fixture(autouse=True)

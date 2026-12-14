@@ -51,6 +51,7 @@ from app.models import (  # noqa: E402
     SpotifyAccount,
     SunriseTime,
     TrackCache,
+    TrackWaveform,
     User,
 )
 from app.services.playback import hash_token  # noqa: E402
@@ -92,6 +93,8 @@ def seed() -> None:
     # B4: seeded 300px variants so the lazy backfill has nothing to do (no Spotify call in UI tests, S-03)
     db.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/t1", cover_url_300="http://img/t1-300", fetched_at=to_iso(now)))
     db.add(TrackCache(spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, cover_url="http://img/t2", cover_url_300="http://img/t2-300", fetched_at=to_iso(now)))
+    # D-453: seeded waveform for t1 only (300 buckets); t2 gets the placeholder
+    db.add(TrackWaveform(spotify_track_id="t1", buckets=_json.dumps([(i * 7) % 256 for i in range(300)]), status="ok", last_attempt_at=to_iso(now), created_at=to_iso(now)))
     # B6 + E2: play history so the charts have entries; daemon-confirmed seconds make
     # the three t1 plays full (196/200 s = 0.98 exactly at the threshold) and the t2
     # play partial (10/180 s), so plays and partial-plays charts both render bars
@@ -862,6 +865,36 @@ def main() -> int:
 
         check("d446-song-detail-dialog", c_d446_song_detail_dialog)
 
+        # --- D-453: waveform background on queue cards (active with data, placeholder without) ---
+        def c_d453_waveforms():
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                time.sleep(0.25)
+            w1 = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                "return {cls: el ? el.className : null, rects: el ? el.querySelectorAll('rect').length : 0,"
+                " z: el ? getComputedStyle(el).zIndex : null, pos: el ? getComputedStyle(el).position : null};"
+            )
+            assert w1["cls"] and "waveform-active" in w1["cls"], f"D-453: t1 must render the real waveform: {w1}"
+            assert w1["rects"] == 300, f"D-453: 300 bucket bars expected: {w1}"
+            assert w1["pos"] == "absolute" and w1["z"] == "0", f"D-453: waveform must be an absolute background layer: {w1}"
+            w2 = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                "return {cls: el ? el.className : null, rects: el ? el.querySelectorAll('rect').length : 0};"
+            )
+            assert w2["cls"] and "waveform-placeholder" in w2["cls"] and "waveform-active" not in w2["cls"], f"D-453: t2 must render the flat placeholder: {w2}"
+            # readability: the text column stays above the waveform background
+            ztxt = driver.execute_script(
+                "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                "const txt = li.querySelector('span.relative.z-10');"
+                "return {found: !!txt, z: txt ? getComputedStyle(txt).zIndex : null};"
+            )
+            assert ztxt["found"] and ztxt["z"] == "10", f"D-453: text column must stay in front (z-10): {ztxt}"
+
+        check("d453-waveforms", c_d453_waveforms)
+
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()
         time.sleep(0.5)
@@ -903,6 +936,11 @@ def main() -> int:
             assert len(lines) == 3, f"E6: my-song card must have 3 lines: {len(lines)}"
             assert lines[0].text == "Testlied" and lines[1].text == "K\u00fcnstler", f"E6: lines: {[l.text for l in lines]}"
             assert re.search(r" \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}$", lines[2].text), f"E6: line 3 = duration \u00b7 timestamp, no user: {lines[2].text!r}"
+            # D-453: "Meine Songs" cards carry the waveform background too (t1 is seeded ok)
+            wcls = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='my-song-item-1-waveform']\"); return el ? el.className : null;"
+            )
+            assert wcls and "waveform-active" in wcls, f"D-453: my-song waveform must be active for seeded t1: {wcls!r}"
             assert "bob" not in lines[2].text, f"E6: no user line on my-songs: {lines[2].text!r}"
             # E6: seeded daemon playback is t1 (bob's own song) -> highlighted like the public queue
             assert has("my-song-progress-bar"), "E6: current own song must show the progress fill"

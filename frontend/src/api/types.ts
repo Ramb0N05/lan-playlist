@@ -59,7 +59,7 @@ export interface MeOverview {
   gaming_done: boolean;
   bonus_claimed: boolean;
   next_reset_ts: string | null;
-  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null; added_at: string | null }[]; // E6: added_at for the queue-style cards
+  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null; added_at: string | null; spotify_track_id: string }[]; // E6: added_at for the queue-style cards; D-453: waveform key
 }
 
 export interface Me {

@@ -21,7 +21,8 @@ Spotify endpoint may be called from anywhere in the codebase:
 
 (D-103: the last two are beyond the original ANF-155 whitelist - Toggle Playback
 Shuffle and Set Repeat Mode on Playback, both verified against
-developer.spotify.com.)
+developer.spotify.com. D-453: GET /v1/audio-analysis/{id} additionally feeds the
+per-song waveform.)
 
 All calls use a user token of the admin account (metadata/playlist) or the
 playback account (player control); client credentials are never used
@@ -253,6 +254,12 @@ class SpotifyClient:
 
     async def get_track(self, track_id: str, token: str) -> dict[str, Any]:
         return await self._request("GET", f"/tracks/{track_id}", token=token)
+
+    async def get_audio_analysis(self, track_id: str, token: str) -> dict[str, Any]:
+        """D-453: GET /v1/audio-analysis/{id} - sections/segments/beats/bars with
+        timestamps, duration and loudness (dB). Own family "audio_analysis", so a
+        QUOTA_EXCEEDED cooldown postpones the waveform fetch cleanly."""
+        return await self._request("GET", f"/audio-analysis/{track_id}", token=token)
 
     async def search_tracks(self, query: str, offset: int, token: str, limit: int = SEARCH_LIMIT_MAX) -> dict[str, Any]:
         limit = max(1, min(limit, SEARCH_LIMIT_MAX))

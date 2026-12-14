@@ -6,6 +6,29 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
 
+// D-453: flat placeholder wave (mid-height) when no waveform data exists yet
+const PLACEHOLDER_WAVE = 50;
+
+// Subtle waveform as a background over the whole card area (inset-0, behind the text,
+// low opacity - readability of the text is preserved). With data: 300 buckets as bars;
+// without data: one flat placeholder bar.
+function WaveformBackground({ buckets, testId }: { buckets?: number[] | null; testId: string }) {
+  const values = buckets && buckets.length ? buckets : null;
+  return (
+    <span
+      aria-hidden="true"
+      data-testid={testId}
+      className={`pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-25 ${values ? "waveform-active" : "waveform-placeholder"}`}
+    >
+      <svg viewBox="0 0 300 100" preserveAspectRatio="none" className="h-full w-full">
+        {values
+          ? values.map((v, i) => <rect key={i} x={i} y={100 - v} width={1} height={Math.max(1, v)} fill="currentColor" />)
+          : <rect x={0} y={100 - PLACEHOLDER_WAVE} width={300} height={PLACEHOLDER_WAVE} fill="currentColor" />}
+      </svg>
+    </span>
+  );
+}
+
 export interface QueueSongItem {
   position: number;
   title: string;
@@ -71,6 +94,7 @@ export function QueueSongCard({
   actions,
   testIds,
   onCoverClick,
+  waveform,
 }: {
   item: QueueSongItem;
   isCurrent: boolean;
@@ -80,6 +104,7 @@ export function QueueSongCard({
   actions?: ReactNode; // optional action area at the end of the row (e.g. Entfernen)
   testIds: QueueSongTestIds;
   onCoverClick?: (item: QueueSongItem) => void; // D-446: cover opens the song detail dialog (public home only)
+  waveform?: number[] | null; // D-453: buckets for the background waveform (undefined -> placeholder)
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -91,6 +116,8 @@ export function QueueSongCard({
         isCurrent ? "font-semibold text-emerald-300" : ""
       }`}
     >
+      {/* D-453: waveform as a dezent background over the whole card, behind all content */}
+      <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} />
       {isCurrent && (
         <span
           className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-in_300ms_ease-out]"
@@ -120,8 +147,8 @@ export function QueueSongCard({
         />
       )}
       {/* D-108: three text lines next to the cover (cover spans all lines);
-          all three lines always render so row heights stay stable */}
-      <span className="relative min-w-0 flex-1">
+          all three lines always render so row heights stay stable; z-10 above the waveform */}
+      <span className="relative z-10 min-w-0 flex-1">
         {/* E8: below md title and artist truncate; the artist line is neutral-400 like in the admin playlist cards */}
         <div className="max-md:truncate">{item.title}</div>
         <div className="max-md:truncate max-md:text-neutral-400">{item.artist}</div>

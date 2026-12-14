@@ -79,6 +79,13 @@ def _migrate(engine) -> None:
         # guard covers existing ones - same idempotent pattern as the column adds above)
         if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='quota_cooldowns'")).scalar():
             conn.execute(text("CREATE TABLE quota_cooldowns (family TEXT PRIMARY KEY, expires_at REAL NOT NULL)"))
+        # D-453: per-song waveform buckets (same idempotent new-table pattern)
+        if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='track_waveform'")).scalar():
+            conn.execute(text(
+                "CREATE TABLE track_waveform ("
+                "spotify_track_id TEXT PRIMARY KEY, buckets TEXT NOT NULL, "
+                "status TEXT NOT NULL, last_attempt_at TEXT, created_at TEXT NOT NULL)"
+            ))
         # block 12: reset modes replace the old sunrise sources; SQLite enforces CHECK
         # constraints on insert, so the constrained tables are rebuilt with data copy
         cfg_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='event_config'")).scalar()

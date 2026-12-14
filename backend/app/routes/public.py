@@ -150,6 +150,24 @@ def public_stats(db: Session = Depends(get_db)):
     return stats.public_stats(db, _active_event(db))
 
 
+@router.get("/waveforms")
+def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
+    """D-453: DB-only waveform buckets - map track_id -> 300 ints (0..255), only rows
+    with status "ok". Never calls the Spotify API."""
+    from ..models import TrackWaveform
+
+    out: dict[str, list[int]] = {}
+    track_ids = [t.strip() for t in (ids or "").split(",") if t.strip()][:200]
+    for tid in track_ids:
+        row = db.get(TrackWaveform, tid)
+        if row is not None and row.status == "ok" and row.buckets:
+            try:
+                out[tid] = json.loads(row.buckets)
+            except Exception:
+                continue
+    return {"waveforms": out}
+
+
 @router.get("/stats/charts")
 def public_stats_charts(db: Session = Depends(get_db)):
     """Aggregate chart data for the public page: songs per user (no budgets), adds per day

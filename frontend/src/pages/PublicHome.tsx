@@ -11,6 +11,7 @@ import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 import { resetModeLabel } from "../lib/resetModes";
+import { useWaveforms } from "../hooks/waveforms";
 import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
 type ChartData = StatsChartData;
@@ -19,6 +20,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
+  // D-453: one batched waveform request for all queue tracks (long staleTime)
+  const waveforms = useWaveforms(status.data?.queue?.map((q) => q.spotify_track_id) ?? []);
   const [copied, setCopied] = useState(false);
   // D-446: song detail dialog (queue covers + large current cover open it)
   const [detail, setDetail] = useState<SongDetail | null>(null);
@@ -202,6 +205,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   progressMs={isCurrent && s.current ? progressMs : 0}
                   wipeOutWidthPct={exitingBar && exitingBar.position === q.position ? exitingBar.widthPct : null}
                   onCoverClick={openDetail}
+                  waveform={waveforms.data?.[q.spotify_track_id]}
                   trailing={
                     q.privileged ? (
                       <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>

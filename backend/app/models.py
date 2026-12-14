@@ -281,6 +281,20 @@ class ApiCallCounter(Base):
     count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class TrackWaveform(Base):
+    """D-453: compact per-song waveform - 300 loudness buckets (0..255) as a JSON
+    array, min-max normalized per track. status "ok" only when the analysis was
+    fetched and bucketed; "failed" locks retries for 24 h (last_attempt_at)."""
+
+    __tablename__ = "track_waveform"
+
+    spotify_track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    buckets: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String, nullable=False, default="failed")  # "ok" | "failed"
+    last_attempt_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
 class QuotaCooldown(Base):
     """D-450: persisted QUOTA_EXCEEDED cooldowns (family -> epoch expiry).
 

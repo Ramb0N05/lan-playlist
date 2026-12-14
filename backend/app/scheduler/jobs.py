@@ -6,6 +6,7 @@ with a mocked clock (step 10 simulation: scheduler resets with mocked time).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -46,6 +47,45 @@ _shuffle_disable_lock = threading.Lock()
 _shuffle_disable_enabled = True
 # C5: when shuffle stays true (disable failed), retry at most once per 30 s
 SHUFFLE_DISABLE_RETRY_SEC = 30
+
+# D-453: tests disable the waveform background trigger via this flag (S-03: no real Spotify call)
+_waveform_trigger_enabled = True
+
+
+def maybe_schedule_waveform_fetch(spotify_track_id: str | None) -> bool:
+    """D-453: after the first PlayHistory row of a song, start a non-blocking background
+    waveform fetch (asyncio task with its own DB session). No-op when disabled or when
+    there is no running event loop (sync test contexts)."""
+    if not _waveform_trigger_enabled or not spotify_track_id:
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    loop.create_task(_waveform_fetch_task(spotify_track_id))
+    return True
+
+
+async def _waveform_fetch_task(spotify_track_id: str) -> None:
+    """D-453 background task: own DB session, admin token, waveform fetch+store.
+    All exceptions are caught and logged - never a crash, never blocking."""
+    from ..db import get_session_factory
+    from ..services import waveform as waveform_svc
+    from ..services.playback import get_valid_token
+    from ..spotify.client import SpotifyClient
+
+    db = get_session_factory()()
+    try:
+        client = SpotifyClient()
+        token = await get_valid_token(db, "admin", client)
+        if not token:
+            return
+        await waveform_svc.fetch_and_store_waveform(db, client, spotify_track_id, token)
+        db.commit()
+    except Exception:
+        logger.exception("waveform background fetch failed for %s", spotify_track_id)
+    finally:
+        db.close()
 
 
 def request_watchdog_tick() -> bool:
@@ -469,6 +509,8 @@ def record_play_observation(
     else:
         marker.value = spotify_track_id
     db.flush()
+    # D-453: first PlayHistory row of the song -> non-blocking background waveform fetch
+    maybe_schedule_waveform_fetch(spotify_track_id)
     return entry
 
 

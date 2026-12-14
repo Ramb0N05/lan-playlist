@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
+import { useWaveforms } from "../hooks/waveforms";
 import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -23,6 +24,8 @@ export function UserView() {
   // E6: same status stream as Public Home (5 s poll, shared query cache) so the
   // current-song highlight appears with the same latency as in the public queue
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
+  // D-453: batched waveform request for all own songs
+  const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? []);
   const progressMs = useSmoothProgress(status.data?.current ?? null);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
   useEffect(() => {
@@ -198,6 +201,7 @@ export function UserView() {
                   isCurrent={isCurrent}
                   progressMs={isCurrent ? progressMs : 0}
                   wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
+                  waveform={waveforms.data?.[s.spotify_track_id]}
                   actions={
                     s.removable ? (
                       <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`remove-${s.id}`}>

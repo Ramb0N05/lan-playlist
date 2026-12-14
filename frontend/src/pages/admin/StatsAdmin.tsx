@@ -14,6 +14,7 @@ const FAMILY_COLORS: Record<string, string> = {
   player: "#f59e0b",
   tracks: "#ec4899",
   me: "#8b5cf6",
+  audio_analysis: "#14b8a6", // D-453
   other: "#9ca3af",
 };
 
