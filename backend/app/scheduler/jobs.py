@@ -40,6 +40,13 @@ _watchdog_trigger_lock = threading.Lock()
 # tests disable the background thread via this flag (S-03: no real Spotify call)
 _watchdog_trigger_enabled = True
 
+# C5: in-flight guard + enable flag for heartbeat-triggered immediate shuffle
+# auto-disable (same non-blocking background pattern as MOD-357)
+_shuffle_disable_lock = threading.Lock()
+_shuffle_disable_enabled = True
+# C5: when shuffle stays true (disable failed), retry at most once per 30 s
+SHUFFLE_DISABLE_RETRY_SEC = 30
+
 
 def request_watchdog_tick() -> bool:
     """MOD-357: schedule a watchdog tick in the background (song change reported by a
@@ -73,6 +80,61 @@ def request_watchdog_tick() -> bool:
             _watchdog_trigger_lock.release()
 
     threading.Thread(target=_run, daemon=True, name="watchdog-immediate").start()
+    return True
+
+
+def shuffle_disable_due(db: Session, now: datetime | None = None) -> bool:
+    """C5: the heartbeat path asks this before spawning the background disable - the
+    global auto_disable_shuffle flag must be on and at least SHUFFLE_DISABLE_RETRY_SEC
+    must have passed since the last attempt (no spam on repeated shuffle=true beats)."""
+    if (_get_setting(db, "auto_disable_shuffle") or "0") != "1":
+        return False
+    last = _get_setting(db, "last_shuffle_disable_attempt")
+    if last is None:
+        return True
+    now = now or datetime.now(timezone.utc)
+    return (now - parse_iso(last)).total_seconds() >= SHUFFLE_DISABLE_RETRY_SEC
+
+
+def request_shuffle_disable() -> bool:
+    """C5: run the shuffle auto-disable in the background (own DB session, in-flight
+    guarded), so the heartbeat response never blocks. The global flag + the 30 s
+    throttle are re-checked inside with the fresh session."""
+    if not _shuffle_disable_enabled:
+        return False
+    if not _shuffle_disable_lock.acquire(blocking=False):
+        return False
+
+    def _run() -> None:
+        try:
+            import asyncio
+
+            from ..db import get_session_factory
+            from ..spotify.client import SpotifyClient
+
+            async def _go() -> None:
+                db = get_session_factory()()
+                try:
+                    now = datetime.now(timezone.utc)
+                    if not shuffle_disable_due(db, now):
+                        return
+                    from ..services.playback import get_valid_token
+
+                    client = SpotifyClient()
+                    token = await get_valid_token(db, "playback", client)
+                    await disable_active_shuffle(db, client, token, now)
+                    _set_setting(db, "last_shuffle_disable_attempt", to_iso(now))
+                    db.commit()
+                finally:
+                    db.close()
+
+            asyncio.run(_go())
+        except Exception:
+            logger.exception("immediate shuffle auto-disable failed")
+        finally:
+            _shuffle_disable_lock.release()
+
+    threading.Thread(target=_run, daemon=True, name="shuffle-immediate").start()
     return True
 
 
@@ -303,21 +365,12 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
                 await sync_event_playlist(db, spotify_client, event, admin_token)  # at most once per hour
 
 
-async def _maybe_auto_disable_shuffle(db: Session, spotify_client, playback_token: str, state: dict | None, daemon_playback: dict | None, now: datetime) -> None:
-    """D-103: when the global auto_disable_shuffle flag is on, disable an active
-    client shuffle detected this tick (Web API shuffle_state true or fresh daemon
-    playback.shuffle true). Daemon channel first (set_shuffle on the device with a
-    fresh heartbeat); only when that path is unavailable or answers ok:false the
-    Web API fallback runs (set_shuffle(false) with the playback token). Zero calls
-    when no shuffle is active. Each auto-disable is audit-logged with its channel.
-    Note: disabling plain shuffle does NOT end Smart Shuffle in the desktop client
-    (verified: community reports + the Web API docs expose no Smart-Shuffle toggle)."""
-    if (_get_setting(db, "auto_disable_shuffle") or "0") != "1":
-        return
-    web_shuffle = (state or {}).get("shuffle_state")
-    daemon_shuffle = (daemon_playback or {}).get("shuffle")
-    if web_shuffle is not True and daemon_shuffle is not True:
-        return  # steady state: no call at all
+async def disable_active_shuffle(db: Session, spotify_client, playback_token: str | None, now: datetime) -> bool:
+    """C5/D-103 shared core: disable an active client shuffle - daemon channel first
+    (set_shuffle on the device with a fresh heartbeat), only when that path is
+    unavailable or answers ok:false the Web API fallback runs (set_shuffle(false) with
+    the playback token). Every disable is audit-logged as playback_command with
+    auto:true and its channel. Returns True when a disable was performed."""
     from ..services import audit as audit_svc
     from ..services.playback import daemon_action, daemon_freshness_threshold_sec
 
@@ -337,19 +390,38 @@ async def _maybe_auto_disable_shuffle(db: Session, spotify_client, playback_toke
                     actor_user_id=None,
                 )
                 db.commit()
-                return
+                return True
     # fallback: Web API with the playback token
+    if not playback_token:
+        return False
     try:
         await spotify_client.set_shuffle(playback_token, False)
     except Exception as exc:
         logger.warning("auto-disable shuffle via web api failed: %s", exc)
-        return
+        return False
     audit_svc.log_action(
         db, "playback_command",
         {"auto": True, "channel": "web_api", "action": "shuffle", "args": {"state": False}},
         actor_user_id=None,
     )
     db.commit()
+    return True
+
+
+async def _maybe_auto_disable_shuffle(db: Session, spotify_client, playback_token: str, state: dict | None, daemon_playback: dict | None, now: datetime) -> None:
+    """D-103: when the global auto_disable_shuffle flag is on, disable an active
+    client shuffle detected this tick (Web API shuffle_state true or fresh daemon
+    playback.shuffle true) via the shared disable_active_shuffle core (C5). Zero calls
+    when no shuffle is active.
+    Note: disabling plain shuffle does NOT end Smart Shuffle in the desktop client
+    (verified: community reports + the Web API docs expose no Smart-Shuffle toggle)."""
+    if (_get_setting(db, "auto_disable_shuffle") or "0") != "1":
+        return
+    web_shuffle = (state or {}).get("shuffle_state")
+    daemon_shuffle = (daemon_playback or {}).get("shuffle")
+    if web_shuffle is not True and daemon_shuffle is not True:
+        return  # steady state: no call at all
+    await disable_active_shuffle(db, spotify_client, playback_token, now)
 
 
 def record_play_observation(

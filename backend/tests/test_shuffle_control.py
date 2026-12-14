@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.models import AppSetting, AuditLog, PlaybackDevice, Song, SpotifyAccount  # noqa: E402
 from app.scheduler import jobs  # noqa: E402
-from app.services.playback import webapi_action  # noqa: E402
+from app.services.playback import hash_token, webapi_action  # noqa: E402
 from app.timeutil import to_iso  # noqa: E402
 
 
@@ -440,3 +440,116 @@ def api_client(api_db):
 def _login_admin(c):
     r = c.post("/api/auth/login", json={"username": "admin", "password": "admin-password-123"})
     assert r.status_code == 200
+
+
+# --- C5: immediate shuffle auto-disable on a fresh daemon heartbeat ---
+
+
+def _hb_device(api_db, age_sec: float = 0.0):
+    now = datetime.now(timezone.utc)
+    dev = PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), last_seen=to_iso(now - timedelta(seconds=age_sec)),
+                         spotify_process_status="running", last_report_json=json.dumps({"playback": {"playing": True, "title": "Song t1", "artist": "A"}}),
+                         restart_on_exit=1, listener_address="10.0.0.9:9753", created_at=to_iso(now))
+    api_db.add(dev)
+    api_db.commit()
+    return dev
+
+
+def _hb(api_client, shuffle):
+    return api_client.post(
+        "/api/device/heartbeat",
+        json={"playback": {"playing": True, "title": "Song t1", "artist": "A", "shuffle": shuffle}, "audio_devices": []},
+        headers={"X-Device-Token": "tok"},
+    )
+
+
+def test_c5_heartbeat_shuffle_true_triggers_background_disable(api_client, api_db, monkeypatch):
+    """(a) route half: a fresh heartbeat with shuffle=true and the flag on asks for the
+    immediate background disable (in-flight-guarded, non-blocking)."""
+    _enable_auto_disable(api_db)
+    _hb_device(api_db)
+    fired = []
+    monkeypatch.setattr(jobs, "request_shuffle_disable", lambda: fired.append(1) or True)
+    r = _hb(api_client, shuffle=True)
+    assert r.status_code == 200
+    assert fired == [1]
+
+
+def test_c5_disable_active_shuffle_uses_daemon_channel_first(db, event, monkeypatch):
+    """(a) core half: fresh device -> set_shuffle over the daemon channel (mocked),
+    audit-logged with channel=daemon, no Web API call."""
+    import app.services.playback as pb
+
+    _accounts(db)
+    dev = _fresh_device(db, shuffle=True)
+    calls = []
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None):
+        calls.append((device_id, action, args))
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(pb, "daemon_action", fake_daemon_action)
+    client = AutoClient(_state(event, shuffle=False))
+    assert _run(jobs.disable_active_shuffle(db, client, "tok-pb", datetime.now(timezone.utc))) is True
+    assert calls == [(dev.id, "set_shuffle", {"state": False})]
+    assert client.shuffle_api_calls == []
+    autos = _auto_audit_entries(db)
+    assert len(autos) == 1 and autos[0]["channel"] == "daemon" and autos[0]["auto"] is True
+
+
+def test_c5_disable_active_shuffle_web_api_fallback_when_daemon_stale(db, event, monkeypatch):
+    """(b): daemon not fresh -> Web API fallback with the playback token + audit."""
+    import app.services.playback as pb
+
+    _accounts(db)
+    dev = _fresh_device(db, shuffle=True)
+    dev.last_seen = to_iso(datetime.now(timezone.utc) - timedelta(seconds=600))
+    db.commit()
+
+    async def boom(db_, device_id, action, actor_id, args=None):
+        raise AssertionError("daemon_action must not be called for a stale device")
+
+    monkeypatch.setattr(pb, "daemon_action", boom)
+    client = AutoClient(_state(event, shuffle=False))
+    assert _run(jobs.disable_active_shuffle(db, client, "tok-pb", datetime.now(timezone.utc))) is True
+    assert client.shuffle_api_calls == [False]
+    autos = _auto_audit_entries(db)
+    assert len(autos) == 1 and autos[0]["channel"] == "web_api"
+
+
+def test_c5_no_trigger_when_flag_off(api_client, api_db, monkeypatch):
+    """(c): global auto_disable_shuffle flag off -> heartbeat with shuffle=true does
+    not even ask for the background disable."""
+    _hb_device(api_db)
+    fired = []
+    monkeypatch.setattr(jobs, "request_shuffle_disable", lambda: fired.append(1) or True)
+    r = _hb(api_client, shuffle=True)
+    assert r.status_code == 200
+    assert fired == []
+    assert jobs.shuffle_disable_due(api_db) is False
+
+
+def test_c5_repeated_shuffle_beats_throttled_to_30s(api_client, api_db, monkeypatch):
+    """(d): repeated beats with shuffle=true fire the immediate action only on the
+    transition / at most once per 30 s (marker last_shuffle_disable_attempt)."""
+    _enable_auto_disable(api_db)
+    _hb_device(api_db)
+    fired = []
+    monkeypatch.setattr(jobs, "request_shuffle_disable", lambda: fired.append(1) or True)
+    assert _hb(api_client, shuffle=True).status_code == 200
+    assert fired == [1]
+    # a recent attempt marker blocks the next beat
+    api_db.add(AppSetting(key="last_shuffle_disable_attempt", value=to_iso(datetime.now(timezone.utc))))
+    api_db.commit()
+    assert _hb(api_client, shuffle=True).status_code == 200
+    assert fired == [1], f"must not fire again within 30 s: {fired}"
+    # marker older than 30 s -> fires again
+    api_db.get(AppSetting, "last_shuffle_disable_attempt").value = to_iso(datetime.now(timezone.utc) - timedelta(seconds=31))
+    api_db.commit()
+    assert _hb(api_client, shuffle=True).status_code == 200
+    assert fired == [1, 1]
+    # shuffle=false -> no trigger at all
+    api_db.get(AppSetting, "last_shuffle_disable_attempt").value = to_iso(datetime.now(timezone.utc) - timedelta(seconds=600))
+    api_db.commit()
+    assert _hb(api_client, shuffle=False).status_code == 200
+    assert fired == [1, 1]

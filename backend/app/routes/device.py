@@ -72,6 +72,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         from ..scheduler.jobs import request_watchdog_tick
 
         request_watchdog_tick()
+    # C5: a fresh daemon report with shuffle=true triggers the immediate auto-disable
+    # in the background (same non-blocking pattern as MOD-357); the due-check (global
+    # flag on + at most one attempt per 30 s) runs here, the heartbeat never blocks
+    if new_playback.get("shuffle"):
+        from ..scheduler import jobs as jobs_mod
+
+        if jobs_mod.shuffle_disable_due(db):
+            jobs_mod.request_shuffle_disable()
     if "audio_devices" not in merged:
         # ask the daemon for the heavy payload on its next beat
         raise HTTPException(409, {"error": {"code": "heavy_payload_requested", "message": "Schweres Payload (audio_devices) anfordern"}})
