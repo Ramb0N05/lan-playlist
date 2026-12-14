@@ -106,7 +106,10 @@ def seed() -> None:
     audit.log_action(db, "config_change", {"event_id": event.id, "key": "name", "old_value": "Alt", "new_value": "Probelauf"}, actor_user_id=admin.id)
     audit.log_action(db, "playback_command", {"channel": "daemon", "device_id": 1, "action": "volume", "args": {"percent": 30}}, actor_user_id=admin.id)
     # T4: seeded override entry with a visible comment (id 5)
-    audit.log_action(db, "song_remove_override", {"event_id": event.id, "song_id": 2, "spotify_track_id": "t2"}, actor_user_id=admin.id, comment="Manuell entfernt wegen Budget")
+    e5 = audit.log_action(db, "song_remove_override", {"event_id": event.id, "song_id": 2, "spotify_track_id": "t2"}, actor_user_id=admin.id, comment="Manuell entfernt wegen Budget")
+    # B3: seeded revert counter-entry (id 6) - entry 5 is marked reverted
+    audit.log_action(db, "revert", {"reverts": e5.id, "action": "song_remove_override"}, actor_user_id=admin.id, revert_of_id=e5.id)
+    audit.mark_reverted(db, e5, admin.id)
     db.commit()
     db.close()
 
@@ -265,7 +268,9 @@ def main() -> int:
             assert abs(brect["width"] - brect["height"]) < 0.6, f"current-cover-large not square: {brect}"
             assert brect["width"] > 50, f"current-cover-large collapsed: {brect}"
             assert abs(box["w"] - box["h"]) < 0.6, f"cover box not square: {box}"
-            assert abs(box["h"] - (box["cardH"] - 32)) < 2, f"cover height must equal card inner height (cardH-32): {box}"
+            # B7: side = min(card inner height, 300px) - capped at 300x300
+            assert abs(box["h"] - min(box["cardH"] - 32, 300)) < 2, f"cover height must equal min(cardH-32, 300): {box}"
+            assert box["w"] <= 300 + 1 and box["h"] <= 300 + 1, f"B7: cover must be capped at 300x300: {box}"
             assert abs(box["rowH"] - box["contentH"]) < 2, f"cover must not grow the row beyond the content: {box}"
             # C11: the large cover uses the 300x300 source
             assert big.get_attribute("src") == "http://img/t1-300", f"large cover must use cover_url_300: {big.get_attribute('src')}"
@@ -293,6 +298,31 @@ def main() -> int:
             assert abs(qrect["width"] - 48) < 0.6 and abs(qrect["height"] - 48) < 0.6, f"queue cover {qrect} != 48x48"
 
         check("public-home", c_public)
+
+        def _bar_rects(tid):
+            # B1: recharts renders one .recharts-bar-rectangle per bar; each must have w>0 h>0
+            return driver.execute_script(
+                "const c = document.querySelector(\"[data-testid='" + tid + "']\");"
+                "if (!c) return null;"
+                "return Array.from(c.querySelectorAll('.recharts-bar-rectangle path, .recharts-bar-rectangle rect'))"
+                ".map((r) => { const b = r.getBoundingClientRect(); return {w: b.width, h: b.height}; });"
+            )
+
+        def _assert_bars_visible(stage):
+            for tid in ("chart-public-users", "chart-public-days", "chart-public-plays"):
+                rects = _bar_rects(tid)
+                assert rects, f"{stage}: {tid} renders no bar rects at all"
+                bad = [r for r in rects if r["w"] <= 0 or r["h"] <= 0]
+                assert not bad, f"{stage}: {tid} has invisible bars: {bad} of {rects}"
+
+        def c_charts_bars_visible():
+            # B1: bars must be visible right after load without any interaction, and
+            # again after a data refetch (charts poll every 10 s)
+            _assert_bars_visible("after load")
+            time.sleep(11)  # wait out the 10 s polling interval -> refetch with new data
+            _assert_bars_visible("after refetch")
+
+        check("charts-bars-visible", c_charts_bars_visible)
 
         def c_nav_version_stacked():
             # block 1: version line sits under the title (two stacked lines), testid kept
@@ -340,24 +370,40 @@ def main() -> int:
             item1 = has("queue-item-1")
             lines1 = item1.find_elements(By.XPATH, "./span[contains(@class,'relative')]/div")
             assert len(lines1) == 3, f"queue-item-1 must have 3 lines, got {len(lines1)}"
-            assert lines1[0].text == "1. Testlied", repr(lines1[0].text)
+            # B6: title without position prefix; the "#n" sits in its own span before the cover
+            assert lines1[0].text == "Testlied", repr(lines1[0].text)
             assert lines1[1].text == "K\u00fcnstler", repr(lines1[1].text)
+            # B6: the queue row is a bordered card; position span "#1" left of the cover, vertically centered
+            li1_cls = item1.get_attribute("class") or ""
+            assert "border" in li1_cls and "rounded-lg" in li1_cls, f"B6: queue-item-1 must be a bordered card: {li1_cls!r}"
+            pos_geo = driver.execute_script(
+                "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                "const pos = li.querySelector('span');"
+                "const cov = li.querySelector(\"[data-testid='cover-1']\");"
+                "const pr = pos.getBoundingClientRect(); const cr = cov.getBoundingClientRect();"
+                "const lr = li.getBoundingClientRect();"
+                "return {txt: pos.textContent, x: pr.x, covX: cr.x, liMid: lr.y + lr.height / 2, posMid: pr.y + pr.height / 2};"
+            )
+            assert pos_geo["txt"] == "#1", f"B6: position span text: {pos_geo!r}"
+            assert pos_geo["x"] < pos_geo["covX"], f"B6: #position must be left of the cover: {pos_geo}"
+            assert abs(pos_geo["posMid"] - pos_geo["liMid"]) < 2, f"B6: position span must be vertically centered: {pos_geo}"
             # current row: duration slot carries the interpolated "m:ss von m:ss" inside queue-progress-1
             qp = has("queue-progress-1")
             assert re.fullmatch(r"\d+:\d{2} von 3:20", qp.text), f"queue-progress-1 text: {qp.text!r}"
             # block 8: the fill ticks per animation frame, so compare pattern-wise (the two
             # reads can straddle a second boundary)
             assert re.search(r"\d+:\d{2} von 3:20", lines1[2].text), repr(lines1[2].text)
-            # B1: line 3 order is duration - add timestamp (de-DE) - user
-            assert re.search(r" - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} - bob$", lines1[2].text), repr(lines1[2].text)
+            # B1+B6: line 3 order is duration \u00b7 add timestamp (de-DE) \u00b7 user, separator "\u00b7"
+            assert re.search(r" \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} \u00b7 bob$", lines1[2].text), repr(lines1[2].text)
+            assert " - " not in lines1[2].text, f"B6: old ' - ' separator still present: {lines1[2].text!r}"
             assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
-            # non-current privileged row: plain m:ss duration, " - ", Privileged badge in the user slot
+            # non-current privileged row: plain m:ss duration, "\u00b7", Privileged badge in the user slot
             item2 = has("queue-item-2")
             lines2 = item2.find_elements(By.XPATH, "./span[contains(@class,'relative')]/div")
             assert len(lines2) == 3, f"queue-item-2 must have 3 lines, got {len(lines2)}"
-            assert lines2[0].text == "2. Adminsong", repr(lines2[0].text)
+            assert lines2[0].text == "Adminsong", repr(lines2[0].text)
             assert lines2[1].text == "Admin-Band", repr(lines2[1].text)
-            assert re.match(r"3:00 - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} - ", lines2[2].text), repr(lines2[2].text)
+            assert re.match(r"3:00 \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} \u00b7 ", lines2[2].text), repr(lines2[2].text)
             assert has("privileged-badge-2")
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-progress-2']")
             # cover still left of the text block, spanning all lines
@@ -385,13 +431,31 @@ def main() -> int:
                 )
                 assert abs(geo["w"] - geo["h"]) < 0.6, f"C4: mobile cover not square: {geo}"
                 assert geo["w"] <= geo["cardInnerW"] + 1, f"C4: mobile cover wider than card inner width: {geo}"
+                # B7: mobile cover capped at 300x300
+                assert geo["w"] <= 300 + 1 and geo["h"] <= 300 + 1, f"B7: mobile cover must be <= 300x300: {geo}"
                 assert geo["top"] >= geo["contentBottom"] - 1, f"C4: mobile cover must be its own row below the content: {geo}"
                 title = driver.find_element(By.CSS_SELECTOR, "nav span.font-bold")
                 ver = has("nav-version")
                 navbtn = has("nav-public")
-                assert navbtn.rect["y"] >= ver.rect["y"] + ver.rect["height"] - 1, f"C9: nav buttons must be below the title block: {navbtn.rect} vs {ver.rect}"
-                assert abs(navbtn.rect["y"] - has("nav-login").rect["y"]) < 2, "C9: all nav buttons must share one row"
+                assert navbtn.rect["y"] >= ver.rect["y"] + ver.rect["height"] - 1, f"C9: page buttons must be below the title block: {navbtn.rect} vs {ver.rect}"
+                # B7: login/logout sits in the FIRST nav row, right of the title/version block
+                login_btn = has("nav-login")
+                assert login_btn.rect["y"] < navbtn.rect["y"], f"B7: nav-login must be in the first nav row: {login_btn.rect} vs {navbtn.rect}"
+                assert abs(login_btn.rect["y"] + login_btn.rect["height"] / 2 - (title.rect["y"] + ver.rect["y"] + ver.rect["height"]) / 2) < 12, f"B7: nav-login must be vertically centered between the two text lines: {login_btn.rect}"
+                assert "ml-auto" in (login_btn.get_attribute("class") or ""), "B7: nav-login pinned right (ml-auto)"
                 assert title.rect["y"] <= ver.rect["y"], "title must be the first nav line"
+                # B6 at 375px: queue rows are bordered cards, "#n" before the cover, "\u00b7" separator
+                qli = has("queue-item-1")
+                qcls = qli.get_attribute("class") or ""
+                assert "border" in qcls and "rounded-lg" in qcls, f"B6: queue-item-1 card border at 375px: {qcls!r}"
+                qgeo = driver.execute_script(
+                    "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                    "const pos = li.querySelector('span');"
+                    "const cov = li.querySelector(\"[data-testid='cover-1']\");"
+                    "return {txt: pos.textContent, x: pos.getBoundingClientRect().x, covX: cov.getBoundingClientRect().x, line3: li.querySelectorAll('span div')[2].textContent};"
+                )
+                assert qgeo["txt"] == "#1" and qgeo["x"] < qgeo["covX"], f"B6: #position before cover at 375px: {qgeo}"
+                assert "\u00b7" in qgeo["line3"] and " - " not in qgeo["line3"], f"B6: '\u00b7' separator at 375px: {qgeo['line3']!r}"
                 # C7: privileged badge keeps nowrap on mobile too
                 bcls = has("privileged-badge-2").get_attribute("class") or ""
                 assert "whitespace-nowrap" in bcls, f"C7: badge class: {bcls!r}"
@@ -620,7 +684,8 @@ def main() -> int:
             data = _chart_ticks()
             assert data, "chart-public-plays not rendered"
             tick_texts = [t["txt"] for t in data["ticks"]]
-            assert "Testlied" in tick_texts and "Adminsong" in tick_texts, f"plays chart tick labels: {tick_texts}"
+            # B1: category labels are "#{position} {title}"
+            assert "#1 Testlied" in tick_texts and "#2 Adminsong" in tick_texts, f"plays chart tick labels: {tick_texts}"
             for t in data["ticks"]:
                 assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped: {t} vs chart x={data['chartX']} w={data['chartW']}"
             # C2: no backend cap anymore - 12 entries -> all twelve titles fully readable
@@ -628,13 +693,14 @@ def main() -> int:
             titles = ["Lied %02d" % i for i in range(1, 13)]
             driver.execute_cdp_cmd(
                 "Page.addScriptToEvaluateOnNewDocument",
-                {"source": "window.__playsOverride = " + _json.dumps([{"title": t, "plays": 13 - i} for i, t in enumerate(titles, 1)]) + ";"},
+                {"source": "window.__playsOverride = " + _json.dumps([{"title": t, "plays": 13 - i, "position": i} for i, t in enumerate(titles, 1)]) + ";"},
             )
             driver.get(BACKEND_URL)
             time.sleep(1.5)
             data = _chart_ticks()
             tick_texts = [t["txt"] for t in data["ticks"]]
-            assert set(titles) <= set(tick_texts), f"12-entry chart missing titles: {tick_texts}"
+            expected_labels = {f"#{i} {t}" for i, t in enumerate(titles, 1)}
+            assert expected_labels <= set(tick_texts), f"12-entry chart missing position labels: {tick_texts}"
             assert data["chartH"] >= 400, f"chart must grow with 12 entries (56+12*30=416): h={data['chartH']}"
             for t in data["ticks"]:
                 assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped at 12 entries: {t}"
@@ -1031,6 +1097,19 @@ def main() -> int:
                 assert mcov.get_attribute("src") == "http://img/t1", mcov.get_attribute("src")
                 mpad = driver.execute_script("const el = document.querySelector(\"[data-testid='song-row-1']\"); return getComputedStyle(el).paddingTop;")
                 assert mpad == "2px", f"mobile song card padding-top: {mpad}"
+                # B6: mobile card = cover spanning four text lines (title, artist, duration · timestamp, user);
+                # the separate meta line under the card row is gone
+                card = driver.execute_script(
+                    "const c = document.querySelector(\"[data-testid='song-row-1']\");"
+                    "const txt = c.querySelector('.flex-1') || c.querySelector('div.min-w-0');"
+                    "const lines = Array.from(txt.children).map((d) => d.textContent);"
+                    "return {lines, rowText: c.textContent, nRows: c.querySelectorAll(':scope > div').length};"
+                )
+                assert len(card["lines"]) == 4, f"B6: mobile card must have 4 text lines: {card}"
+                assert card["lines"][0] == "Testlied" and card["lines"][1] == "K\u00fcnstler", f"B6: card lines 1-2: {card['lines']}"
+                assert re.fullmatch(r"3:20 \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}", card["lines"][2]), f"B6: card line 3 (duration · timestamp): {card['lines'][2]!r}"
+                assert "bob" in card["lines"][3], f"B6: card line 4 (user): {card['lines'][3]!r}"
+                assert "Hinzugef\u00fcgt von:" not in card["rowText"], f"B6: separate meta line must be gone: {card['rowText']!r}"
                 # C10: action buttons and the user dropdown share one line; the dropdown is
                 # narrow and content-based (capped in vw), not full width
                 sel = has("assign-select-2")
@@ -1420,15 +1499,25 @@ def main() -> int:
             d4 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-4']").text
             assert "volume" in d4 and "daemon" in d4  # playback_command: action, channel
             # C6: every entry is a compact card and the details never contain raw JSON
-            for eid in (1, 2, 3, 4, 5):
+            for eid in (1, 2, 3, 4, 5, 6):
                 card = driver.find_element(By.CSS_SELECTOR, f"[data-testid='audit-{eid}']")
                 cls = card.get_attribute("class") or ""
                 assert "rounded" in cls and "border" in cls and "p-2" in cls, f"audit-{eid} must be a compact card: {cls!r}"
                 det = driver.find_element(By.CSS_SELECTOR, f"[data-testid='audit-details-{eid}']").text
                 assert "{" not in det and '"' not in det, f"audit-details-{eid} must not contain JSON syntax: {det!r}"
+            # B3: override entry -> red border + red badge; revert counter-entry -> amber border + revert-badge; else neutral
+            cls5 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-5']").get_attribute("class") or ""
+            assert "border-red-600/70" in cls5, f"B3: override card must have red border: {cls5!r}"
+            ob5 = has("override-badge-5")
+            assert "Override" in ob5.text and "bg-red-800" in (ob5.get_attribute("class") or ""), f"B3: override badge: {ob5.text!r} {(ob5.get_attribute('class') or '')!r}"
+            cls6 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-6']").get_attribute("class") or ""
+            assert "border-amber-600/70" in cls6, f"B3: revert card must have amber border: {cls6!r}"
+            rb6 = has("revert-badge-6")
+            assert rb6.text == "Revert" and "bg-amber-800" in (rb6.get_attribute("class") or ""), f"B3: revert badge: {rb6.text!r}"
+            cls1 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-1']").get_attribute("class") or ""
+            assert "border-neutral-800" in cls1, f"B3: neutral card must keep neutral border: {cls1!r}"
             # T4: override entry -> badge + comment always rendered on its own line
             assert has("override-badge-5")
-            assert "Override" in has("override-badge-5").text
             assert text_of("audit-comment-5").startswith("Kommentar: "), text_of("audit-comment-5")
             assert "Manuell entfernt wegen Budget" in text_of("audit-comment-5")
             # non-override entries have no badge
@@ -1780,6 +1869,23 @@ def main() -> int:
             assert has("role-admin")
             assert has("role-user")
             assert has("role-create-btn")
+            # B5: permission groups - playlist.sync in "Playlist", stats.view in "System",
+            # logs.audit.view in "Logs"; no "Audit/Statistik" and no leftover "Sonstige"
+            groups = driver.execute_script(
+                "return Array.from(document.querySelectorAll(\"[data-testid='role-create-perms'] > div\"))"
+                ".map((g) => ({head: g.querySelector('div').textContent,"
+                " perms: Array.from(g.querySelectorAll('label')).map((l) => l.textContent.trim())}));"
+            )
+            by_head = {g["head"]: g["perms"] for g in groups}
+            assert "Playlist" in by_head and "playlist.sync" in by_head["Playlist"], f"B5: playlist.sync in Playlist group: {by_head}"
+            assert "System" in by_head and "stats.view" in by_head["System"], f"B5: stats.view in System group: {by_head}"
+            assert "Logs" in by_head and "logs.audit.view" in by_head["Logs"] and "logs.backend.view" in by_head["Logs"] and "logs.daemon.view" in by_head["Logs"], f"B5: Logs group: {by_head.get('Logs')}"
+            assert "Audit/Statistik" not in by_head, f"B5: group Audit/Statistik must be gone: {list(by_head)}"
+            assert "Sonstige" not in by_head, f"B5: every key must be grouped, no Sonstige: {list(by_head)}"
+            # B5: audit tab sits directly next to the two log tabs
+            tab_ids = [b.get_attribute("data-testid") for b in has("admin-tabs").find_elements(By.CSS_SELECTOR, "button")]
+            ia, ib, idm = tab_ids.index("tab-audit"), tab_ids.index("tab-logs-backend"), tab_ids.index("tab-logs-daemon")
+            assert abs(ia - ib) <= 1 and abs(ia - idm) <= 1, f"B5: audit tab must be adjacent to the log tabs: {tab_ids}"
 
         check("admin-roles", c_roles)
 
@@ -1812,8 +1918,14 @@ def main() -> int:
             logout = has("logout-button")
             assert "bg-red-900/60" in (logout.get_attribute("class") or ""), "logout must use the soft danger look"
             assert "ml-auto" in (logout.get_attribute("class") or ""), "logout must be pinned right"
-            nav_btns = driver.find_element(By.CSS_SELECTOR, "nav").find_elements(By.CSS_SELECTOR, "button")
-            assert nav_btns[-1].get_attribute("data-testid") == "logout-button", "logout must be the last nav button"
+            # B7: logout lives in the first nav row (the title/version row), not in the button row
+            nav_row = driver.execute_script(
+                "const b = document.querySelector(\"[data-testid='logout-button']\");"
+                "const nav = b.closest('nav');"
+                "return {firstRowHasLogout: nav.children[0].contains(b), secondRowHasPageBtns: nav.children[1].contains(document.querySelector(\"[data-testid='nav-public']\"))};"
+            )
+            assert nav_row["firstRowHasLogout"], f"B7: logout must be in the first nav row: {nav_row}"
+            assert nav_row["secondRowHasPageBtns"], f"B7: page buttons must be in the second nav row: {nav_row}"
             has("nav-admin").click()
             time.sleep(0.8)
             assert "bg-emerald-600" in (has("nav-admin").get_attribute("class") or "")
