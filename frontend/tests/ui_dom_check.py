@@ -1002,9 +1002,11 @@ def main() -> int:
             time.sleep(1.5)
             cls = driver.execute_script("return document.documentElement.className;")
             assert "black" in cls, f"D-452: theme must survive reload: {cls!r}"
-            # chart ticks are theme-colored (CSS var), bars keep their fixed colors
+            # chart ticks are theme-colored (CSS var on the tick props), bars keep fixed colors
             tick_fill = driver.execute_script(
-                "const t = document.querySelector(\"[data-testid='chart-public-plays'] text\"); return t ? t.getAttribute('fill') : null;"
+                "const c = document.querySelector(\"[data-testid='chart-public-plays']\");"
+                "const t = Array.from(c.querySelectorAll('text')).find((e) => (e.getAttribute('fill') || '').includes('chart-tick'));"
+                "return t ? t.getAttribute('fill') : null;"
             )
             assert tick_fill == "var(--chart-tick)", f"D-452: chart tick fill must use the theme var: {tick_fill!r}"
             # back to dark for the remaining checks
