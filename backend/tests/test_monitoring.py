@@ -736,6 +736,21 @@ def test_monitoring_shuffle_loop_daemon_null_when_report_stale_or_absent(client,
     assert sl["daemon"] == {"shuffle": None, "loop": None}  # stale report -> no daemon values
 
 
+def test_monitoring_shuffle_loop_daemon_from_fresh_report_without_title(client, mdb):
+    """B5: a fresh daemon report delivers shuffle/loop even when no title is playing;
+    with a stale/offline daemon the Web API values remain the fallback."""
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({
+        "warnings": [], "shuffle_state": True, "repeat_state": "off",
+    })))
+    mdb.commit()
+    # fresh report, playback dict without title (nothing playing right now)
+    _seed_device(mdb, {"playing": False, "shuffle": True, "loop": "playlist"}, age_sec=1)
+    _login_admin(client)
+    sl = client.get("/api/admin/playback/status").json()["shuffle_loop"]
+    assert sl["daemon"] == {"shuffle": True, "loop": "playlist"}  # B5: daemon wins although no title
+    assert sl["web_api"] == {"shuffle": True, "loop": "off"}
+
+
 def test_monitoring_shuffle_loop_nulls_without_any_source(client, mdb):
     _login_admin(client)
     sl = client.get("/api/admin/playback/status").json()["shuffle_loop"]

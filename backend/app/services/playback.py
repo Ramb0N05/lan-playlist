@@ -586,7 +586,9 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             report = {}
         playback = report.get("playback") or {}
         age = (now - parse_iso(device.last_seen)).total_seconds()
-        if playback.get("title") and age <= daemon_freshness_threshold_sec():
+        # B5: a fresh daemon report is the primary source for shuffle/loop even when no
+        # title is playing; the Web API side stays the fallback (frontend merges daemon first)
+        if age <= daemon_freshness_threshold_sec():
             daemon_playback = playback
     repeat_map = {"off": "off", "track": "track", "context": "playlist"}
     repeat_state = watchdog.get("repeat_state")
