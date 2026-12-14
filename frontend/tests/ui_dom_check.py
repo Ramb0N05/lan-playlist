@@ -802,6 +802,7 @@ def main() -> int:
         def c_d446_song_detail_dialog():
             driver.get(BACKEND_URL)
             time.sleep(1.5)
+            set_daemon_playback(True, 1000)  # keep the daemon report fresh so current-cover-large renders
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
                 time.sleep(0.25)
@@ -845,7 +846,12 @@ def main() -> int:
             assert user2 and "bob" not in user2 and "Privileged" in user2, f"D-446: privileged song without user: {user2!r}"
             has("song-detail-close").click()
             time.sleep(0.4)
-            # 3) the large current cover opens the dialog too
+            # 3) the large current cover opens the dialog too (refresh the daemon report first)
+            set_daemon_playback(True, 1000)
+            time.sleep(1.2)
+            _wait = time.time() + 8
+            while time.time() < _wait and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-cover-large']"):
+                time.sleep(0.25)
             has("current-cover-large").click()
             time.sleep(0.6)
             assert has("song-detail-dialog"), "D-446: dialog must open on current-cover-large click"
@@ -1972,38 +1978,6 @@ def main() -> int:
 
         check("admin-audit-revertible-filter", c_audit_revertible_filter)
 
-        # --- D-451: "Leeren" clears backend log, daemon log and audit log (with confirm) ---
-        def c_d451_clear_logs():
-            driver.execute_script("window.confirm = () => true;")  # auto-accept the confirmation
-            has("tab-logs-backend").click()
-            time.sleep(1)
-            assert has("clear-log-backend"), "D-451: clear-log-backend button missing"
-            assert "bg-red-900/60" in (has("clear-log-backend").get_attribute("class") or ""), "D-451: Leeren uses dangerSoft"
-            has("clear-log-backend").click()
-            time.sleep(1.5)
-            # after clearing, only the logs_clear audit line itself may remain in the backend log
-            msgs = driver.execute_script(
-                "return Array.from(document.querySelectorAll(\"[data-testid='log-entry-backend']\")).map((li) => li.textContent);"
-            )
-            assert all("logs_clear" in m for m in msgs), f"D-451: backend log must be cleared (only logs_clear lines remain): {msgs}"
-            has("tab-logs-daemon").click()
-            time.sleep(1)
-            assert has("clear-log-daemon"), "D-451: clear-log-daemon button missing"
-            has("clear-log-daemon").click()
-            time.sleep(1.5)
-            txt = driver.execute_script("return document.querySelector(\"[data-testid='log-list-daemon']\").textContent;")
-            assert "Keine Einträge." in txt, f"D-451: daemon log must be cleared (incl. seeded entries): {txt!r}"
-            has("tab-audit").click()
-            time.sleep(1)
-            assert has("clear-audit"), "D-451: clear-audit button missing"
-            has("clear-audit").click()
-            time.sleep(1.5)
-            actions = driver.execute_script(
-                "return Array.from(document.querySelectorAll(\"[data-testid='audit-list'] li\")).map((li) => li.textContent);"
-            )
-            assert actions and all("logs_clear" in a for a in actions), f"D-451: only logs_clear entries may remain: {actions}"
-
-        check("d451-clear-logs", c_d451_clear_logs)
 
         def c_admin_pages_mobile_390():
             # T6/T7/T8: monitoring, audit and event admin pages must not overflow
@@ -2052,6 +2026,39 @@ def main() -> int:
             time.sleep(0.5)
 
         check("admin-pages-mobile-390", c_admin_pages_mobile_390)
+
+        # --- D-451: "Leeren" clears backend log, daemon log and audit log (with confirm) ---
+        def c_d451_clear_logs():
+            driver.execute_script("window.confirm = () => true;")  # auto-accept the confirmation
+            has("tab-logs-backend").click()
+            time.sleep(1)
+            assert has("clear-log-backend"), "D-451: clear-log-backend button missing"
+            assert "bg-red-900/60" in (has("clear-log-backend").get_attribute("class") or ""), "D-451: Leeren uses dangerSoft"
+            has("clear-log-backend").click()
+            time.sleep(1.5)
+            # after clearing, only the logs_clear audit line itself may remain in the backend log
+            msgs = driver.execute_script(
+                "return Array.from(document.querySelectorAll(\"[data-testid='log-entry-backend']\")).map((li) => li.textContent);"
+            )
+            assert all("logs_clear" in m for m in msgs), f"D-451: backend log must be cleared (only logs_clear lines remain): {msgs}"
+            has("tab-logs-daemon").click()
+            time.sleep(1)
+            assert has("clear-log-daemon"), "D-451: clear-log-daemon button missing"
+            has("clear-log-daemon").click()
+            time.sleep(1.5)
+            txt = driver.execute_script("return document.querySelector(\"[data-testid='log-list-daemon']\").textContent;")
+            assert "Keine Einträge." in txt, f"D-451: daemon log must be cleared (incl. seeded entries): {txt!r}"
+            has("tab-audit").click()
+            time.sleep(1)
+            assert has("clear-audit"), "D-451: clear-audit button missing"
+            has("clear-audit").click()
+            time.sleep(1.5)
+            actions = driver.execute_script(
+                "return Array.from(document.querySelectorAll(\"[data-testid='audit-list'] li\")).map((li) => li.textContent);"
+            )
+            assert actions and all("logs_clear" in a for a in actions), f"D-451: only logs_clear entries may remain: {actions}"
+
+        check("d451-clear-logs", c_d451_clear_logs)
 
         has("tab-stats").click()
         time.sleep(1)
@@ -2256,6 +2263,27 @@ def main() -> int:
         # --- D-443: the reset label on public home, user view and monitoring is exactly
         #     the selected option text of the sunrise-source dropdown in the event admin ---
         def c_d443_reset_label_matches_dropdown():
+            # D-448: the live watchdog tick can overwrite watchdog_last without a device name,
+            # so install a deterministic fetch patch (before page load) that adds
+            # active_device_name to every monitoring status response
+            driver.execute_cdp_cmd(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": """
+                  (() => {
+                    const of = window.fetch.bind(window);
+                    window.fetch = async (...a) => {
+                      const res = await of(...a);
+                      const u = typeof a[0] === 'string' ? a[0] : (a[0] && a[0].url) || '';
+                      if (u.includes('/api/admin/playback/status')) {
+                        const body = await res.json();
+                        body.watchdog = Object.assign({}, body.watchdog, {active_device_name: 'Wiedergabe-PC'});
+                        return new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});
+                      }
+                      return res;
+                    };
+                  })();
+                """},
+            )
             driver.get(BACKEND_URL)
             time.sleep(1.2)
             _wait_for("nav-public").click()
@@ -2285,28 +2313,16 @@ def main() -> int:
             mon_txt = driver.execute_script("return document.querySelector(\"[data-testid='monitoring-status']\").textContent;")
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
             # D-448: monitoring keeps the playback device (testid monitoring-device-name);
-            # the live watchdog tick may overwrite watchdog_last without a device name, so
-            # patch the monitoring response deterministically for this assertion
-            driver.execute_script(
-                "if (!window.__monDevPatched) {"
-                "  window.__monDevPatched = true;"
-                "  const of = window.fetch;"
-                "  window.fetch = async (...a) => {"
-                "    const res = await of(...a);"
-                "    const u = String(a[0]);"
-                "    if (u.includes('/api/admin/playback/status')) {"
-                "      const body = await res.json();"
-                "      body.watchdog = Object.assign({}, body.watchdog, {active_device_name: 'Wiedergabe-PC'});"
-                "      return new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});"
-                "    }"
-                "    return res;"
-                "  };"
-                "}"
-            )
-            time.sleep(5.5)  # wait for the next 5 s monitoring poll with the patched response
-            dev = driver.execute_script(
-                "const el = document.querySelector(\"[data-testid='monitoring-device-name']\"); return el ? el.textContent : null;"
-            )
+            # the CDP patch above guarantees active_device_name in the monitoring response
+            deadline = time.time() + 12
+            dev = None
+            while time.time() < deadline:
+                dev = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='monitoring-device-name']\"); return el ? el.textContent : null;"
+                )
+                if dev:
+                    break
+                time.sleep(0.5)
             assert dev and "Wiedergabe-PC" in dev, f"D-448: monitoring must keep the device name: {dev!r}"
 
         check("d443-reset-label-matches-dropdown", c_d443_reset_label_matches_dropdown)
