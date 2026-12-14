@@ -250,19 +250,25 @@ def main() -> int:
             # block 11: event name next to the headline
             h1 = driver.find_element(By.CSS_SELECTOR, "h1")
             assert h1.text == "LAN-Playlist · Probelauf", f"h1: {h1.text!r}"
-            # block 6: large square cover of the current song in the status card
+            # C3: large square cover of the current song - own right column, side equals
+            # the card inner height (card height - 32px padding), never grows the card
             big = has("current-cover-large")
             brect = big.rect
             box = driver.execute_script(
                 "const i = document.querySelector(\"[data-testid='current-cover-large']\");"
                 "const b = i.parentElement.getBoundingClientRect();"
-                "const row = i.parentElement.parentElement.getBoundingClientRect();"
-                "return {w: b.width, h: b.height, rowH: row.height};"
+                "const row = i.parentElement.getBoundingClientRect();"
+                "const card = i.closest('div.rounded-lg');"
+                "const content = i.parentElement.firstElementChild;"
+                "return {w: b.width, h: b.height, rowH: row.height, cardH: card.clientHeight, contentH: content.clientHeight, cardW: card.clientWidth};"
             )
             assert abs(brect["width"] - brect["height"]) < 0.6, f"current-cover-large not square: {brect}"
             assert brect["width"] > 50, f"current-cover-large collapsed: {brect}"
             assert abs(box["w"] - box["h"]) < 0.6, f"cover box not square: {box}"
-            assert abs(box["h"] - box["rowH"]) < 2, f"cover must fill the card height: {box}"
+            assert abs(box["h"] - (box["cardH"] - 32)) < 2, f"cover height must equal card inner height (cardH-32): {box}"
+            assert abs(box["rowH"] - box["contentH"]) < 2, f"cover must not grow the row beyond the content: {box}"
+            # C11: the large cover uses the 300x300 source
+            assert big.get_attribute("src") == "http://img/t1-300", f"large cover must use cover_url_300: {big.get_attribute('src')}"
             # block 5: queue cover renders above the progress fill
             qcov_cls = has("cover-1").get_attribute("class") or ""
             assert "z-10" in qcov_cls and "relative" in qcov_cls
@@ -358,6 +364,38 @@ def main() -> int:
             assert "h-12 w-12" in (cov.get_attribute("class") or "")
 
         check("queue-rows-three-lines", c_queue_rows_three_lines)
+
+        def c_mobile_375_public_nav_cover():
+            # C4: at 375px the large cover is its own square row below the content,
+            # never wider than the card inner width; C9: nav buttons share a row below
+            # the title/version block; C7: badges keep whitespace-nowrap
+            driver.set_window_size(375, 900)
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            cov = has("current-cover-large")
+            geo = driver.execute_script(
+                "const i = document.querySelector(\"[data-testid='current-cover-large']\");"
+                "const b = i.parentElement.getBoundingClientRect();"
+                "const card = i.closest('div.rounded-lg');"
+                "const content = document.querySelector(\"[data-testid='public-status']\");"
+                "const cr = content.getBoundingClientRect();"
+                "return {w: b.width, h: b.height, top: b.top, contentBottom: cr.bottom, cardInnerW: card.clientWidth - 32};"
+            )
+            assert abs(geo["w"] - geo["h"]) < 0.6, f"C4: mobile cover not square: {geo}"
+            assert geo["w"] <= geo["cardInnerW"] + 1, f"C4: mobile cover wider than card inner width: {geo}"
+            assert geo["top"] >= geo["contentBottom"] - 1, f"C4: mobile cover must be its own row below the content: {geo}"
+            title = driver.find_element(By.CSS_SELECTOR, "nav span.font-bold")
+            ver = has("nav-version")
+            navbtn = has("nav-public")
+            assert navbtn.rect["y"] >= ver.rect["y"] + ver.rect["height"] - 1, f"C9: nav buttons must be below the title block: {navbtn.rect} vs {ver.rect}"
+            assert abs(navbtn.rect["y"] - has("nav-login").rect["y"]) < 2, "C9: all nav buttons must share one row"
+            assert title.rect["y"] <= ver.rect["y"], "title must be the first nav line"
+            # C7: privileged badge keeps nowrap on mobile too
+            assert "whitespace-nowrap" in (has("privileged-badge-2").get_attribute("class") or "")
+            driver.set_window_size(1280, 2000)
+            time.sleep(0.6)
+
+        check("mobile-375-public-nav-cover", c_mobile_375_public_nav_cover)
 
         # count /api/public/status requests from here on (PLA-031/052); MOD-378: the hook can
         # override queue_state in status responses (public + monitoring) to test the hint
@@ -581,20 +619,21 @@ def main() -> int:
             assert "Testlied" in tick_texts and "Adminsong" in tick_texts, f"plays chart tick labels: {tick_texts}"
             for t in data["ticks"]:
                 assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped: {t} vs chart x={data['chartX']} w={data['chartW']}"
-            # backend cap scenario: 10 entries -> all ten titles fully readable
-            titles = ["Lied %02d" % i for i in range(1, 11)]
+            # C2: no backend cap anymore - 12 entries -> all twelve titles fully readable
+            # and the chart grows with the queue size (height = max(160, 56 + n*30))
+            titles = ["Lied %02d" % i for i in range(1, 13)]
             driver.execute_cdp_cmd(
                 "Page.addScriptToEvaluateOnNewDocument",
-                {"source": "window.__playsOverride = " + _json.dumps([{"title": t, "plays": 11 - i} for i, t in enumerate(titles, 1)]) + ";"},
+                {"source": "window.__playsOverride = " + _json.dumps([{"title": t, "plays": 13 - i} for i, t in enumerate(titles, 1)]) + ";"},
             )
             driver.get(BACKEND_URL)
             time.sleep(1.5)
             data = _chart_ticks()
             tick_texts = [t["txt"] for t in data["ticks"]]
-            assert set(titles) <= set(tick_texts), f"10-entry chart missing titles: {tick_texts}"
-            assert data["chartH"] >= 250, f"chart must grow with 10 entries: h={data['chartH']}"
+            assert set(titles) <= set(tick_texts), f"12-entry chart missing titles: {tick_texts}"
+            assert data["chartH"] >= 400, f"chart must grow with 12 entries (56+12*30=416): h={data['chartH']}"
             for t in data["ticks"]:
-                assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped at 10 entries: {t}"
+                assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped at 12 entries: {t}"
             driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playsOverride = undefined;"})
             driver.get(BACKEND_URL)
             time.sleep(1.5)
@@ -873,6 +912,18 @@ def main() -> int:
             badge = has("role-badge-song-1")
             assert badge.text == "Playlist-Manager", f"badge must show the display name: {badge.text!r}"
             assert "playlist_manager" not in badge.text
+            # C7: the badge never breaks internally
+            assert "whitespace-nowrap" in (badge.get_attribute("class") or ""), badge.get_attribute("class")
+            assert driver.execute_script("return getComputedStyle(arguments[0]).whiteSpace", badge) == "nowrap"
+            # C8/C11: playlist covers are exactly 48x48 from the 64x64 source
+            pcov = has("cover-1")
+            assert "h-12 w-12" in (pcov.get_attribute("class") or ""), pcov.get_attribute("class")
+            assert pcov.get_attribute("src") == "http://img/t1", f"small cover must use the 64px source: {pcov.get_attribute('src')}"
+            prect = pcov.rect
+            assert abs(prect["width"] - 48) < 0.6 and abs(prect["height"] - 48) < 0.6, f"cover-1 {prect} != 48x48"
+            # C8: song row cells use 2px vertical padding
+            pad = driver.execute_script("const td = document.querySelector(\"[data-testid='song-row-1'] td\"); return getComputedStyle(td).paddingTop;")
+            assert pad == "2px", f"song row padding-top: {pad}"
             # MOD-387: icon buttons with the old texts as tooltips; testids unchanged
             assert has("del-1").get_attribute("title") == "Entfernen"
             assert "bg-red-900/60" in (has("del-1").get_attribute("class") or "")  # danger look
@@ -973,6 +1024,19 @@ def main() -> int:
                 assert r["x"] >= -1 and r["x"] + r["width"] <= 391, f"{tid} exceeds the 390px viewport: {r}"
             # stacked add row: link input above the select (flex-col below md)
             assert has("admin-link").rect["y"] < has("add-user-select").rect["y"]
+            # C8/C11: mobile card cover is also exactly 48x48 from the 64px source, card py = 2px
+            mcov = has("cover-1")
+            mrect = mcov.rect
+            assert abs(mrect["width"] - 48) < 0.6 and abs(mrect["height"] - 48) < 0.6, f"mobile cover-1 {mrect} != 48x48"
+            assert mcov.get_attribute("src") == "http://img/t1", mcov.get_attribute("src")
+            mpad = driver.execute_script("const el = document.querySelector(\"[data-testid='song-row-1']\"); return getComputedStyle(el).paddingTop;")
+            assert mpad == "2px", f"mobile song card padding-top: {mpad}"
+            # C10: action buttons and the user dropdown share one line; the dropdown is
+            # narrow and content-based (capped at 42vw), not full width
+            sel = has("assign-select-2")
+            tops = {round(has(t).rect["y"], 1) for t in ("up-2", "down-2", "del-2", "assign-2", "assign-select-2")}
+            assert len(tops) == 1, f"C10: buttons and dropdown must share one line at 390px: {tops}"
+            assert sel.rect["width"] <= 0.42 * 390 + 2, f"dropdown must be capped at 42vw: {sel.rect['width']}"
             driver.set_window_size(1280, 2000)
             time.sleep(0.6)
             assert has("playlist-table"), "table must render again at md+"
@@ -1040,19 +1104,25 @@ def main() -> int:
             # (the seeded daemon report can be stale by the time this tab runs -> source may be Web API)
             src = text_of("playback-source")
             assert ("Quelle: Daemon" in src or "Quelle: Web API" in src) and "beobachtet um" in src and "letzter Web-API-Abruf" in src, f"source hint incomplete: {src!r}"
-            # block 6: large square cover in the monitoring card
+            # C3: large square cover in the monitoring card - side equals the card inner
+            # height (card height - 32px), measured from the content column, never
+            # growing the card; C11: 300x300 source
             mcov = has("monitoring-cover-large")
             mrect = mcov.rect
             mbox = driver.execute_script(
                 "const i = document.querySelector(\"[data-testid='monitoring-cover-large']\");"
                 "const b = i.parentElement.getBoundingClientRect();"
-                "const row = i.parentElement.parentElement.getBoundingClientRect();"
-                "return {w: b.width, h: b.height, rowH: row.height};"
+                "const row = i.parentElement.getBoundingClientRect();"
+                "const card = i.closest('div.rounded-lg');"
+                "const content = i.parentElement.firstElementChild;"
+                "return {w: b.width, h: b.height, rowH: row.height, cardH: card.clientHeight, contentH: content.clientHeight};"
             )
             assert abs(mrect["width"] - mrect["height"]) < 0.6, f"monitoring-cover-large not square: {mrect}"
             assert mrect["width"] > 50, f"monitoring-cover-large collapsed: {mrect}"
             assert abs(mbox["w"] - mbox["h"]) < 0.6, f"cover box not square: {mbox}"
-            assert abs(mbox["h"] - mbox["rowH"]) < 2, f"cover must fill the card height: {mbox}"
+            assert abs(mbox["h"] - (mbox["cardH"] - 32)) < 2, f"cover height must equal card inner height (cardH-32): {mbox}"
+            assert abs(mbox["rowH"] - mbox["contentH"]) < 2, f"cover must not grow the row beyond the content: {mbox}"
+            assert mcov.get_attribute("src") == "http://img/t1-300", f"monitoring large cover must use cover_url_300: {mcov.get_attribute('src')}"
 
         check("admin-monitoring", c_monitoring)
 
@@ -1348,6 +1418,13 @@ def main() -> int:
             assert "name" in d3 and "Alt" in d3 and "Probelauf" in d3  # config_change key old -> new
             d4 = driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-details-4']").text
             assert "volume" in d4 and "daemon" in d4  # playback_command: action, channel
+            # C6: every entry is a compact card and the details never contain raw JSON
+            for eid in (1, 2, 3, 4, 5):
+                card = driver.find_element(By.CSS_SELECTOR, f"[data-testid='audit-{eid}']")
+                cls = card.get_attribute("class") or ""
+                assert "rounded" in cls and "border" in cls and "p-2" in cls, f"audit-{eid} must be a compact card: {cls!r}"
+                det = driver.find_element(By.CSS_SELECTOR, f"[data-testid='audit-details-{eid}']").text
+                assert "{" not in det and '"' not in det, f"audit-details-{eid} must not contain JSON syntax: {det!r}"
             # T4: override entry -> badge + comment always rendered on its own line
             assert has("override-badge-5")
             assert "Override" in has("override-badge-5").text
@@ -1609,6 +1686,29 @@ def main() -> int:
             assert has("audit-1")  # unfiltered again
 
         check("admin-audit-override-filter", c_audit_override_filter)
+
+        def c_audit_revertible_filter():
+            # C6: "Nur Revertierbare" is bound to the backend revertible param and is
+            # independent of the override filter (seeded: song_add x2 revertible,
+            # config_change + playback_command not, song_remove_override = override only)
+            has("tab-audit").click()
+            time.sleep(1)
+            assert has("filter-revertible")
+            opts = [o.get_attribute("value") for o in has("filter-revertible").find_elements(By.TAG_NAME, "option")]
+            assert "" in opts and "true" in opts, f"revertible filter options: {opts}"
+            set_select("filter-revertible", "true")
+            time.sleep(1.2)
+            entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='audit-list'] li")
+            ids = {e.get_attribute("data-testid") for e in entries}
+            assert ids == {"audit-1", "audit-2"}, f"revertible filter must show exactly the revertible entries: {ids}"
+            for e in entries:
+                eid = e.get_attribute("data-testid").replace("audit-", "")
+                assert driver.find_elements(By.CSS_SELECTOR, f"[data-testid='revert-{eid}']"), f"revert button missing for {eid}"
+            set_select("filter-revertible", "")
+            time.sleep(1.2)
+            assert has("audit-3") and has("audit-5")  # unfiltered again
+
+        check("admin-audit-revertible-filter", c_audit_revertible_filter)
 
         def c_admin_pages_mobile_390():
             # T6/T7/T8: monitoring, audit and event admin pages must not overflow
