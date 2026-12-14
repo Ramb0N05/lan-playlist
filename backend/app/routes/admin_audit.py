@@ -12,7 +12,7 @@ from ..auth.dependencies import require_permission
 from ..db import get_db
 from ..models import AuditLog, Event, Song, User, UserEventState, display_name_of
 from ..services import audit, budget
-from ..services.playlist import remove_song_async, song_played
+from ..services.playlist import _current_day_index, remove_song_async, song_played
 from ..spotify.client import SpotifyClient
 from ..timeutil import parse_iso
 
@@ -94,7 +94,13 @@ async def revert_entry(entry_id: int, db: Session = Depends(get_db), admin: User
     elif entry.action == "song_assign":
         song = db.get(Song, payload.get("song_id"))
         if song is not None and song.added_by_user_id is not None:
-            state = budget.get_state(db, song.event_id, song.added_by_user_id, 1)
+            # B4: refund exactly the state that was charged - the day_index stored in
+            # the assign payload; fallback: the current day index at revert time
+            event = db.get(Event, song.event_id)
+            day_index = payload.get("day_index")
+            if day_index is None:
+                day_index = _current_day_index(db, event) if event is not None else 1
+            state = budget.get_state(db, song.event_id, song.added_by_user_id, day_index)
             if state is not None:
                 state.budget_remaining_sec += song.duration_ms // 1000
             song.added_by_user_id = None

@@ -288,7 +288,8 @@ async def assign_song(db: Session, spotify_client, event: Event, config: EventCo
     audit.log_action(
         db, "song_assign",
         {"event_id": event.id, "song_id": song.id, "user_id": user_id,
-         "user": display_name_of(assigned_user) if assigned_user else None},  # C6: human-readable audit rendering
+         "user": display_name_of(assigned_user) if assigned_user else None,  # C6: human-readable audit rendering
+         "day_index": day_index},  # B4: the charged day, so a revert refunds exactly this state
         actor_user_id=actor.id, comment=override_comment,
     )
     db.commit()

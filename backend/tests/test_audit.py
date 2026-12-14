@@ -222,3 +222,34 @@ async def test_remove_song_with_override_comment_logs_song_remove_override(db, u
     assert entry2.action == "song_remove"
     assert not audit.is_override_entry(entry2)
     db.commit()
+
+
+async def test_b4_revert_song_assign_refunds_the_charged_day(db, user, event):
+    """B4: assign on day 2 charges the day-2 state; reverting the assign refunds
+    exactly that day-2 state (payload day_index), the day-1 state stays untouched."""
+    from datetime import datetime, timezone
+
+    from app.models import AppSetting, EventConfig, Song
+    from app.routes.admin_audit import revert_entry
+    from app.services import budget
+    from app.services.playlist import assign_song
+    from app.timeutil import to_iso
+
+    cfg = db.get(EventConfig, event.id)
+    db.add(AppSetting(key=f"sunrise_applied_{event.id}", value="2"))  # day 2 active
+    song = Song(event_id=event.id, spotify_track_id="t9", title="T9", artist="A9", duration_ms=180000,
+                added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1)
+    db.add(song)
+    s1 = budget.ensure_state(db, event, cfg, user.id, 1)
+    s1.budget_remaining_sec = 111
+    db.commit()
+    await assign_song(db, None, event, cfg, song, user.id, "", user)
+    s2 = budget.get_state(db, event.id, user.id, 2)
+    assert s2 is not None and s2.budget_remaining_sec == 5 * 60 - 180  # following-days budget minus song
+    assign_entry = db.execute(select(AuditLog).where(AuditLog.action == "song_assign")).scalar_one()
+    payload = json.loads(assign_entry.payload_json)
+    assert payload["day_index"] == 2
+    await revert_entry(assign_entry.id, db=db, admin=user)
+    assert budget.get_state(db, event.id, user.id, 2).budget_remaining_sec == 5 * 60, "day-2 state must be refunded"
+    assert budget.get_state(db, event.id, user.id, 1).budget_remaining_sec == 111, "day-1 state must stay unchanged"
+    assert song.added_by_user_id is None
