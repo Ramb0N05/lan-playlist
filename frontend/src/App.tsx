@@ -94,27 +94,33 @@ export default function App() {
       {/* C9: below md the title/version block is the first row and all nav buttons
           share a new row underneath; from md on everything stays in one line */}
       <nav className="flex flex-col gap-2 border-b border-neutral-800 px-4 py-2 md:flex-row md:flex-wrap md:items-center">
-        {/* block 1: title and version stacked in two lines */}
-        <div className="flex flex-col">
-          {/* B10: title at ~1.1rem */}
-          <span className="text-[1.1rem] font-bold">LAN-Playlist</span>
-          {/* B10: version line at ~0.7rem, "Backend" renamed to "API" (same content) */}
-          <span className="text-[0.7rem] text-neutral-400" data-testid="nav-version">
-            v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
-          </span>
-        </div>
-        {/* C9: md:contents dissolves this wrapper into the nav row from md on */}
-        <div className="flex flex-wrap items-center gap-2 md:contents">
-          {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
-          <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
-          {role && <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
-          {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
+        {/* B7: below md the first row is the title/version block plus logout/login right
+            (ml-auto), vertically centered between the two text lines; from md on the
+            whole nav stays one line (logout/login still pinned right via ml-auto) */}
+        <div className="flex items-center">
+          {/* block 1: title and version stacked in two lines */}
+          <div className="flex flex-col">
+            {/* B10: title at ~1.1rem */}
+            <span className="text-[1.1rem] font-bold">LAN-Playlist</span>
+            {/* B10: version line at ~0.7rem, "Backend" renamed to "API" (same content) */}
+            <span className="text-[0.7rem] text-neutral-400" data-testid="nav-version">
+              v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
+            </span>
+          </div>
           {role ? (
             // T9: logout pinned to the far right with the soft danger look
             <Button variant="dangerSoft" onClick={() => logout.mutate()} testId="logout-button" className="ml-auto">Abmelden</Button>
           ) : (
             <Button onClick={() => setShowLogin(true)} testId="nav-login" className="ml-auto">Anmelden</Button>
           )}
+        </div>
+        {/* C9: md:contents dissolves this wrapper into the nav row from md on;
+            below md the page buttons share their own row under the title block */}
+        <div className="flex flex-wrap items-center gap-2 md:contents">
+          {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
+          <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
+          {role && <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
+          {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
         </div>
       </nav>
 

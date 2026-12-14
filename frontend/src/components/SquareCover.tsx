@@ -30,7 +30,8 @@ export function SquareCover({ src, testId, className = "" }: { src: string; test
 
   if (isMobile) {
     return (
-      <div className={`aspect-square w-full max-w-[300px] ${className}`}>
+      // B7: capped at 300x300 via max-width/max-height, still square (aspect-ratio)
+      <div className={`aspect-square w-full max-h-[300px] max-w-[300px] ${className}`}>
         <img src={src} alt="" className="h-full w-full rounded object-cover" data-testid={testId} />
       </div>
     );
@@ -39,7 +40,8 @@ export function SquareCover({ src, testId, className = "" }: { src: string; test
   return (
     <div
       ref={wrapperRef}
-      className={`shrink-0 self-start ${className}`}
+      // B7: side = min(measured content-column height, 300px) via max-width/max-height
+      className={`max-h-[300px] max-w-[300px] shrink-0 self-start ${className}`}
       style={size > 0 ? { width: size, height: size } : undefined}
     >
       <img src={src} alt="" className="h-full w-full rounded object-cover" data-testid={testId} />
