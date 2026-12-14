@@ -162,8 +162,14 @@ export function UserView() {
           {o?.songs?.length ? (
             o.songs.map((s) => (
               <li key={s.id} className="flex items-center justify-between gap-2">
-                <span>
-                  {s.position}. {s.title} – {s.artist} ({formatDuration(s.duration_ms)})
+                {/* block 2: 32x32 cover left of the text when cover_url is set */}
+                <span className="flex items-center gap-2">
+                  {s.cover_url && (
+                    <img src={s.cover_url} alt="" className="h-8 w-8 shrink-0 rounded object-cover" data-testid={`my-song-cover-${s.id}`} />
+                  )}
+                  <span>
+                    {s.position}. {s.title} – {s.artist} ({formatDuration(s.duration_ms)})
+                  </span>
                 </span>
                 {s.removable && (
                   <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`remove-${s.id}`}>

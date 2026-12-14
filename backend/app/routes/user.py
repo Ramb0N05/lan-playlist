@@ -42,6 +42,10 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
     ).scalars().all()
     from ..services.playlist import song_played
 
+    # block 2: covers from the TrackCache (same pattern as the admin playlist view)
+    from ..models import TrackCache
+
+    caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
     return {
         "event": {"id": event.id, "name": event.name, "timezone": event.timezone},
         "day_index": day_index,
@@ -57,6 +61,7 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
                 "duration_ms": s.duration_ms,
                 "position": s.position_in_playlist,
                 "removable": not song_played(db, s),
+                "cover_url": caches[s.spotify_track_id].cover_url if s.spotify_track_id in caches else None,
             }
             for s in songs
         ],

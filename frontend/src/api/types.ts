@@ -16,6 +16,7 @@ export interface PublicStatus {
     source: "daemon" | "web_api";
     track_id: string | null;
     cover_url: string | null;
+    cover_url_300: string | null; // block 6: ~300px variant for the large cover
     queue_state: "ok" | "foreign_playlist" | "manual_queue" | "unknown";
   } | null;
   queue: {
@@ -39,6 +40,7 @@ export interface PublicStatus {
   active_device_name: string | null;
   foreign_context: boolean;
   sunrise_source: string;
+  reset_mode_label: string; // block 10/12: label of the configured reset mode
 }
 
 export interface PublicStats {
@@ -55,7 +57,7 @@ export interface MeOverview {
   gaming_done: boolean;
   bonus_claimed: boolean;
   next_reset_ts: string | null;
-  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean }[];
+  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null }[];
 }
 
 export interface Me {
@@ -127,7 +129,7 @@ export interface MonitoringStatus {
     web_api: { shuffle: boolean | null; loop: "off" | "track" | "playlist" | null };
     daemon: { shuffle: boolean | null; loop: "off" | "track" | "playlist" | null };
   };
-  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean; queue_state?: "ok" | "foreign_playlist" | "manual_queue" | "unknown"; added_by?: string | null };
+  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean; queue_state?: "ok" | "foreign_playlist" | "manual_queue" | "unknown"; added_by?: string | null; cover_url?: string | null; cover_url_300?: string | null };
   devices: {
     id: number;
     name: string;
