@@ -1,10 +1,11 @@
 // ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
 // Status polls every 5 s; the progress display interpolates locally with a 1 s tick (no network).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
+import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
@@ -47,27 +48,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // E2: identical representation for partially played songs (own chart below)
   const partialPlaysData = (charts.data?.partial_plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, "Teilweise": p.plays }));
 
-  // block 8: progress-fill animation state - the width itself advances per rAF tick
-  // (no per-poll transition restart); mount/unmount via <= 300 ms clip-path wipe; the
-  // unmount copy keeps the old bar visible for 300 ms so it wipes out instead of popping
-  const currentQueuePos =
-    s?.queue?.find((q) => !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id)?.position ?? null;
-  const [exitingBar, setExitingBar] = useState<{ position: number; widthPct: number } | null>(null);
-  const lastBarRef = useRef<{ position: number; widthPct: number } | null>(null);
-  const prevPosRef = useRef<number | null>(null);
-  useEffect(() => {
-    const prev = prevPosRef.current;
-    prevPosRef.current = currentQueuePos;
-    if (prev !== null && prev !== currentQueuePos) {
-      const last = lastBarRef.current;
-      if (last && last.position === prev) {
-        setExitingBar(last);
-        const id = setTimeout(() => setExitingBar(null), 300); // matches queue-wipe-out duration
-        return () => clearTimeout(id);
-      }
-    }
-    return undefined;
-  }, [currentQueuePos]);
+  // block 8 + E6: progress-fill animation state lives in the shared useQueueWipe hook -
+  // the unmount copy keeps the old bar visible for 300 ms so it wipes out instead of popping
+  const { exitingBar } = useQueueWipe(s?.queue, s?.current?.song_id ?? null, progressMs);
 
   const copyPlaylistLink = async () => {
     if (!s?.playlist_url) return;
@@ -159,79 +142,38 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
             s.queue.map((q) => {
               // MOD-385: highlight via the internal song id; null current song_id -> no match
               const isCurrent = !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id;
-              const qProgress =
-                isCurrent && s.current && s.current.duration_ms > 0
-                  ? Math.min(100, (progressMs / s.current.duration_ms) * 100)
-                  : 0;
-              if (isCurrent) lastBarRef.current = { position: q.position, widthPct: qProgress };
               return (
-                <li
+                <QueueSongCard
                   key={q.position}
-                  data-testid={`queue-item-${q.position}`}
-                  // B6: every queue row is its own card (border like the mobile admin cards)
-                  className={`relative flex items-center gap-2 overflow-hidden rounded-lg border border-neutral-800 px-2 py-1 ${
-                    isCurrent ? "font-semibold text-emerald-300" : ""
-                  }`}
-                >
-                  {isCurrent && (
-                    <span
-                      className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-in_300ms_ease-out]"
-                      style={{ width: `${qProgress}%` }}
-                      data-testid="progress-bar"
-                    />
-                  )}
-                  {/* block 8: wipe-out copy of the previous current row's fill for 300 ms after a song change */}
-                  {exitingBar && exitingBar.position === q.position && !isCurrent && (
-                    <span
-                      className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-out_300ms_ease-in]"
-                      style={{ width: `${exitingBar.widthPct}%` }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  {/* B6: position number always vertically centered in front of the cover */}
-                  <span className="relative z-10 shrink-0 self-center text-neutral-400">#{q.position}</span>
-                  {q.cover_url && (
-                    // MOD-398 (D-088): queue covers on the public page are 48x48 (h-12 w-12);
-                    // block 5: relative + z-10 so the cover renders above the progress fill
-                    <img src={q.cover_url} alt="" className="relative z-10 h-12 w-12 rounded object-cover" data-testid={`cover-${q.position}`} />
-                  )}
-                  {/* D-108: three text lines next to the cover (cover spans all lines);
-                      all three lines always render so row heights stay stable */}
-                  <span className="relative min-w-0 flex-1">
-                    <div>{q.title}</div>
-                    <div>{q.artist}</div>
-                    <div>
-                      {isCurrent ? (
-                        // current row: the duration slot carries the interpolated "m:ss von m:ss"
-                        <span data-testid={`queue-progress-${q.position}`}>
-                          {formatDuration(progressMs)} von {formatDuration(s.current!.duration_ms)}
-                        </span>
-                      ) : (
-                        formatDuration(q.duration_ms)
-                      )}
-                      {" · "}
-                      {/* B1: add timestamp between duration and user (de-DE locale, e.g. "14.12.2026, 06:39") */}
-                      {q.added_at ? new Date(q.added_at).toLocaleString("de-DE") : ""}
-                      {" · "}
-                      {q.privileged ? (
-                        <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
-                          Privileged
-                        </span>
-                      ) : (
-                        q.added_by && (
-                          <>
-                            {q.added_by}
-                            {q.added_by_role && q.added_by_role !== s.default_role && (
-                              <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
-                                {q.added_by_role_display_name ?? q.added_by_role}
-                              </span>
-                            )}
-                          </>
-                        )
-                      )}
-                    </div>
-                  </span>
-                </li>
+                  item={q}
+                  isCurrent={isCurrent}
+                  progressMs={isCurrent && s.current ? progressMs : 0}
+                  wipeOutWidthPct={exitingBar && exitingBar.position === q.position ? exitingBar.widthPct : null}
+                  trailing={
+                    q.privileged ? (
+                      <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
+                        Privileged
+                      </span>
+                    ) : (
+                      q.added_by && (
+                        <>
+                          {q.added_by}
+                          {q.added_by_role && q.added_by_role !== s.default_role && (
+                            <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
+                              {q.added_by_role_display_name ?? q.added_by_role}
+                            </span>
+                          )}
+                        </>
+                      )
+                    )
+                  }
+                  testIds={{
+                    row: `queue-item-${q.position}`,
+                    cover: `cover-${q.position}`,
+                    progress: `queue-progress-${q.position}`,
+                    bar: "progress-bar",
+                  }}
+                />
               );
             })
           ) : (

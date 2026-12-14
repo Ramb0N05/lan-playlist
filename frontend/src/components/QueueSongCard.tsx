@@ -1,0 +1,140 @@
+// E6: shared queue-song card (D-429 markup) used by the public queue (PublicHome)
+// and by "Meine Songs" (UserView) - identical look: position, 48x48 cover, three
+// text lines (title / artist / duration \u00b7 timestamp \u00b7 optional trailing),
+// current-song highlight with progress fill and the 300 ms queue-wipe-in/out animation.
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { formatDuration } from "./ui";
+
+export interface QueueSongItem {
+  position: number;
+  title: string;
+  artist: string;
+  duration_ms: number;
+  added_at?: string | null;
+  cover_url?: string | null;
+  song_id?: number | null;
+}
+
+export interface QueueSongTestIds {
+  row: string;
+  cover: string;
+  progress: string;
+  bar: string;
+}
+
+// Tracks the previous current row's fill bar so it can wipe out for 300 ms after a
+// song change (queue-wipe-out); shared by both pages via the same logic as before.
+export function useQueueWipe<T extends { position: number; song_id?: number | null; duration_ms: number }>(
+  items: T[] | undefined,
+  currentSongId: number | null | undefined,
+  progressMs: number,
+) {
+  const currentPos = items?.find((q) => currentSongId != null && q.song_id === currentSongId)?.position ?? null;
+  const [exitingBar, setExitingBar] = useState<{ position: number; widthPct: number } | null>(null);
+  const lastBarRef = useRef<{ position: number; widthPct: number } | null>(null);
+  const prevPosRef = useRef<number | null>(null);
+  useEffect(() => {
+    const prev = prevPosRef.current;
+    prevPosRef.current = currentPos;
+    if (currentPos !== null) {
+      const q = items?.find((i) => i.position === currentPos);
+      if (q) {
+        lastBarRef.current = {
+          position: currentPos,
+          widthPct: q.duration_ms > 0 ? Math.min(100, (progressMs / q.duration_ms) * 100) : 0,
+        };
+      }
+    }
+    if (prev !== null && prev !== currentPos) {
+      const last = lastBarRef.current;
+      if (last && last.position === prev) {
+        setExitingBar(last);
+        const id = setTimeout(() => setExitingBar(null), 300); // matches queue-wipe-out duration
+        return () => clearTimeout(id);
+      }
+    }
+    return undefined;
+  }, [currentPos, progressMs, items]);
+  return { currentPos, exitingBar };
+}
+
+export function QueueSongCard({
+  item,
+  isCurrent,
+  progressMs,
+  wipeOutWidthPct,
+  trailing,
+  actions,
+  testIds,
+}: {
+  item: QueueSongItem;
+  isCurrent: boolean;
+  progressMs: number; // displayed (interpolated) position of the current song
+  wipeOutWidthPct: number | null; // width of the exiting bar copy when this row was the previous current
+  trailing?: ReactNode; // line 3 after the timestamp (user / privileged badge on the public queue)
+  actions?: ReactNode; // optional action area at the end of the row (e.g. Entfernen)
+  testIds: QueueSongTestIds;
+}) {
+  const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
+  return (
+    <li
+      data-testid={testIds.row}
+      // B6: every queue row is its own card (E8: border removed, position span gets a fixed width)
+      className={`relative flex items-center gap-2 overflow-hidden rounded-lg border border-neutral-800 px-2 py-1 ${
+        isCurrent ? "font-semibold text-emerald-300" : ""
+      }`}
+    >
+      {isCurrent && (
+        <span
+          className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-in_300ms_ease-out]"
+          style={{ width: `${qProgress}%` }}
+          data-testid={testIds.bar}
+        />
+      )}
+      {/* block 8: wipe-out copy of the previous current row's fill for 300 ms after a song change */}
+      {wipeOutWidthPct !== null && !isCurrent && (
+        <span
+          className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-out_300ms_ease-in]"
+          style={{ width: `${wipeOutWidthPct}%` }}
+          aria-hidden="true"
+        />
+      )}
+      {/* B6: position number always vertically centered in front of the cover */}
+      <span className="relative z-10 shrink-0 self-center text-neutral-400">#{item.position}</span>
+      {item.cover_url && (
+        // MOD-398 (D-088): queue covers are 48x48 (h-12 w-12); relative + z-10 above the progress fill
+        <img src={item.cover_url} alt="" className="relative z-10 h-12 w-12 rounded object-cover" data-testid={testIds.cover} />
+      )}
+      {/* D-108: three text lines next to the cover (cover spans all lines);
+          all three lines always render so row heights stay stable */}
+      <span className="relative min-w-0 flex-1">
+        <div>{item.title}</div>
+        <div>{item.artist}</div>
+        <div>
+          {isCurrent ? (
+            // current row: the duration slot carries the interpolated "m:ss von m:ss"
+            <span data-testid={testIds.progress}>
+              {formatDuration(progressMs)} von {formatDuration(item.duration_ms)}
+            </span>
+          ) : (
+            formatDuration(item.duration_ms)
+          )}
+          {item.added_at && (
+            <>
+              {" · "}
+              {new Date(item.added_at).toLocaleString("de-DE")}
+            </>
+          )}
+          {trailing && (
+            <>
+              {" · "}
+              {trailing}
+            </>
+          )}
+        </div>
+      </span>
+      {actions && <span className="relative z-10 shrink-0">{actions}</span>}
+    </li>
+  );
+}

@@ -3,9 +3,10 @@ import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
-import { usePollingQuery } from "../hooks/polling";
-import type { MeOverview, SearchResult } from "../api/types";
+import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
+import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { SpotifyAttribution } from "../components/Attribution";
+import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { Button, Card, Input, formatDuration, formatSec } from "../components/ui";
 
 // MOD-381/D-076: search debounce 400 ms, minimum 3 trimmed chars, 5 min identical-query cache
@@ -17,6 +18,11 @@ export function UserView() {
   const queryClient = useQueryClient();
   const overview = usePollingQuery<MeOverview>(["me-overview"], "/api/me/overview");
   const me = usePollingQuery<{ display_name?: string }>(["me"], "/api/auth/me", { refetchInterval: false });
+  // E6: same status stream as Public Home (5 s poll, shared query cache) so the
+  // current-song highlight appears with the same latency as in the public queue
+  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
+  const progressMs = useSmoothProgress(status.data?.current ?? null);
+  const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
   useEffect(() => {
     if (me.data?.display_name !== undefined) setDisplayName(me.data.display_name ?? "");
   }, [me.data?.display_name]);
@@ -158,26 +164,36 @@ export function UserView() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Meine Songs</h2>
+        {/* E6: "Meine Songs" uses the exact queue-card design of the public page
+            (cover, title, artist, duration · timestamp) - only without the user line;
+            a currently playing own song gets the same highlight + wipe animation */}
         <ul className="space-y-1 text-sm" data-testid="my-songs">
           {o?.songs?.length ? (
-            o.songs.map((s) => (
-              <li key={s.id} className="flex items-center justify-between gap-2">
-                {/* block 2: 32x32 cover left of the text when cover_url is set */}
-                <span className="flex items-center gap-2">
-                  {s.cover_url && (
-                    <img src={s.cover_url} alt="" className="h-8 w-8 shrink-0 rounded object-cover" data-testid={`my-song-cover-${s.id}`} />
-                  )}
-                  <span>
-                    {s.position}. {s.title} – {s.artist} ({formatDuration(s.duration_ms)})
-                  </span>
-                </span>
-                {s.removable && (
-                  <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`remove-${s.id}`}>
-                    Entfernen
-                  </Button>
-                )}
-              </li>
-            ))
+            o.songs.map((s) => {
+              const isCurrent = !!status.data?.current && status.data.current.song_id !== null && status.data.current.song_id === s.id;
+              return (
+                <QueueSongCard
+                  key={s.id}
+                  item={s}
+                  isCurrent={isCurrent}
+                  progressMs={isCurrent ? progressMs : 0}
+                  wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
+                  actions={
+                    s.removable ? (
+                      <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`remove-${s.id}`}>
+                        Entfernen
+                      </Button>
+                    ) : undefined
+                  }
+                  testIds={{
+                    row: `my-song-item-${s.id}`,
+                    cover: `my-song-cover-${s.id}`,
+                    progress: `my-song-progress-${s.id}`,
+                    bar: "my-song-progress-bar",
+                  }}
+                />
+              );
+            })
           ) : (
             <li>Keine eigenen Songs.</li>
           )}

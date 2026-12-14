@@ -62,6 +62,7 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
                 "position": s.position_in_playlist,
                 "removable": not song_played(db, s),
                 "cover_url": caches[s.spotify_track_id].cover_url if s.spotify_track_id in caches else None,
+                "added_at": s.added_at,  # E6: timestamp shown on the queue-style cards
             }
             for s in songs
         ],
