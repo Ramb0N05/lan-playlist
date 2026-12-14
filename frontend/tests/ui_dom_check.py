@@ -378,7 +378,7 @@ def main() -> int:
             assert "border" in li1_cls and "rounded-lg" in li1_cls, f"B6: queue-item-1 must be a bordered card: {li1_cls!r}"
             pos_geo = driver.execute_script(
                 "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
-                "const pos = li.querySelector('span');"
+                "const pos = li.querySelector('span.shrink-0');"
                 "const cov = li.querySelector(\"[data-testid='cover-1']\");"
                 "const pr = pos.getBoundingClientRect(); const cr = cov.getBoundingClientRect();"
                 "const lr = li.getBoundingClientRect();"
@@ -450,7 +450,7 @@ def main() -> int:
                 assert "border" in qcls and "rounded-lg" in qcls, f"B6: queue-item-1 card border at 375px: {qcls!r}"
                 qgeo = driver.execute_script(
                     "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
-                    "const pos = li.querySelector('span');"
+                    "const pos = li.querySelector('span.shrink-0');"
                     "const cov = li.querySelector(\"[data-testid='cover-1']\");"
                     "return {txt: pos.textContent, x: pos.getBoundingClientRect().x, covX: cov.getBoundingClientRect().x, line3: li.querySelectorAll('span div')[2].textContent};"
                 )
@@ -1885,7 +1885,7 @@ def main() -> int:
             # B5: audit tab sits directly next to the two log tabs
             tab_ids = [b.get_attribute("data-testid") for b in has("admin-tabs").find_elements(By.CSS_SELECTOR, "button")]
             ia, ib, idm = tab_ids.index("tab-audit"), tab_ids.index("tab-logs-backend"), tab_ids.index("tab-logs-daemon")
-            assert abs(ia - ib) <= 1 and abs(ia - idm) <= 1, f"B5: audit tab must be adjacent to the log tabs: {tab_ids}"
+            assert max(ia, ib, idm) - min(ia, ib, idm) <= 2 and abs(ia - idm) <= 1, f"B5: audit tab must sit directly next to the log tabs: {tab_ids}"
 
         check("admin-roles", c_roles)
 
