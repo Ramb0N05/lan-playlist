@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -83,10 +83,12 @@ def _login(client, username, password):
 # --- logstore unit tests ---
 
 
-def test_backend_log_ring_buffer_capacity_and_order():
-    handler = logstore.BackendLogHandler(capacity=3)
+def test_backend_log_persistent_order_newest_first():
+    # E1: the backend log is a persistent SQLite table; entries() reads it newest first
+    logstore.reset()
+    handler = logstore.BackendLogHandler()
     handler.setFormatter(logging.Formatter("%(message)s"))
-    logger = logging.getLogger("test.logstore.ring")
+    logger = logging.getLogger("test.logstore.persist")
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     logger.propagate = False
@@ -94,10 +96,92 @@ def test_backend_log_ring_buffer_capacity_and_order():
         for i in range(5):
             logger.info("msg-%d", i)
         entries = handler.entries(limit=10)
-        assert [e["message"] for e in entries] == ["msg-4", "msg-3", "msg-2"]  # newest first, capacity 3
-        assert all(e["level"] == "INFO" and e["logger"] == "test.logstore.ring" and e["ts"] for e in entries)
+        assert [e["message"] for e in entries][:5] == ["msg-4", "msg-3", "msg-2", "msg-1", "msg-0"]  # newest first
+        assert all(e["level"] == "INFO" and e["logger"] == "test.logstore.persist" and e["ts"] for e in entries)
     finally:
         logger.removeHandler(handler)
+    logstore.reset()
+
+
+def test_backend_log_retention_24h():
+    # E1: entries older than 24 h are purged on write, younger ones stay
+    logstore.reset()
+    from sqlalchemy import text
+
+    old_ts = to_iso(datetime.now(timezone.utc) - timedelta(hours=25))
+    new_ts = to_iso(datetime.now(timezone.utc) - timedelta(hours=1))
+    db = logstore._session()
+    try:
+        db.execute(
+            text("INSERT INTO backend_log_entries (ts, ts_epoch, level, logger, message) VALUES (:ts,:e,'INFO','t','old-entry')"),
+            {"ts": old_ts, "e": logstore._ts_epoch(old_ts)},
+        )
+        db.execute(
+            text("INSERT INTO backend_log_entries (ts, ts_epoch, level, logger, message) VALUES (:ts,:e,'INFO','t','new-entry')"),
+            {"ts": new_ts, "e": logstore._ts_epoch(new_ts)},
+        )
+        db.execute(
+            text("INSERT INTO daemon_log_entries (device_id, boot_id, seq, ts, ts_epoch, level, logger, message) VALUES (1,'b',1,:ts,:e,'INFO','d','old-daemon')"),
+            {"ts": old_ts, "e": logstore._ts_epoch(old_ts)},
+        )
+        db.execute(
+            text("INSERT INTO daemon_log_entries (device_id, boot_id, seq, ts, ts_epoch, level, logger, message) VALUES (1,'b',2,:ts,:e,'INFO','d','new-daemon')"),
+            {"ts": new_ts, "e": logstore._ts_epoch(new_ts)},
+        )
+        db.commit()
+    finally:
+        db.close()
+    # trigger a write -> purge runs
+    logging.getLogger("test.logstore.retention").warning("trigger write")
+    logstore.record_daemon_logs(1, [{"seq": 3, "boot_id": "b", "ts": to_iso(datetime.now(timezone.utc)), "level": "INFO", "logger": "d", "message": "fresh"}])
+    backend_msgs = [e["message"] for e in logstore.backend_logs(limit=100)]
+    assert "old-entry" not in backend_msgs and "new-entry" in backend_msgs
+    daemon_msgs = [e["message"] for e in logstore.daemon_logs(limit=100)]
+    assert "old-daemon" not in daemon_msgs and "new-daemon" in daemon_msgs and "fresh" in daemon_msgs
+    logstore.reset()
+
+
+def test_log_store_survives_restart_on_same_db():
+    # E1: a fresh store instance on the same DB file (simulated restart: engine
+    # globals dropped) loses no entries
+    logstore.reset()
+    logstore.record_daemon_logs(1, [
+        {"seq": 1, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc) - timedelta(seconds=2)), "level": "INFO", "logger": "daemon", "message": "persist-a"},
+        {"seq": 2, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc) - timedelta(seconds=1)), "level": "ERROR", "logger": "daemon", "message": "persist-b"},
+    ])
+    logging.getLogger("test.logstore.restart").warning("persist-backend")
+    import app.db as db_mod
+
+    db_mod._engine = None
+    db_mod._SessionLocal = None  # simulated restart: new engine on the same DATABASE_URL file
+    try:
+        stored = logstore.daemon_logs(limit=100)
+        assert [e["seq"] for e in stored] == [2, 1]  # dedup keys persisted, order kept
+        assert any(e["message"] == "persist-backend" for e in logstore.backend_logs(limit=100))
+        # dedup still works after the "restart" (UNIQUE constraint in the DB)
+        assert logstore.record_daemon_logs(1, [
+            {"seq": 1, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc) - timedelta(seconds=2)), "level": "INFO", "logger": "daemon", "message": "persist-a"},
+            {"seq": 3, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc)), "level": "INFO", "logger": "daemon", "message": "persist-c"},
+        ]) == 3
+        assert len(logstore.daemon_logs(limit=100)) == 3
+    finally:
+        logstore.reset()
+
+
+def test_audit_log_keeps_full_event_inventory(client, seeded, api_db):
+    # E1: audit entries are never purged - the audit endpoint returns the complete
+    # inventory of the event
+    from app.services import audit as audit_svc
+
+    for i in range(5):
+        audit_svc.log_action(api_db, "config_change", {"event_id": 1, "key": f"k{i}", "old_value": None, "new_value": i}, actor_user_id=seeded["admin"].id)
+    api_db.commit()
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/audit")
+    assert r.status_code == 200
+    entries = r.json()["entries"]
+    assert len(entries) >= 5
+    assert {e["payload"].get("key") for e in entries if e["action"] == "config_change"} >= {f"k{i}" for i in range(5)}
 
 
 def test_record_daemon_logs_dedup_by_boot_id_and_seq():
@@ -128,8 +212,8 @@ def _heartbeat_payload(with_log=True, heavy=True):
         payload["audio_devices"] = [{"id": "d1", "name": "Speaker", "is_default": True}]
     if with_log:
         payload["log"] = [
-            {"seq": 1, "boot_id": "b1", "ts": "2026-01-01T10:00:00+00:00", "level": "INFO", "logger": "daemon", "message": "beat ok"},
-            {"seq": 2, "boot_id": "b1", "ts": "2026-01-01T10:00:01+00:00", "level": "ERROR", "logger": "daemon.control.linux", "message": "pactl failed"},
+            {"seq": 1, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc) - timedelta(seconds=2)), "level": "INFO", "logger": "daemon", "message": "beat ok"},
+            {"seq": 2, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc) - timedelta(seconds=1)), "level": "ERROR", "logger": "daemon.control.linux", "message": "pactl failed"},
         ]
     return payload
 
@@ -214,11 +298,11 @@ def _seed_backend_entries():
 def _seed_daemon_entries():
     logstore.reset()
     logstore.record_daemon_logs(1, [
-        {"seq": 1, "boot_id": "b1", "ts": "2026-01-01T10:00:00+00:00", "level": "INFO", "logger": "daemon", "message": "beat ok"},
-        {"seq": 2, "boot_id": "b1", "ts": "2026-01-01T10:00:01+00:00", "level": "ERROR", "logger": "daemon.control.linux", "message": "pactl failed hard"},
+        {"seq": 1, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc) - timedelta(seconds=2)), "level": "INFO", "logger": "daemon", "message": "beat ok"},
+        {"seq": 2, "boot_id": "b1", "ts": to_iso(datetime.now(timezone.utc) - timedelta(seconds=1)), "level": "ERROR", "logger": "daemon.control.linux", "message": "pactl failed hard"},
     ])
     logstore.record_daemon_logs(2, [
-        {"seq": 1, "boot_id": "b2", "ts": "2026-01-01T10:00:02+00:00", "level": "WARNING", "logger": "daemon.supervisor", "message": "client not recognized"},
+        {"seq": 1, "boot_id": "b2", "ts": to_iso(datetime.now(timezone.utc)), "level": "WARNING", "logger": "daemon.supervisor", "message": "client not recognized"},
     ])
 
 
