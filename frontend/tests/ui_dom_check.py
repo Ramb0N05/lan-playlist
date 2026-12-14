@@ -324,6 +324,8 @@ def main() -> int:
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='next-up-song']"), "D-456: no next-up when the last queue song plays"
             assert has("last-added-song"), "D-456: last-added line stays"
             set_daemon_playback(True, 1000)  # restore the seeded playback (Testlied) for later checks
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
             # block 11: event name next to the headline
             h1 = driver.find_element(By.CSS_SELECTOR, "h1")
             assert h1.text == "LAN-Playlist · Probelauf", f"h1: {h1.text!r}"
@@ -871,7 +873,7 @@ def main() -> int:
             yaxis_w = driver.execute_script(
                 "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
                 "const h3 = q.querySelector('h3');"
-                "const ticks = Array.from(q.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick text'));"
+                "const ticks = Array.from(q.querySelectorAll('text')).filter((t) => t.textContent.startsWith('#'));"
                 "if (!ticks.length) return null;"
                 "const hr = h3.getBoundingClientRect();"
                 "const right = Math.max(...ticks.map((t) => t.getBoundingClientRect().right));"
@@ -938,7 +940,8 @@ def main() -> int:
             assert "3" in plays and "0" in partial, f"D-458: play-info values (3 full plays, 0 partial): {plays!r} {partial!r}"
             # D-458: last plays (3 rows of t1, de-DE) and eta of the currently playing song = 0:00
             last_plays = _dialog_text("song-detail-last-plays")
-            assert last_plays.startswith("Letzte Plays: ") and last_plays.count(",") == 2, f"D-458: last plays (3 timestamps): {last_plays!r}"
+            # de-DE timestamps contain a comma after the date - count the time parts instead
+            assert last_plays.startswith("Letzte Plays: ") and len(re.findall(r"\d{2}:\d{2}:\d{2}", last_plays)) == 3, f"D-458: last plays (3 timestamps): {last_plays!r}"
             eta = _dialog_text("song-detail-eta")
             assert eta == "Läuft voraussichtlich in: 0:00", f"D-458: eta of the current song: {eta!r}"
             # copy feedback
@@ -2336,11 +2339,13 @@ def main() -> int:
                 assert rows[i].startswith(f"{f}: ") and " Calls (vorherige Stunde: " in rows[i], f"D-460: family row {f}: {rows[i]!r}"
             assert rows[7].startswith("Gesamt: ") and " Calls (vorherige Stunde: " in rows[7], f"D-460: total row: {rows[7]!r}"
             total_el = counter.find_elements(By.XPATH, "./div")[7]
-            assert "double" in (total_el.value_of_css_property("border-top-style") or ""), "D-460: double border-top on the total row"
+            # Tailwind preflight sets border-style: solid with width 0 on all elements,
+            # so "no visible border" = width 0; the total row carries the double line
+            assert total_el.value_of_css_property("border-top-style") == "double", "D-460: double border-top on the total row"
+            assert total_el.value_of_css_property("border-top-width") != "0px", "D-460: total row double line must be visible"
             for i in range(7):
                 el = counter.find_elements(By.XPATH, "./div")[i]
-                style = el.value_of_css_property("border-top-style") or ""
-                assert style in ("none", ""), f"D-460: no border on family row {i}: {style!r}"
+                assert el.value_of_css_property("border-top-width") == "0px", f"D-460: no visible border on family row {i}"
 
         check("admin-stats", c_stats)
 
