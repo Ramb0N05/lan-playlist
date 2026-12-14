@@ -202,7 +202,9 @@ export function MonitoringAdmin() {
     <div className="space-y-4" data-testid="monitoring-admin">
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
-        <div className="space-y-1 text-sm" data-testid="monitoring-status">
+        {/* block 6: flex layout, large square cover on the right stretched to the card height */}
+        <div className="flex items-stretch gap-3">
+        <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="monitoring-status">
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
           <div data-testid="monitoring-current-track">
             {/* MOD-365: shared line, identical to the public page (MOD-200: never a raw track id) */}
@@ -249,6 +251,16 @@ export function MonitoringAdmin() {
           ) : (
             <div className="text-emerald-400">Keine Abweichungen.</div>
           )}
+        </div>
+        {m?.current_track?.title && (m.current_track.cover_url_300 || m.current_track.cover_url) && (
+          // block 6: square cover, self-stretch to the card height, no placeholder without a song
+          <img
+            src={m.current_track.cover_url_300 || m.current_track.cover_url || ""}
+            alt=""
+            className="aspect-square self-stretch rounded object-cover"
+            data-testid="monitoring-cover-large"
+          />
+        )}
         </div>
       </Card>
 
