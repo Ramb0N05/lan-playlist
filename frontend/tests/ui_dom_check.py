@@ -964,6 +964,19 @@ def main() -> int:
             )
             assert w1["cls"] and "waveform-active" in w1["cls"], f"D-453: t1 must render the real waveform: {w1}"
             assert w1["rects"] == 300, f"D-453: 300 bucket bars expected: {w1}"
+            # D-461 geometry: the seeded buckets vary, so the bars must have differing
+            # heights within the 0..100 viewBox (y = 100 - h, height = h, h <= 100) -
+            # values >= 100 must no longer fill the full card height
+            wgeo = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
+                "const rects = Array.from(el.querySelectorAll('rect'));"
+                "return {heights: rects.map((r) => Number(r.getAttribute('height'))),"
+                " ys: rects.map((r) => Number(r.getAttribute('y')))};"
+            )
+            hs = wgeo["heights"]
+            assert len(set(hs)) > 50, f"D-461: bars must have varying heights (wave, not a filled area): {len(set(hs))} distinct"
+            assert max(hs) <= 100.0001, f"D-461: bar height must stay within the 100-high viewBox: {max(hs)}"
+            assert all(abs(y + h - 100) < 0.001 for y, h in zip(wgeo["ys"], hs)), "D-461: y + height must equal 100 for every bar"
             assert w1["pos"] == "absolute" and w1["z"] == "0", f"D-453: waveform must be an absolute background layer: {w1}"
             w2 = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"

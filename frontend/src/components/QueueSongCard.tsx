@@ -22,7 +22,13 @@ function WaveformBackground({ buckets, testId }: { buckets?: number[] | null; te
     >
       <svg viewBox="0 0 300 100" preserveAspectRatio="none" className="h-full w-full">
         {values
-          ? values.map((v, i) => <rect key={i} x={i} y={100 - v} width={1} height={Math.max(1, v)} fill="currentColor" />)
+          ? // D-461: buckets are 0..255 but the viewBox is 100 high - map to 0..100
+            // (y = 100 - v*100/255, height = max(0.5, v*100/255)) so values >= 100 no
+            // longer fill the whole card height and the wave stays a wave
+            values.map((v, i) => {
+              const h = Math.max(0.5, (v * 100) / 255);
+              return <rect key={i} x={i} y={100 - h} width={1} height={h} fill="currentColor" />;
+            })
           : <rect x={0} y={100 - PLACEHOLDER_WAVE} width={300} height={PLACEHOLDER_WAVE} fill="currentColor" />}
       </svg>
     </span>
