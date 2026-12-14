@@ -212,7 +212,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                             {q.added_by}
                             {q.added_by_role && q.added_by_role !== s.default_role && (
                               <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
-                                {q.added_by_role}
+                                {q.added_by_role_display_name ?? q.added_by_role}
                               </span>
                             )}
                           </>

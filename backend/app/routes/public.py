@@ -39,6 +39,8 @@ async def public_status(db: Session = Depends(get_db)):
     ).scalars().all()
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     roles_map = {u.id: u.role for u in db.execute(select(User)).scalars().all()}
+    # B3: display names per internal role name (badges show these, never the internal name)
+    role_display_names = {r.name: r.display_name for r in db.execute(select(Role)).scalars().all()}
     try:
         default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
         default_role_name = default_role.name if default_role else "user"
@@ -110,6 +112,7 @@ async def public_status(db: Session = Depends(get_db)):
             "song_id": s.id,  # MOD-385
             "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
             "added_by_role": roles_map.get(s.added_by_user_id) if s.added_by_user_id else None,
+            "added_by_role_display_name": role_display_names.get(roles_map[s.added_by_user_id]) if s.added_by_user_id and s.added_by_user_id in roles_map else None,  # B3
             "privileged": s.added_by_user_id is None,
             "added_at": s.added_at,  # B1: timestamp of the add, shown on the public queue
             "cover_url": covers.get(s.spotify_track_id),

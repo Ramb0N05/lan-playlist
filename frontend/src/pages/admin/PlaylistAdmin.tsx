@@ -169,7 +169,7 @@ export function PlaylistAdmin() {
         {s.added_by}
         {s.added_by_role && s.added_by_role !== (p?.songs?.[0]?.default_role ?? "user") && (
           <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-song-${s.id}`}>
-            {s.added_by_role}
+            {s.added_by_role_display_name ?? s.added_by_role}
           </span>
         )}
         {addedAtLine(s)}

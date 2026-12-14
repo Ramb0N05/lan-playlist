@@ -28,6 +28,7 @@ export interface PublicStatus {
     song_id: number; // MOD-385
     added_by: string | null;
     added_by_role: string | null;
+    added_by_role_display_name: string | null; // B3: Role.display_name for the badge
     privileged: boolean;
     added_at: string; // B1: ISO timestamp of the add, shown in queue line 3
     cover_url: string | null;
@@ -87,6 +88,7 @@ export interface AdminSong {
   added_at: string;
   added_by: string | null;
   added_by_role: string | null;
+  added_by_role_display_name: string | null; // B3: Role.display_name for the badge
   default_role: string;
   privileged: boolean;
 }

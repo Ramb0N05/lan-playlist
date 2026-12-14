@@ -364,6 +364,26 @@ def test_public_queue_and_admin_playlist_carry_added_at(client, api_db, seeded):
     assert rows[song.id]["added_at"] == added
 
 
+def test_role_badges_carry_display_name_not_internal_name(client, api_db, seeded):
+    """B3: queue/admin rows expose added_by_role_display_name (Role.display_name) next to
+    the internal added_by_role; the internal name stays for comparisons."""
+    from app.models import Song
+
+    now = datetime.now(timezone.utc)
+    song = Song(event_id=seeded["event"].id, spotify_track_id="d" * 22, title="D", artist="Z",
+                duration_ms=1000, added_by_user_id=seeded["pm"].id, added_at=to_iso(now), position_in_playlist=1)
+    api_db.add(song)
+    api_db.commit()
+    pub = client.get("/api/public/status").json()
+    q = pub["queue"][0]
+    assert q["added_by_role"] == "playlist_manager"  # internal name kept for comparisons
+    assert q["added_by_role_display_name"] == "Playlist-Manager"  # badge shows the display name
+    _login(client, "admin", "admin-password-123")
+    rows = {s["id"]: s for s in client.get("/api/admin/playlist").json()["songs"]}
+    assert rows[song.id]["added_by_role"] == "playlist_manager"
+    assert rows[song.id]["added_by_role_display_name"] == "Playlist-Manager"
+
+
 def test_admin_playlist_cover_and_display_fallback(client, api_db, seeded):
     """MOD-383 (T1): admin playlist rows carry cover_url from the TrackCache and use the
     DB-only display fallback (Song -> TrackCache -> raw id); no Spotify call without token."""

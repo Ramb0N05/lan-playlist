@@ -63,6 +63,9 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
     user_roles = {u.id: u.role for u in db.execute(select(User)).scalars().all()}
     from ..models import Role
 
+    # B3: display names per internal role name for the role badges
+    role_display_names = {r.name: r.display_name for r in db.execute(select(Role)).scalars().all()}
+
     try:
         default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
         default_role_name = default_role.name if default_role else "user"
@@ -82,6 +85,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
             "position": s.position_in_playlist, "added_at": s.added_at,
             "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
             "added_by_role": user_roles.get(s.added_by_user_id) if s.added_by_user_id else None,
+            "added_by_role_display_name": role_display_names.get(user_roles[s.added_by_user_id]) if s.added_by_user_id and s.added_by_user_id in user_roles else None,  # B3
             "default_role": default_role_name,
             "privileged": s.added_by_user_id is None,
             "cover_url": cache.cover_url if cache else None,
