@@ -267,7 +267,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               cap of 10 entries (testid unchanged) */}
           <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid="chart-public-plays">
             <h3 className="mb-1 text-sm font-semibold">Abspielungen je Song</h3>
-            <div className="h-[calc(100%-1.5rem)]">
+            <div style={{ height: "calc(100% - 1.5rem)" }}>
               <ResponsiveContainer>
                 <BarChart layout="vertical" data={playsData}>
                   <XAxis type="number" allowDecimals={false} />

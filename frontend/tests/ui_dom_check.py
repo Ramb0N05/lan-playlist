@@ -342,7 +342,7 @@ def main() -> int:
             # reads can straddle a second boundary)
             assert re.search(r"\d+:\d{2} von 3:20", lines1[2].text), repr(lines1[2].text)
             # B1: line 3 order is duration - add timestamp (de-DE) - user
-            assert re.search(r" - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2} - bob$", lines1[2].text), repr(lines1[2].text)
+            assert re.search(r" - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} - bob$", lines1[2].text), repr(lines1[2].text)
             assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
             # non-current privileged row: plain m:ss duration, " - ", Privileged badge in the user slot
             item2 = has("queue-item-2")
@@ -350,7 +350,7 @@ def main() -> int:
             assert len(lines2) == 3, f"queue-item-2 must have 3 lines, got {len(lines2)}"
             assert lines2[0].text == "2. Adminsong", repr(lines2[0].text)
             assert lines2[1].text == "Admin-Band", repr(lines2[1].text)
-            assert re.match(r"3:00 - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2} - ", lines2[2].text), repr(lines2[2].text)
+            assert re.match(r"3:00 - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} - ", lines2[2].text), repr(lines2[2].text)
             assert has("privileged-badge-2")
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-progress-2']")
             # cover still left of the text block, spanning all lines
@@ -396,8 +396,6 @@ def main() -> int:
                     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
                   } catch (e) { return res; }
                 }
-                return res;
-              };
                 if (window.__playsOverride !== undefined && u.includes('/api/public/stats/charts')) {
                   try {
                     const body = await res.clone().json();
@@ -412,6 +410,8 @@ def main() -> int:
                     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
                   } catch (e) { return res; }
                 }
+                return res;
+              };
               const __oc = URL.createObjectURL.bind(URL);
               URL.createObjectURL = (blob) => { const url = __oc(blob); blob.text().then((t) => { window.__blobs[url] = t; }); return url; };
               const __or = URL.revokeObjectURL.bind(URL);
@@ -845,7 +845,7 @@ def main() -> int:
             row1_text = has("song-row-1").text
             assert "Testlied" in row1_text and "Künstler" in row1_text, repr(row1_text)
             # B1: "Hinzugefügt von" cell shows the user and, on a second line, the timestamp in parentheses
-            assert re.search(r"\(\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}\)", row1_text), f"no timestamp line in row 1: {row1_text!r}"
+            assert re.search(r"\(\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}\)", row1_text), f"no timestamp line in row 1: {row1_text!r}"
             # B3: role badge renders the display name, never the internal role name (response override on next document)
             driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playlistOverride = true;"})
             driver.get(BACKEND_URL)
