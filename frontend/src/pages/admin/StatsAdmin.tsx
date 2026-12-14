@@ -93,8 +93,8 @@ export function StatsAdmin() {
         <div className="h-64" data-testid="api-calls-chart">
           <ResponsiveContainer>
             <LineChart data={minuteData}>
-              <XAxis dataKey="minute" interval={119} tick={{ fontSize: 10 }} />
-              <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+              <XAxis dataKey="minute" interval={119} stroke="var(--chart-axis)" tick={{ fontSize: 10, fill: "var(--chart-tick)" }} />
+              <YAxis allowDecimals={false} stroke="var(--chart-axis)" tick={{ fontSize: 10, fill: "var(--chart-tick)" }} />
               <Tooltip />
               {families.map((f) => (
                 <Line key={f} type="monotone" dataKey={f} stroke={FAMILY_COLORS[f] ?? "#9ca3af"} dot={false} isAnimationActive={false} />
@@ -108,8 +108,8 @@ export function StatsAdmin() {
         <div className="h-48" data-testid="chart-users">
           <ResponsiveContainer>
             <BarChart data={chartData}>
-              <XAxis dataKey="name" />
-              <YAxis />
+              <XAxis dataKey="name" stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
+              <YAxis stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
               <Tooltip />
               <Bar dataKey="Minuten" fill="#10b981" />
             </BarChart>
@@ -121,8 +121,8 @@ export function StatsAdmin() {
         <div className="h-48" data-testid="chart-days">
           <ResponsiveContainer>
             <BarChart data={addsPerDay}>
-              <XAxis dataKey="Tag" />
-              <YAxis />
+              <XAxis dataKey="Tag" stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
+              <YAxis stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
               <Tooltip />
               <Bar dataKey="Zugaben" fill="#6366f1" />
             </BarChart>

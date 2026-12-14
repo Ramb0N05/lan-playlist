@@ -30,8 +30,8 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
         <div className="h-32">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={(data?.per_user ?? []).map((u) => ({ name: u.name, Songs: u.songs }))}>
-              <XAxis dataKey="name" />
-              <YAxis allowDecimals={false} />
+              <XAxis dataKey="name" stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
+              <YAxis allowDecimals={false} stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
               <Tooltip />
               <Bar dataKey="Songs" fill="#10b981" isAnimationActive={false} />
             </BarChart>
@@ -43,8 +43,8 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
         <div className="h-32">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={(data?.adds_per_day ?? []).map((d) => ({ Tag: d.day, Zugaben: d.count }))}>
-              <XAxis dataKey="Tag" />
-              <YAxis allowDecimals={false} />
+              <XAxis dataKey="Tag" stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
+              <YAxis allowDecimals={false} stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
               <Tooltip />
               <Bar dataKey="Zugaben" fill="#6366f1" isAnimationActive={false} />
             </BarChart>
@@ -62,8 +62,8 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
           <div style={{ height: "calc(100% - 1.5rem)" }}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart layout="vertical" data={playsData}>
-                <XAxis type="number" allowDecimals={false} />
-                <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
+                <XAxis type="number" allowDecimals={false} stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
+                <YAxis type="category" dataKey="name" width={150} interval={0} stroke="var(--chart-axis)" tick={{ fontSize: 12, fill: "var(--chart-tick)" }} />
                 <Tooltip />
                 <Bar dataKey="Abspielungen" fill="#f59e0b" isAnimationActive={false} />
               </BarChart>
@@ -77,8 +77,8 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
           <div style={{ height: "calc(100% - 1.5rem)" }}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart layout="vertical" data={partialPlaysData}>
-                <XAxis type="number" allowDecimals={false} />
-                <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
+                <XAxis type="number" allowDecimals={false} stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
+                <YAxis type="category" dataKey="name" width={150} interval={0} stroke="var(--chart-axis)" tick={{ fontSize: 12, fill: "var(--chart-tick)" }} />
                 <Tooltip />
                 <Bar dataKey="Teilweise" fill="#38bdf8" isAnimationActive={false} />
               </BarChart>

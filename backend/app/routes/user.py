@@ -79,6 +79,21 @@ def update_profile(payload: dict, user: User = Depends(require_any_user), db: Se
     return {"display_name": display_name_of(user)}
 
 
+# D-452: allowed per-user themes
+THEMES = ("light", "dark", "black")
+
+
+@router.put("/theme")
+def update_theme(payload: dict, user: User = Depends(require_any_user), db: Session = Depends(get_db)):
+    """D-452: user sets their own theme (light|dark|black); anything else is a 422."""
+    theme = payload.get("theme")
+    if theme not in THEMES:
+        raise HTTPException(422, {"error": {"code": "bad_theme", "message": "theme muss light, dark oder black sein"}})
+    user.theme = theme
+    db.commit()
+    return {"theme": user.theme}
+
+
 @router.get("/songs")
 def my_songs(user: User = Depends(require_any_user), db: Session = Depends(get_db)):
     event = _active_event(db)

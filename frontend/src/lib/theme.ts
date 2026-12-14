@@ -1,0 +1,21 @@
+// D-452: per-user theme (light|dark|black, default dark). The theme lives as a class
+// on the <html> element; the color tokens are defined in index.css.
+export const THEMES = ["light", "dark", "black"] as const;
+export type Theme = (typeof THEMES)[number];
+
+export const THEME_LABELS: Record<Theme, string> = {
+  light: "Hell",
+  dark: "Dunkel",
+  black: "Schwarz",
+};
+
+export function normalizeTheme(value: string | null | undefined): Theme {
+  return (THEMES as readonly string[]).includes(value ?? "") ? (value as Theme) : "dark";
+}
+
+export function applyTheme(theme: string) {
+  const t = normalizeTheme(theme);
+  const el = document.documentElement;
+  el.classList.remove("light", "dark", "black");
+  el.classList.add(t);
+}

@@ -928,6 +928,60 @@ def main() -> int:
 
         check("user-view-gap-2", c_userview_gap2)
 
+        # --- D-452: per-user theme - design card switches the html class + background at
+        #     once, persists via PUT /api/me/theme and survives a reload ---
+        def c_d452_theme():
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            has("nav-user").click()
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='design-box']"):
+                time.sleep(0.25)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='design-box']"), "design-box missing"
+            assert has("theme-light") and has("theme-dark") and has("theme-black"), "D-452: three theme buttons"
+            # active theme (dark by default) is highlighted
+            assert "bg-emerald-600" in (has("theme-dark").get_attribute("class") or ""), "D-452: dark must be active by default"
+            dark_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
+            # switch to light: html class + background change immediately
+            has("theme-light").click()
+            time.sleep(0.8)
+            cls = driver.execute_script("return document.documentElement.className;")
+            light_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
+            assert "light" in cls and "dark" not in cls, f"D-452: html class after light: {cls!r}"
+            assert light_bg != dark_bg and light_bg == "rgb(245, 245, 244)", f"D-452: light bg: {light_bg!r} (dark was {dark_bg!r})"
+            assert "bg-emerald-600" in (has("theme-light").get_attribute("class") or ""), "D-452: light must be active now"
+            # persisted via PUT: /api/auth/me carries the theme
+            me_theme = driver.execute_script("return fetch('/api/auth/me').then(r => r.json()).then(b => b.theme);")
+            assert me_theme == "light", f"D-452: persisted theme: {me_theme!r}"
+            # black theme: real black tones
+            has("theme-black").click()
+            time.sleep(0.8)
+            cls = driver.execute_script("return document.documentElement.className;")
+            black_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
+            assert "black" in cls and black_bg == "rgb(0, 0, 0)", f"D-452: black theme: cls={cls!r} bg={black_bg!r}"
+            # reload: theme comes from the backend again (persistence across reloads)
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            cls = driver.execute_script("return document.documentElement.className;")
+            assert "black" in cls, f"D-452: theme must survive reload: {cls!r}"
+            # chart ticks are theme-colored (CSS var), bars keep their fixed colors
+            tick_fill = driver.execute_script(
+                "const t = document.querySelector(\"[data-testid='chart-public-plays'] text\"); return t ? t.getAttribute('fill') : null;"
+            )
+            assert tick_fill == "var(--chart-tick)", f"D-452: chart tick fill must use the theme var: {tick_fill!r}"
+            # back to dark for the remaining checks
+            has("nav-user").click()
+            time.sleep(0.8)
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
+                time.sleep(0.25)
+            has("theme-dark").click()
+            time.sleep(0.8)
+            cls = driver.execute_script("return document.documentElement.className;")
+            assert "dark" in cls, f"D-452: reset to dark: {cls!r}"
+
+        check("d452-user-theme", c_d452_theme)
+
         # --- MOD-381/D-076: search debounce (400 ms), minimum length 3, identical-query cache, pagination ---
         def type_in_search(text: str) -> None:
             f = has("search-field")

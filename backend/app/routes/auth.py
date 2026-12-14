@@ -99,6 +99,7 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         "display_name": display_name_of(user),
         "role": user.role,
         "role_display_name": role.display_name if role else user.role,
+        "theme": user.theme or "dark",  # D-452
         "permissions": permissions,
     }
 

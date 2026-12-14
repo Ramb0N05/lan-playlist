@@ -68,6 +68,7 @@ export interface Me {
   display_name?: string;
   role: string;
   role_display_name?: string;
+  theme?: string; // D-452: light|dark|black, default dark
   permissions: Record<string, boolean>; // T2: effective permission matrix from the backend
 }
 

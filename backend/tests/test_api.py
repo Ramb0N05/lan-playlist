@@ -619,3 +619,25 @@ def test_audit_override_filter_and_is_override_flag(client, api_db, seeded):
     assert e2.id in ids and e3.id in ids and e1.id not in ids
     r = client.get("/api/admin/audit?override=false")
     assert e1.id in {e["id"] for e in r.json()["entries"]}
+
+
+# --- D-452: per-user theme ---
+
+
+def test_theme_endpoint_validation_and_me(client, seeded):
+    _login(client, "bob", "bob-password-123")
+    # default is dark
+    assert client.get("/api/auth/me").json()["theme"] == "dark"
+    r = client.put("/api/me/theme", json={"theme": "light"})
+    assert r.status_code == 200 and r.json()["theme"] == "light"
+    assert client.get("/api/auth/me").json()["theme"] == "light"
+    r = client.put("/api/me/theme", json={"theme": "black"})
+    assert r.status_code == 200 and client.get("/api/auth/me").json()["theme"] == "black"
+    # invalid values are a 422 and leave the stored theme unchanged
+    r = client.put("/api/me/theme", json={"theme": "blue"})
+    assert r.status_code == 422
+    assert client.get("/api/auth/me").json()["theme"] == "black"
+
+
+def test_theme_requires_login(client, seeded):
+    assert client.put("/api/me/theme", json={"theme": "dark"}).status_code == 401

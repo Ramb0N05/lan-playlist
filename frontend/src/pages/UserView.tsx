@@ -7,6 +7,7 @@ import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { resetModeLabel } from "../lib/resetModes";
+import { THEMES, THEME_LABELS, applyTheme, type Theme } from "../lib/theme";
 import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { Button, Card, Input, formatDuration, formatSec } from "../components/ui";
 
@@ -18,7 +19,7 @@ const SEARCH_STALE_TIME_MS = 300_000;
 export function UserView() {
   const queryClient = useQueryClient();
   const overview = usePollingQuery<MeOverview>(["me-overview"], "/api/me/overview");
-  const me = usePollingQuery<{ display_name?: string }>(["me"], "/api/auth/me", { refetchInterval: false });
+  const me = usePollingQuery<{ display_name?: string; theme?: string }>(["me"], "/api/auth/me", { refetchInterval: false });
   // E6: same status stream as Public Home (5 s poll, shared query cache) so the
   // current-song highlight appears with the same latency as in the public queue
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
@@ -78,6 +79,22 @@ export function UserView() {
     },
     onError: (e: any) => setMessage(e.message),
   });
+
+  // D-452: per-user theme - switch applies immediately (no reload), then persists via PUT
+  const [theme, setTheme] = useState<Theme>("dark");
+  useEffect(() => {
+    if (me.data?.theme) setTheme(me.data.theme as Theme);
+  }, [me.data?.theme]);
+  const setThemeMutation = useMutation({
+    mutationFn: (t: string) => api.put("/api/me/theme", { theme: t }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["me"] }),
+    onError: (e: any) => setMessage(e.message),
+  });
+  const selectTheme = (t: Theme) => {
+    setTheme(t);
+    applyTheme(t); // immediate effect without reload
+    setThemeMutation.mutate(t);
+  };
 
   const o = overview.data;
   return (
@@ -212,6 +229,18 @@ export function UserView() {
           </Button>
         </div>
         <div className="mt-1 text-xs text-neutral-500">Fallback: dein Benutzername</div>
+      </Card>
+
+      <Card>
+        <h2 className="mb-2 text-lg font-semibold">Design</h2>
+        {/* D-452: three theme buttons, the active theme highlighted; switch is immediate */}
+        <div className="flex flex-wrap gap-2" data-testid="design-box">
+          {THEMES.map((t) => (
+            <Button key={t} variant={theme === t ? "primary" : "ghost"} onClick={() => selectTheme(t)} testId={`theme-${t}`}>
+              {THEME_LABELS[t]}
+            </Button>
+          ))}
+        </div>
       </Card>
 
       <Card>

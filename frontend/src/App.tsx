@@ -14,6 +14,7 @@ import { LogsAdmin } from "./pages/admin/LogsAdmin";
 import { StatsAdmin } from "./pages/admin/StatsAdmin";
 import { RolesAdmin } from "./pages/admin/RolesAdmin";
 import { Button, Card, Input } from "./components/ui";
+import { applyTheme } from "./lib/theme";
 import { APP_VERSION } from "./version";
 
 type View = "public" | "user" | "admin";
@@ -40,6 +41,11 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(VIEW_KEY, view);
   }, [view]);
+
+  // D-452: apply the per-user theme as a class on <html>; without login it stays dark
+  useEffect(() => {
+    applyTheme(me.data?.theme ?? "dark");
+  }, [me.data?.theme]);
 
   const login = useMutation({
     mutationFn: (body: { username: string; password: string }) => api.post<Me>("/api/auth/login", body),

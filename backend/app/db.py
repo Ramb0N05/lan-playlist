@@ -60,6 +60,9 @@ def _migrate(engine) -> None:
         cols = [r[1] for r in conn.execute(text("PRAGMA table_info(users)"))]
         if "display_name" not in cols:
             conn.execute(text("ALTER TABLE users ADD COLUMN display_name TEXT"))
+        # D-452: per-user theme (light|dark|black), default dark
+        if "theme" not in cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'dark'"))
         acc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(spotify_accounts)"))]
         for col in ("spotify_user_id", "spotify_display_name", "spotify_email"):
             if col not in acc_cols:
@@ -132,11 +135,11 @@ def _migrate(engine) -> None:
             conn.execute(text(
                 "CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, "
                 "role TEXT NOT NULL, password_hash TEXT NOT NULL, login_disabled INTEGER NOT NULL DEFAULT 0, "
-                "display_name TEXT, created_at TEXT NOT NULL)"
+                "display_name TEXT, theme TEXT NOT NULL DEFAULT 'dark', created_at TEXT NOT NULL)"
             ))
             conn.execute(text(
-                "INSERT INTO users_new (id, username, role, password_hash, login_disabled, display_name, created_at) "
-                "SELECT id, username, role, password_hash, login_disabled, display_name, created_at FROM users"
+                "INSERT INTO users_new (id, username, role, password_hash, login_disabled, display_name, theme, created_at) "
+                "SELECT id, username, role, password_hash, login_disabled, display_name, theme, created_at FROM users"
             ))
             conn.execute(text("DROP TABLE users"))
             conn.execute(text("ALTER TABLE users_new RENAME TO users"))
