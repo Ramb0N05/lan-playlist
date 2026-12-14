@@ -1,7 +1,7 @@
 [project]
 name = "lan-playlist-daemon"
 dynamic = ["version"]
-description = "Playback-PC daemon for the LAN playlist management app "
+description = "Playback-PC daemon for the LAN playlist management app (lan-playlist)"
 requires-python = ">=3.11"
 license = "0BSD"
 dependencies = [

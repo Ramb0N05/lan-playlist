@@ -1,4 +1,4 @@
-# lan-playlist 
+# lan-playlist
 
 > **AI notice:** This repository was generated with the assistance of an AI coding agent (Mistral AI, Vibe Code) and reviewed by the repository owner.
 

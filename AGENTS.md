@@ -1,4 +1,4 @@
-# AGENTS.md — lan-playlist 
+# AGENTS.md — lan-playlist
 
 Conventions and instructions for agentic work on this repository. One statement per ID; IDs are stable.
 
