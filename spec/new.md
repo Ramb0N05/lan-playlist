@@ -1,9 +1,9 @@
-# LAN-Playlist Verwaltung – Update-Spezifikation (Delta zu spec/v0.0.1.md)
+# LAN-Playlist Verwaltung – Update-Spezifikation (Delta zu spec/v1.md)
 
 Status: aktueller Implementierungszustand. Alle nicht genannten ANF-/NFR-IDs gelten
-unverändert gemäss `spec/v0.0.1.md`.
+unverändert gemäss `spec/v1.md`.
 
-- D-001 (neu): Originalspezifikation versioniert unter `spec/v0.0.1.md`; dieses Delta unter `spec/new.md`.
+- D-001 (neu): Originalspezifikation versioniert unter `spec/v1.md`; dieses Delta unter `spec/new.md`.
 - D-010 (geändert, ANF-036): Privileged Songs (`added_by_user_id NULL`) überspringen die konfigurationsgesteuerten Prüfschritte add_after_sunrise, latest_add_time, gaming_required und budget; Event-Fenster, Duplikat-Regel und max_song_min gelten weiter (Duplikat bleibt für Admin mit Pflicht-Kommentar übertsteuerbar). Admin/Playlist-Manager-Overrides für Schritte 2–7 bleiben einzeln möglich.
 - D-011 (geändert, ANF-043/044): Positionen sind 1-basiert, nach jedem Add/Remove/Reorder/Sync fortlaufend 1..N ohne Duplikate (`renumber_positions`). Externe Änderungen an der Spotify-Playlist werden beim Event-Anlegen, bei jedem Watchdog-Tick (60 s) und beim Öffnen der Playlist-Ansicht gesynct: entfernte Songs werden gelöscht, Umsortierungen übernommen, neue Songs ohne Zuordnung (privileged) angelegt. Song-Aktionen und Syncs werden zusätzlich im Backend-Log (Container-Log) protokolliert.
 - D-012 (geändert, ANF-151): Access-Tokens werden vor Verwendung automatisch per Refresh-Token erneuert; `invalid_grant` markiert das Konto als re-auth-pflichtig, andere Spotify-Fehler lassen das alte Token bestehen.
