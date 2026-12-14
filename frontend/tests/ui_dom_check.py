@@ -1938,9 +1938,13 @@ def main() -> int:
             assert "Budget/Gaming" not in by_head and "Ger\u00e4te/Spotify" not in by_head, f"E3: old groups must be gone: {list(by_head)}"
             assert by_head.get("Nutzer") == ["users.budget.correct", "users.edit", "users.gaming.confirm", "users.lock", "users.lockdown", "users.manage", "users.view"], f"E3: Nutzer group alphabetical: {by_head.get('Nutzer')}"
             assert by_head.get("System") == ["device.manage", "roles.manage", "spotify.auth", "stats.view"], f"E3: System group alphabetical: {by_head.get('System')}"
-            # E5: tab order - Audit-Log, Backend-Log, Daemon-Log are the first three tabs
+            # D-441 (aendert E5/D-428/D-435): Veranstaltung first, the three log tabs sit
+            # between Monitoring and Statistik (internal order Audit, Backend, Daemon)
             tab_ids = [b.get_attribute("data-testid") for b in has("admin-tabs").find_elements(By.CSS_SELECTOR, "button")]
-            assert tab_ids[:3] == ["tab-audit", "tab-logs-backend", "tab-logs-daemon"], f"E5: tab order must start Audit-Log, Backend-Log, Daemon-Log: {tab_ids}"
+            assert tab_ids == [
+                "tab-events", "tab-users", "tab-roles", "tab-playlist", "tab-monitoring",
+                "tab-audit", "tab-logs-backend", "tab-logs-daemon", "tab-stats",
+            ], f"D-441: tab order must be events,users,roles,playlist,monitoring,audit,logs-backend,logs-daemon,stats: {tab_ids}"
             tabs_cls = has("admin-tabs").get_attribute("class") or ""
             assert "justify-center" in tabs_cls, f"E5: admin tabs must be centered: {tabs_cls!r}"
 
@@ -1975,14 +1979,23 @@ def main() -> int:
             logout = has("logout-button")
             assert "bg-red-900/60" in (logout.get_attribute("class") or ""), "logout must use the soft danger look"
             assert "ml-auto" in (logout.get_attribute("class") or ""), "logout must be pinned right"
-            # B7: logout lives in the first nav row (the title/version row), not in the button row
-            nav_row = driver.execute_script(
+            # D-440: nav is a 3-column grid (1fr auto 1fr) from md on - title left column,
+            # page buttons in the middle column (exact display center), logout right column
+            nav_grid = driver.execute_script(
+                "const nav = document.querySelector('nav');"
+                "const btns = document.querySelector(\"[data-testid='nav-public']\").parentElement;"
                 "const b = document.querySelector(\"[data-testid='logout-button']\");"
-                "const nav = b.closest('nav');"
-                "return {firstRowHasLogout: nav.children[0].contains(b), secondRowHasPageBtns: nav.children[1].contains(document.querySelector(\"[data-testid='nav-public']\"))};"
+                "return {"
+                "  navCols: getComputedStyle(nav).gridTemplateColumns.split(' ').length,"
+                "  btnsCentered: Math.abs((btns.getBoundingClientRect().left + btns.getBoundingClientRect().right) / 2 - window.innerWidth / 2) < 2,"
+                "  logoutRight: nav.getBoundingClientRect().right - b.getBoundingClientRect().right < 24,"
+                "  btnsMiddleCol: getComputedStyle(btns).gridColumnStart === '2' && getComputedStyle(btns).gridRowStart === '1'"
+                "};"
             )
-            assert nav_row["firstRowHasLogout"], f"B7: logout must be in the first nav row: {nav_row}"
-            assert nav_row["secondRowHasPageBtns"], f"B7: page buttons must be in the second nav row: {nav_row}"
+            assert nav_grid["navCols"] == 3, f"D-440: nav must be a 3-column grid at md+: {nav_grid}"
+            assert nav_grid["btnsMiddleCol"], f"D-440: page buttons must occupy the middle grid column: {nav_grid}"
+            assert nav_grid["btnsCentered"], f"D-440: page buttons must be centered to the display center: {nav_grid}"
+            assert nav_grid["logoutRight"], f"D-440: logout must be right-aligned: {nav_grid}"
             has("nav-admin").click()
             time.sleep(0.8)
             assert "bg-emerald-600" in (has("nav-admin").get_attribute("class") or "")
@@ -2003,6 +2016,57 @@ def main() -> int:
             assert "ml-auto" in (logout.get_attribute("class") or ""), "E5: logout stays right-aligned"
 
         check("e5-nav-logged-in-centered", c_e5_nav_logged_in)
+
+        # --- D-440/D-442: nav grid centering at desktop AND mobile widths, uniform max-w-5xl ---
+        def c_d440_nav_centering_and_width():
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            _wait_for("nav-public")
+            # desktop (1280px): 3-column grid, page buttons exactly at display center, logout right
+            geo = driver.execute_script(
+                "const nav = document.querySelector('nav');"
+                "const btns = document.querySelector(\"[data-testid='nav-user']\").parentElement;"
+                "const out = document.querySelector(\"[data-testid='logout-button']\");"
+                "const br = btns.getBoundingClientRect(); const or_ = out.getBoundingClientRect();"
+                "return {cols: getComputedStyle(nav).gridTemplateColumns.split(' ').length,"
+                " centerOff: Math.abs((br.left + br.right) / 2 - window.innerWidth / 2),"
+                " logoutGap: nav.getBoundingClientRect().right - or_.right,"
+                " homeW: document.querySelector(\"[data-testid='public-home']\").getBoundingClientRect().width};"
+            )
+            assert geo["cols"] == 3, f"D-440: 3-column nav grid at 1280px: {geo}"
+            assert geo["centerOff"] < 2, f"D-440: page buttons centered to display center at 1280px: {geo}"
+            assert geo["logoutGap"] < 24, f"D-440: logout right-aligned at 1280px: {geo}"
+            # D-442: public home uses max-w-5xl (same width as the admin shell)
+            home_cls = has("public-home").get_attribute("class") or ""
+            assert "max-w-5xl" in home_cls and "max-w-3xl" not in home_cls, f"D-442: public-home must be max-w-5xl: {home_cls!r}"
+            # mobile (375px): two-row grid, buttons in their own centered second row, logout right in row 1
+            driver.set_window_size(375, 900)
+            time.sleep(0.8)
+            try:
+                geo_m = driver.execute_script(
+                    "const nav = document.querySelector('nav');"
+                    "const btns = document.querySelector(\"[data-testid='nav-public']\").parentElement;"
+                    "const out = document.querySelector(\"[data-testid='logout-button']\");"
+                    "const br = btns.getBoundingClientRect(); const or_ = out.getBoundingClientRect();"
+                    "return {cols: getComputedStyle(nav).gridTemplateColumns.split(' ').length,"
+                    " btnsRow2: getComputedStyle(btns).gridRowStart === '2' && getComputedStyle(btns).gridColumnStart === '1',"
+                    " centerOff: Math.abs((br.left + br.right) / 2 - window.innerWidth / 2),"
+                    " logoutRow1: or_.top <= br.top - 1, logoutGap: nav.getBoundingClientRect().right - or_.right};"
+                )
+                assert geo_m["cols"] == 2, f"D-440: 2-column nav grid at 375px: {geo_m}"
+                assert geo_m["btnsRow2"], f"D-440: page buttons in own row below the title at 375px: {geo_m}"
+                assert geo_m["centerOff"] < 2, f"D-440: button row centered at 375px: {geo_m}"
+                assert geo_m["logoutRow1"] and geo_m["logoutGap"] < 24, f"D-440: logout right in first row at 375px: {geo_m}"
+                # D-442: user view same width
+                _wait_for("nav-user").click()
+                _wait_for("user-view")
+                ucls = has("user-view").get_attribute("class") or ""
+                assert "max-w-5xl" in ucls and "max-w-3xl" not in ucls, f"D-442: user-view must be max-w-5xl: {ucls!r}"
+            finally:
+                driver.set_window_size(1280, 2000)
+                time.sleep(0.6)
+
+        check("d440-nav-centering-and-d442-width", c_d440_nav_centering_and_width)
 
         # --- E8: top-level cards carry the 3D shadow, nested queue cards stay flat ---
         def _wait_for(testid, timeout=8):

@@ -80,7 +80,7 @@ export function UserView() {
 
   const o = overview.data;
   return (
-    <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="user-view">
+    <div className="mx-auto max-w-5xl space-y-4 p-4" data-testid="user-view">
       <h1 className="text-2xl font-bold">Meine Übersicht</h1>
 
       <Card>

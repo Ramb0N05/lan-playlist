@@ -50,7 +50,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   };
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="public-home">
+    <div className="mx-auto max-w-5xl space-y-4 p-4" data-testid="public-home">
       <header className="flex items-center justify-between">
         {/* block 11: event name next to the headline when an event is active */}
         <h1 className="text-2xl font-bold">LAN-Playlist{s?.event ? ` · ${s.event.name}` : ""}</h1>

@@ -74,15 +74,16 @@ export default function App() {
   const effectiveView: View = view === "public" ? "public" : view === "admin" && canAdmin ? "admin" : view === "user" && role ? "user" : "public";
 
   const allTabs: [string, string, string][] = [
-    // E5: tab order - Audit-Log, Backend-Log, Daemon-Log first (aendert D-428/D-430)
-    ["audit", "Audit-Log", "logs.audit.view"],
-    ["logs-backend", "Backend-Log", "logs.backend.view"],  // D-106
-    ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
+    // D-441 (aendert D-428/D-435): Veranstaltung first, the three log tabs sit
+    // between Monitoring and Statistik (internal order Audit-Log, Backend-Log, Daemon-Log)
     ["events", "Veranstaltung", "events.view"],
     ["users", "Nutzer", "users.view"],
     ["roles", "Rollen", "roles.manage"],
     ["playlist", "Playlist", "playlist.view"],
     ["monitoring", "Monitoring", "monitoring.view"],
+    ["audit", "Audit-Log", "logs.audit.view"],
+    ["logs-backend", "Backend-Log", "logs.backend.view"],  // D-106
+    ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
     ["stats", "Statistik", "stats.view"],
   ];
   const tabs = allTabs.filter(([, , perm]) => hasPerm(perm));
@@ -91,40 +92,39 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      {/* C9: below md the title/version block is the first row and all nav buttons
-          share a new row underneath; from md on everything stays in one line */}
-      <nav className="flex flex-col gap-2 border-b border-neutral-800 px-4 py-2 md:flex-row md:flex-wrap md:items-center">
-        {/* B7: below md the first row is the title/version block plus logout/login right
-            (ml-auto), vertically centered between the two text lines; from md on the
-            whole nav stays one line (logout/login still pinned right via ml-auto) */}
-        <div className="flex items-center">
-          {/* block 1: title and version stacked in two lines */}
-          <div className="flex flex-col">
-            {/* B10: title at ~1.1rem */}
-            <span className="text-[1.1rem] font-bold">LAN-Playlist</span>
-            {/* B10: version line at ~0.7rem, "Backend" renamed to "API" (same content) */}
-            <span className="text-[0.7rem] text-neutral-400" data-testid="nav-version">
-              v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
-            </span>
-          </div>
-          {role ? (
-            // T9: logout pinned to the far right with the soft danger look
-            <Button variant="dangerSoft" onClick={() => logout.mutate()} testId="logout-button" className="ml-auto">Abmelden</Button>
-          ) : (
-            <Button onClick={() => setShowLogin(true)} testId="nav-login" className="ml-auto">Anmelden</Button>
-          )}
+      {/* D-440: nav as a 3-column grid - title/version left, page buttons in the exact
+          display center (middle column from md, own centered row below md), login/logout
+          right-aligned in every view (column 2 below md, column 3 from md) */}
+      <nav className="grid grid-cols-[1fr_auto] items-center gap-2 border-b border-neutral-800 px-4 py-2 md:grid-cols-[1fr_auto_1fr]">
+        {/* block 1: title and version stacked in two lines (left grid column, first row) */}
+        <div className="col-start-1 row-start-1 flex flex-col">
+          {/* B10: title at ~1.1rem */}
+          <span className="text-[1.1rem] font-bold">LAN-Playlist</span>
+          {/* B10: version line at ~0.7rem, "Backend" renamed to "API" (same content) */}
+          <span className="text-[0.7rem] text-neutral-400" data-testid="nav-version">
+            v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
+          </span>
         </div>
-        {/* C9: md:contents dissolves this wrapper into the nav row from md on;
-            below md the page buttons share their own row under the title block.
-            E5: no page buttons at all without a login; the button row is centered */}
+        {/* E5: no page buttons at all without a login; below md they share their own
+            centered row under the title (col-span-2), from md they occupy the middle
+            grid column so they sit exactly at the display center */}
         {role && (
-          <div className="flex flex-wrap items-center justify-center gap-2 md:contents">
+          <div className="col-span-2 row-start-2 flex flex-wrap items-center justify-center gap-2 md:col-span-1 md:col-start-2 md:row-start-1">
             {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
             <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
             <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>
             {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
           </div>
         )}
+        {/* D-440: login/logout always right-aligned - second column below md, third
+            column from md (T9: soft danger look for logout) */}
+        <div className="col-start-2 row-start-1 justify-self-end md:col-start-3">
+          {role ? (
+            <Button variant="dangerSoft" onClick={() => logout.mutate()} testId="logout-button" className="ml-auto">Abmelden</Button>
+          ) : (
+            <Button onClick={() => setShowLogin(true)} testId="nav-login" className="ml-auto">Anmelden</Button>
+          )}
+        </div>
       </nav>
 
       {showLogin && (
