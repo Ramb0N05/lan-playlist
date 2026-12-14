@@ -1002,6 +1002,12 @@ def main() -> int:
             time.sleep(1.5)
             cls = driver.execute_script("return document.documentElement.className;")
             assert "black" in cls, f"D-452: theme must survive reload: {cls!r}"
+            # go to the public home for the chart tick assertion (view persisted as user view)
+            has("nav-public").click()
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"):
+                time.sleep(0.25)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"), "chart-public-plays not found"
             # chart ticks are theme-colored (CSS var on the tick props), bars keep fixed colors
             tick_fill = driver.execute_script(
                 "const c = document.querySelector(\"[data-testid='chart-public-plays']\");"
