@@ -4,7 +4,7 @@
 // ResizeObserver and applied as an explicit square size instead.
 import { useEffect, useRef, useState } from "react";
 
-export function SquareCover({ src, testId }: { src: string; testId: string }) {
+export function SquareCover({ src, testId, className = "" }: { src: string; testId: string; className?: string }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(0);
 
@@ -21,7 +21,7 @@ export function SquareCover({ src, testId }: { src: string; testId: string }) {
   return (
     <div
       ref={wrapperRef}
-      className="shrink-0 self-stretch"
+      className={`shrink-0 self-stretch ${className}`}
       style={size > 0 ? { width: size, height: size } : undefined}
     >
       <img src={src} alt="" className="h-full w-full rounded object-cover" data-testid={testId} />

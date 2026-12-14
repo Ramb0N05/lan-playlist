@@ -84,6 +84,7 @@ export interface AdminSong {
   artist: string;
   duration_ms: number;
   cover_url: string | null; // MOD-387
+  cover_url_300: string | null; // B4: ~300px variant, preferred for the large covers
   position: number;
   added_at: string;
   added_by: string | null;

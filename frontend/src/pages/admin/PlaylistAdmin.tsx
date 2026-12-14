@@ -1,5 +1,6 @@
 // ANF-075: playlist direct edit - list, remove, reorder, privileged add, assign/unassign.
-// T5: mobile card per song below md, table from md on; square cover in a fixed 48x48 box;
+// T5: mobile card per song below md, table from md on; square cover sized dynamically to
+// the row/card height (B4, SquareCover, 300px source preferred);
 // the add row stacks vertically on phones; shuffle buttons live in their own row.
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -7,6 +8,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AdminSong, AdminUser, Me, PlaylistView } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
+import { SquareCover } from "../../components/SquareCover";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
@@ -176,12 +178,15 @@ export function PlaylistAdmin() {
       </>
     );
 
-  const cover = (s: AdminSong) =>
-    s.cover_url ? (
-      // T5: the cover lives in a fixed square box so the cell can never squeeze it (48x48, D-088)
-      <div className="h-12 w-12 shrink-0">
-        <img src={s.cover_url} alt="" className="h-full w-full rounded object-cover" data-testid={`cover-${s.id}`} />
-      </div>
+  // B4: cover prefers the 300x300 variant and sizes itself dynamically to the
+  // row/card height via the shared SquareCover pattern (always square, 1:1)
+  const cover = (s: AdminSong, absolute = false) =>
+    (s.cover_url_300 || s.cover_url) ? (
+      <SquareCover
+        src={s.cover_url_300 || s.cover_url || ""}
+        testId={`cover-${s.id}`}
+        className={absolute ? "absolute inset-y-0 left-1.5" : ""}
+      />
     ) : null;
 
   return (
@@ -320,7 +325,9 @@ export function PlaylistAdmin() {
               {p?.songs?.map((s) => (
                 <tr key={s.id} data-testid={`song-row-${s.id}`} className="border-b border-neutral-800 last:border-0">
                   <td className="px-1.5 py-0.5">{s.position}</td>
-                  <td className="px-1.5 py-0.5">{cover(s)}</td>
+                  {/* B4: relative cell + absolutely positioned square cover, so the
+                      cover takes the row height without ever growing the row itself */}
+                  <td className="relative px-1.5 py-0.5">{cover(s, true)}</td>
                   <td className="px-1.5 py-0.5">{s.title}</td>
                   <td className="px-1.5 py-0.5">{s.artist}</td>
                   <td className="px-1.5 py-0.5">{formatDuration(s.duration_ms)}</td>

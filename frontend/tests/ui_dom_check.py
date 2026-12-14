@@ -729,20 +729,21 @@ def main() -> int:
                 "return {sameRow: !!h && Math.abs(h.getBoundingClientRect().y - b.getBoundingClientRect().y) < 24, cls: row.className};"
             )
             assert heading_row["sameRow"] and "justify-between" in heading_row["cls"], heading_row
-            # MOD-387: cover per row; MOD-398 (D-088): 48x48 on the admin playlist page;
-            # T5: the img fills a fixed square h-12 w-12 box (h-full w-full object-cover)
+            # MOD-387: cover per row; B4: the 300x300 variant is preferred and the cover
+            # is a dynamic square matching the row height (SquareCover pattern, 1:1)
             cov = has("cover-1")
             assert "h-full w-full rounded object-cover" in (cov.get_attribute("class") or "")
-            assert cov.get_attribute("src") == "http://img/t1"
+            assert cov.get_attribute("src") == "http://img/t1-300", f"cover must use the 300px variant: {cov.get_attribute('src')}"
             crect = cov.rect
-            assert abs(crect["width"] - 48) < 0.6 and abs(crect["height"] - 48) < 0.6, f"row cover {crect} != 48x48"
-            box = driver.execute_script(
-                "const i = document.querySelector(\"[data-testid='cover-1']\"); const b = i.parentElement;"
-                "const r = b.getBoundingClientRect(); return {w: r.width, h: r.height, cls: b.className};"
+            assert abs(crect["width"] - crect["height"]) < 0.6, f"row cover not square: {crect}"
+            assert crect["width"] > 20, f"row cover collapsed: {crect}"
+            row_h = driver.execute_script(
+                "const i = document.querySelector(\"[data-testid='cover-1']\");"
+                "const tr = i.closest('tr'); return tr ? tr.getBoundingClientRect().height : 0;"
             )
-            assert "h-12 w-12" in box["cls"] and "shrink-0" in box["cls"], box
-            assert abs(box["w"] - 48) < 0.6 and abs(box["h"] - 48) < 0.6, f"cover box {box} != 48x48"
+            assert abs(crect["height"] - row_h) < 2.5, f"cover must match the row height: cover {crect['height']} vs row {row_h}"
             assert has("cover-2")
+            assert has("cover-2").get_attribute("src") == "http://img/t2-300"
             # MOD-387: icon buttons with the old texts as tooltips; testids unchanged
             assert has("del-1").get_attribute("title") == "Entfernen"
             assert "bg-red-900/60" in (has("del-1").get_attribute("class") or "")  # danger look

@@ -72,6 +72,10 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
     except Exception:
         default_role_name = "user"
     playlist_info = _get_playlist_meta(db, event.id) or {"name": None, "public": None, "total_tracks": None}
+    # B4: lazy backfill of cover_url_300 for cache rows still NULL before reading the covers
+    from ..services.playback import backfill_cover_300
+
+    await backfill_cover_300(db, [s.spotify_track_id for s in songs])
     # MOD-383: covers from the TrackCache + DB-only display fallback (same as public queue)
     from ..services.playlist import song_display_fields
 
@@ -89,6 +93,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
             "default_role": default_role_name,
             "privileged": s.added_by_user_id is None,
             "cover_url": cache.cover_url if cache else None,
+            "cover_url_300": cache.cover_url_300 if cache else None,  # B4: ~300px variant, frontend falls back to cover_url
         })
     return {
         "playlist_id": event.active_playlist_id,

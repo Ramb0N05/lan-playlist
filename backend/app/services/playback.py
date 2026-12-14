@@ -375,6 +375,43 @@ def build_current_playback_state(db: Session, now=None) -> dict:
     }
 
 
+async def backfill_cover_300(db: Session, track_ids) -> None:
+    """B4: lazy backfill of TrackCache.cover_url_300 for rows that are still NULL.
+
+    Per affected track exactly one get_track, then the cache row is updated, so the
+    next read serves the 300px variant from the DB. Quota- and throttle-aware because
+    the call goes through SpotifyClient (quota cooldowns + family rate limiter); on the
+    first blocked/failed call the backfill stops and the next read retries - no bulk
+    refetch storm. Never calls the API without a token and never raises.
+    """
+    from ..models import TrackCache
+
+    ids = [t for t in dict.fromkeys(track_ids) if t]
+    if not ids:
+        return
+    rows = db.execute(
+        select(TrackCache).where(TrackCache.spotify_track_id.in_(ids), TrackCache.cover_url_300.is_(None))
+    ).scalars().all()
+    if not rows:
+        return
+    token = await get_valid_token(db, "admin")
+    if not token:
+        return
+    from ..spotify.client import SpotifyClient
+    from .playlist import pick_cover_300
+
+    client = SpotifyClient()
+    for row in rows:
+        try:
+            data = await client.get_track(row.spotify_track_id, token)
+        except Exception:
+            return  # quota/throttle/network failure: stop, the next read retries
+        url = pick_cover_300((data.get("album") or {}).get("images") or [])
+        if url:
+            row.cover_url_300 = url
+            db.commit()
+
+
 async def resolve_current_track(db: Session, track_id: str | None) -> dict | None:
     """Resolve a track id to display metadata, identical for monitoring and public status.
 

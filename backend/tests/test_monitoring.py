@@ -404,6 +404,95 @@ def test_resolve_current_track_fetches_api_exactly_once_on_cache_miss(mdb, monke
     assert mdb.get(TrackCache, "zz9") is not None
 
 
+# --- B4: lazy backfill of TrackCache.cover_url_300 (Spotify get_track mocked) ---
+
+
+def test_backfill_cover_300_fills_null_rows_exactly_once(mdb, monkeypatch):
+    import asyncio
+
+    from app.models import TrackCache
+    from app.services import playback as pb
+
+    mdb.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=1000,
+                      cover_url="http://img/t1-64", cover_url_300=None, fetched_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    calls = {"n": 0}
+
+    class FakeSpotifyClient:
+        async def get_track(self, track_id, token):
+            calls["n"] += 1
+            return {"id": track_id, "name": "Testlied", "artists": [{"name": "K\u00fcnstler"}], "duration_ms": 1000,
+                    "album": {"images": [{"url": "http://img/t1-640", "width": 640}, {"url": "http://img/t1-300", "width": 300}, {"url": "http://img/t1-64", "width": 64}]}}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(pb, "get_valid_token", fake_token)
+    monkeypatch.setattr("app.spotify.client.SpotifyClient", FakeSpotifyClient)
+    asyncio.run(pb.backfill_cover_300(mdb, ["t1"]))
+    assert calls["n"] == 1  # exactly one get_track per affected track
+    assert mdb.get(TrackCache, "t1").cover_url_300 == "http://img/t1-300"  # closest to 300x300
+    asyncio.run(pb.backfill_cover_300(mdb, ["t1"]))  # row is filled now -> no second call
+    assert calls["n"] == 1
+
+
+def test_backfill_cover_300_without_token_or_rows_is_a_noop(mdb, monkeypatch):
+    import asyncio
+
+    from app.models import TrackCache
+    from app.services import playback as pb
+
+    calls = {"n": 0}
+
+    class ExplodingClient:
+        async def get_track(self, track_id, token):
+            calls["n"] += 1
+            raise AssertionError("must not be called")
+
+    monkeypatch.setattr("app.spotify.client.SpotifyClient", ExplodingClient)
+    # no token (no SpotifyAccount rows in mdb) -> no API call even with a NULL row
+    mdb.add(TrackCache(spotify_track_id="t2", title="X", artist="Y", duration_ms=1,
+                      cover_url="http://img/t2-64", cover_url_300=None, fetched_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    asyncio.run(pb.backfill_cover_300(mdb, ["t2"]))
+    assert calls["n"] == 0
+    assert mdb.get(TrackCache, "t2").cover_url_300 is None
+    asyncio.run(pb.backfill_cover_300(mdb, []))  # empty input: no-op, never raises
+
+
+def test_public_status_backfills_cover_300_and_serves_300_variant(client, mdb, monkeypatch):
+    import asyncio
+
+    from app.models import Song, TrackCache
+    from app.services import playback as pb
+
+    now = to_iso(datetime.now(timezone.utc))
+    mdb.add(Song(event_id=1, spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000, added_by_user_id=None, added_at=now, position_in_playlist=1))
+    mdb.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000,
+                      cover_url="http://img/t1-64", cover_url_300=None, fetched_at=now))
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "t1", "progress_ms": 5, "warnings": []})))
+    mdb.commit()
+    calls = {"n": 0}
+
+    class FakeSpotifyClient:
+        async def get_track(self, track_id, token):
+            calls["n"] += 1
+            return {"id": track_id, "name": "Testlied", "artists": [{"name": "K\u00fcnstler"}], "duration_ms": 200000,
+                    "album": {"images": [{"url": "http://img/t1-300", "width": 300}, {"url": "http://img/t1-64", "width": 64}]}}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(pb, "get_valid_token", fake_token)
+    monkeypatch.setattr("app.spotify.client.SpotifyClient", FakeSpotifyClient)
+    pub = client.get("/api/public/status").json()
+    assert calls["n"] == 1  # one lazy get_track during the status read
+    assert pub["current"]["cover_url_300"] == "http://img/t1-300"
+    pub2 = client.get("/api/public/status").json()
+    assert calls["n"] == 1  # second read served from the cache, no repeated API call
+    assert pub2["current"]["cover_url_300"] == "http://img/t1-300"
+
+
 # --- MOD-354/MOD-355: monitoring current_track duration_ms + in_queue ---
 
 

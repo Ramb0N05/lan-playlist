@@ -52,16 +52,19 @@ async def public_status(db: Session = Depends(get_db)):
     renumber_positions(db, event.id)
     db.commit()
     cfg = db.get(__import__("app.models", fromlist=["EventConfig"]).EventConfig, event.id)
+    watchdog_raw = db.get(AppSetting, "watchdog_last")
+    watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
+    # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
+    from ..services.playback import backfill_cover_300, build_current_playback_state
+
+    playback_state = build_current_playback_state(db)
+    # B4: lazy backfill of cover_url_300 for cache rows still NULL (one get_track per
+    # affected track, quota/throttle-aware, mocked in tests); afterwards read the caches
+    await backfill_cover_300(db, [s.spotify_track_id for s in songs] + [playback_state.get("track_id")])
     # MOD-383: full cache map for covers and the DB-only display fallback
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
     covers = {tid: c.cover_url for tid, c in caches.items()}
     covers_300 = {tid: c.cover_url_300 for tid, c in caches.items()}
-    watchdog_raw = db.get(AppSetting, "watchdog_last")
-    watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
-    # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
-    from ..services.playback import build_current_playback_state
-
-    playback_state = build_current_playback_state(db)
     from ..services.playback import compute_queue_state
 
     current = None
