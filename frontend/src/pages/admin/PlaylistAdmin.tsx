@@ -315,7 +315,7 @@ export function PlaylistAdmin() {
                 <th className="px-1.5 py-0.5">Pos</th>
                 <th className="px-1.5 py-0.5">Cover</th>
                 <th className="px-1.5 py-0.5">Titel</th>
-                <th className="px-1.5 py-0.5">Interpret</th>
+                {/* B2: title and artist share the "Titel" column (artist as secondary second line) */}
                 <th className="px-1.5 py-0.5">Länge</th>
                 <th className="px-1.5 py-0.5">Hinzugefügt von</th>
                 <th className="px-1.5 py-0.5">Aktionen</th>
@@ -328,8 +328,11 @@ export function PlaylistAdmin() {
                   {/* B4: relative cell + absolutely positioned square cover, so the
                       cover takes the row height without ever growing the row itself */}
                   <td className="relative px-1.5 py-0.5">{cover(s, true)}</td>
-                  <td className="px-1.5 py-0.5">{s.title}</td>
-                  <td className="px-1.5 py-0.5">{s.artist}</td>
+                  {/* B2: one cell, title in line 1, artist secondary in line 2 */}
+                  <td className="px-1.5 py-0.5">
+                    <div>{s.title}</div>
+                    <div className="text-neutral-400">{s.artist}</div>
+                  </td>
                   <td className="px-1.5 py-0.5">{formatDuration(s.duration_ms)}</td>
                   <td className="px-1.5 py-0.5">{addedBy(s)}</td>
                   {/* MOD-395 (D-085): no flex-wrap - actions and the user dropdown stay on one line;
