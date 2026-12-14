@@ -30,7 +30,7 @@ for _suffix in ("", "-wal", "-shm"):
 
 from app.db import Base, get_db  # noqa: E402
 from app.main import create_app  # noqa: E402
-from app.models import AppSetting, Event, PlaybackDevice, Song, TrackCache  # noqa: E402
+from app.models import AppSetting, Event, PlayHistory, PlaybackDevice, Song, SpotifyAccount, TrackCache  # noqa: E402
 from app.services import playback as playback_svc  # noqa: E402
 from app.services.playback import hash_token  # noqa: E402
 from app.timeutil import to_iso  # noqa: E402
@@ -365,3 +365,124 @@ def test_public_status_current_song_id_none_when_not_in_queue(client, mdb):
     cur = r.json()["current"]
     assert cur["title"] == "Nur Cache"
     assert cur["song_id"] is None  # cache-only track: no queue highlight
+
+
+# --- C1: daemon-primary play counting on the heartbeat path (web_api stays fallback) ---
+
+
+def _beat(client, playback, with_heavy=True):
+    payload = {"spotify_process_status": "running", "playback": playback}
+    if with_heavy:
+        payload["audio_devices"] = [{"id": "d1", "name": "Spk", "is_default": True}]
+        payload["default_device"] = "d1"
+        payload["listener_address"] = "10.0.0.1:9753"
+    return client.post("/api/device/heartbeat", json=payload, headers={"X-Device-Token": "tok"})
+
+
+def _play_rows(mdb):
+    return mdb.execute(select(PlayHistory)).scalars().all()
+
+
+def test_c1_heartbeat_song_change_records_daemon_play(client, mdb):
+    """(a)+(d): a fresh heartbeat with playing=true and a song change writes a
+    PlayHistory row with observed_via="daemon" - server-side, without any frontend
+    request (only the heartbeat POST itself happened)."""
+    mdb.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), created_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    r = _beat(client, {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 100})
+    assert r.status_code == 200
+    rows = _play_rows(mdb)
+    assert len(rows) == 1
+    assert rows[0].observed_via == "daemon"
+    assert rows[0].spotify_track_id == "t1"  # ambiguous title -> lowest position
+    # song change to a different track -> second row, still daemon
+    r = _beat(client, {"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 5}, with_heavy=False)
+    assert r.status_code == 200
+    rows = _play_rows(mdb)
+    assert len(rows) == 2
+    assert rows[-1].observed_via == "daemon" and rows[-1].spotify_track_id == "t3"
+
+
+def test_c1_heartbeat_paused_or_unknown_song_not_counted(client, mdb):
+    mdb.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), created_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    # paused with a title change -> no play row
+    r = _beat(client, {"playing": False, "title": "Testlied", "artist": "Künstler", "position_ms": 100})
+    assert r.status_code == 200
+    assert _play_rows(mdb) == []
+    # playing but no song of the active event matches -> no play row
+    r = _beat(client, {"playing": True, "title": "Unbekannt", "artist": "Niemand", "position_ms": 5}, with_heavy=False)
+    assert r.status_code == 200
+    assert _play_rows(mdb) == []
+
+
+class _WatchdogClient:
+    """Minimal fake playback client for watchdog_tick (S-03: no real Spotify call)."""
+
+    def __init__(self, state):
+        self.state = state
+
+    async def get_playback_state(self, token):
+        return self.state
+
+    async def set_shuffle(self, token, state, device_id=None):
+        return None
+
+    async def get_playlist(self, playlist_id, token):
+        return {"snapshot_id": "s", "items": {"total": 1}, "name": "n", "public": True}
+
+    async def get_playlist_items(self, playlist_id, token, offset=0, limit=100):
+        return {"items": [], "total": 0, "limit": limit, "offset": offset, "next": None}
+
+
+def _accounts(mdb):
+    now = datetime.now(timezone.utc)
+    future = to_iso(now + timedelta(hours=1))
+    mdb.add(SpotifyAccount(account="playback", access_token="tok-pb", refresh_token="rt", expires_at=future, authorized_at=now, scopes="x"))
+    mdb.add(SpotifyAccount(account="admin", access_token="tok-admin", refresh_token="rt", expires_at=future, authorized_at=now, scopes="x"))
+    mdb.commit()
+
+
+def _web_state(track_id, playing=True):
+    return {
+        "is_playing": playing,
+        "shuffle_state": False,
+        "repeat_state": "off",
+        "device": {"id": "d1"},
+        "context": {"uri": "spotify:playlist:pl1"},
+        "item": {"id": track_id},
+        "progress_ms": 10,
+    }
+
+
+def test_c1_web_api_fallback_still_counts(client, mdb):
+    """(b): the watchdog web_api path keeps counting playback starts."""
+    import asyncio
+
+    from app.scheduler import jobs
+
+    _accounts(mdb)
+    _run = asyncio.run
+    _run(jobs.watchdog_tick(mdb, _WatchdogClient(_web_state("t3")), now=datetime.now(timezone.utc)))
+    rows = _play_rows(mdb)
+    assert len(rows) == 1
+    assert rows[0].observed_via == "web_api" and rows[0].spotify_track_id == "t3"
+
+
+def test_c1_no_double_count_when_both_channels_see_same_start(client, mdb):
+    """(c): daemon heartbeat records the start; the web_api watchdog tick seeing the
+    same track afterwards must not add a second row (marker last_play_start_{event_id})."""
+    import asyncio
+
+    from app.scheduler import jobs
+
+    _accounts(mdb)
+    mdb.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), created_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    r = _beat(client, {"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    assert r.status_code == 200
+    assert len(_play_rows(mdb)) == 1  # daemon row
+    asyncio.run(jobs.watchdog_tick(mdb, _WatchdogClient(_web_state("t3")), now=datetime.now(timezone.utc)))
+    rows = _play_rows(mdb)
+    assert len(rows) == 1, f"double count: {[(r.spotify_track_id, r.observed_via) for r in rows]}"
+    assert rows[0].observed_via == "daemon"
