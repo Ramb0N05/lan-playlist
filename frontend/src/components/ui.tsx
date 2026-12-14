@@ -2,9 +2,9 @@ import type { ReactNode } from "react";
 
 // E8: cards directly on the page background get a subtle 3D look (shadow-md
 // shadow-black/40); cards nested inside another card stay flat (flat prop)
-export function Card({ children, className = "", flat = false }: { children: ReactNode; className?: string; flat?: boolean }) {
+export function Card({ children, className = "", flat = false, testId }: { children: ReactNode; className?: string; flat?: boolean; testId?: string }) {
   return (
-    <div className={`rounded-lg border border-neutral-800 bg-neutral-900 p-4 ${flat ? "" : "shadow-md shadow-black/40"} ${className}`}>{children}</div>
+    <div data-testid={testId} className={`rounded-lg border border-neutral-800 bg-neutral-900 p-4 ${flat ? "" : "shadow-md shadow-black/40"} ${className}`}>{children}</div>
   );
 }
 

@@ -267,7 +267,7 @@ export function MonitoringAdmin() {
       </Card>
 
       {/* E7: one shared chart card with exact copies of all public-home charts */}
-      <Card data-testid="monitoring-charts">
+      <Card testId="monitoring-charts">
         <h2 className="mb-2 text-lg font-semibold">Diagramme</h2>
         <StatsCharts data={charts.data} prefix="chart-monitoring" />
       </Card>
