@@ -255,11 +255,11 @@ export function MonitoringAdmin() {
         {m?.current_track?.title && (m.current_track.cover_url_300 || m.current_track.cover_url) && (
           // block 6: square cover stretched to the card height via the wrapper,
           // no placeholder block without a running song
-          <div className="shrink-0 self-stretch">
+          <div className="aspect-square shrink-0 self-stretch">
             <img
               src={m.current_track.cover_url_300 || m.current_track.cover_url || ""}
               alt=""
-              className="aspect-square h-full w-auto rounded object-cover"
+              className="h-full w-full rounded object-cover"
               data-testid="monitoring-cover-large"
             />
           </div>
