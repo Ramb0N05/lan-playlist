@@ -46,6 +46,7 @@ from app.models import (  # noqa: E402
     EventConfig,
     PlaybackDevice,
     Song,
+    PlayHistory,
     SpotifyAccount,
     SunriseTime,
     TrackCache,
@@ -87,8 +88,13 @@ def seed() -> None:
     db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=1))
     # MOD-387: privileged second row (assign button) + cache rows so the covers render
     db.add(Song(event_id=event.id, spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2))
-    db.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/t1", fetched_at=to_iso(now)))
-    db.add(TrackCache(spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, cover_url="http://img/t2", fetched_at=to_iso(now)))
+    # B4: seeded 300px variants so the lazy backfill has nothing to do (no Spotify call in UI tests, S-03)
+    db.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/t1", cover_url_300="http://img/t1-300", fetched_at=to_iso(now)))
+    db.add(TrackCache(spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, cover_url="http://img/t2", cover_url_300="http://img/t2-300", fetched_at=to_iso(now)))
+    # B6: play history so the "Abspielungen je Song" chart has entries
+    for _i in range(3):
+        db.add(PlayHistory(event_id=event.id, song_id=1, spotify_track_id="t1", started_at=to_iso(now), observed_via="daemon"))
+    db.add(PlayHistory(event_id=event.id, song_id=2, spotify_track_id="t2", started_at=to_iso(now), observed_via="web_api"))
     db.add(SpotifyAccount(account="admin", access_token=None, refresh_token="rt", expires_at=None, authorized_at=to_iso(now), scopes="playlist-modify-public playlist-modify-private"))
     db.add(SpotifyAccount(account="playback", access_token="at", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="user-read-playback-state user-modify-playback-state"))
     db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json=_json.dumps({"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000}, "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}], "default_device": "d1"}, ensure_ascii=False), restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))
@@ -116,6 +122,21 @@ def set_daemon_playback(playing: bool, position_ms: int, title: str = "Testlied"
     report["playback"] = {"playing": playing, "title": title, "artist": artist, "position_ms": position_ms}
     dev.last_report_json = _json.dumps(report, ensure_ascii=False)
     dev.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    db.close()
+
+
+def set_daemon_playback_full(playback: dict, age_sec: float) -> None:
+    """B5: replace the whole playback dict of the seeded daemon report and its age."""
+    from sqlalchemy import select
+
+    engine = create_engine(f"sqlite:///{SHOTS.parent / 'ui-test.db'}", connect_args={"check_same_thread": False})
+    db = sessionmaker(bind=engine)()
+    dev = db.execute(select(PlaybackDevice)).scalars().first()
+    report = _json.loads(dev.last_report_json)
+    report["playback"] = playback
+    dev.last_report_json = _json.dumps(report, ensure_ascii=False)
+    dev.last_seen = to_iso(datetime.now(timezone.utc) - timedelta(seconds=age_sec))
     db.commit()
     db.close()
 
@@ -272,6 +293,12 @@ def main() -> int:
             ver = has("nav-version")
             assert ver.rect["y"] >= title.rect["y"] + title.rect["height"] - 1, f"nav-version not below the title: {title.rect} vs {ver.rect}"
             assert ver.text.startswith("v"), ver.text
+            # B10: "API" instead of "Backend", version line ~0.7rem, title ~1.1rem
+            assert "API v" in ver.text and "Backend" not in ver.text, ver.text
+            fs_ver = driver.execute_script("return parseFloat(getComputedStyle(document.querySelector(\"[data-testid='nav-version']\")).fontSize)")
+            fs_title = driver.execute_script("return parseFloat(getComputedStyle(document.querySelector('nav span.font-bold')).fontSize)")
+            assert abs(fs_ver - 11.2) < 0.5, f"nav-version font-size {fs_ver}px != ~11.2px (0.7rem)"
+            assert abs(fs_title - 17.6) < 0.5, f"title font-size {fs_title}px != ~17.6px (1.1rem)"
 
         check("nav-version-stacked", c_nav_version_stacked)
 
@@ -314,7 +341,8 @@ def main() -> int:
             # block 8: the fill ticks per animation frame, so compare pattern-wise (the two
             # reads can straddle a second boundary)
             assert re.search(r"\d+:\d{2} von 3:20", lines1[2].text), repr(lines1[2].text)
-            assert " - bob" in lines1[2].text, repr(lines1[2].text)  # "{duration} - {user}"
+            # B1: line 3 order is duration - add timestamp (de-DE) - user
+            assert re.search(r" - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2} - bob$", lines1[2].text), repr(lines1[2].text)
             assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
             # non-current privileged row: plain m:ss duration, " - ", Privileged badge in the user slot
             item2 = has("queue-item-2")
@@ -322,7 +350,7 @@ def main() -> int:
             assert len(lines2) == 3, f"queue-item-2 must have 3 lines, got {len(lines2)}"
             assert lines2[0].text == "2. Adminsong", repr(lines2[0].text)
             assert lines2[1].text == "Admin-Band", repr(lines2[1].text)
-            assert lines2[2].text.startswith("3:00 - "), repr(lines2[2].text)
+            assert re.match(r"3:00 - \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2} - ", lines2[2].text), repr(lines2[2].text)
             assert has("privileged-badge-2")
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-progress-2']")
             # cover still left of the text block, spanning all lines
@@ -340,6 +368,7 @@ def main() -> int:
               window.__statusCalls = 0; window.__monCalls = 0; window.__posts = []; window.__queueStateOverride = undefined;
               window.__blobs = {}; window.__downloads = []; window.__revoked = [];
               window.__searchCalls = []; window.__searchOverride = undefined;  // MOD-381: search request counting + canned results
+              window.__playsOverride = undefined; window.__playlistOverride = undefined;  // B6/B3: response overrides
               const of = window.fetch;
               window.fetch = async (...a) => {
                 const u = String(a[0]);
@@ -369,6 +398,20 @@ def main() -> int:
                 }
                 return res;
               };
+                if (window.__playsOverride !== undefined && u.includes('/api/public/stats/charts')) {
+                  try {
+                    const body = await res.clone().json();
+                    body.plays_per_song = window.__playsOverride;
+                    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                  } catch (e) { return res; }
+                }
+                if (window.__playlistOverride !== undefined && u.includes('/api/admin/playlist')) {
+                  try {
+                    const body = await res.clone().json();
+                    if (body.songs && body.songs[0]) { body.songs[0].added_by_role = 'playlist_manager'; body.songs[0].added_by_role_display_name = 'Playlist-Manager'; }
+                    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                  } catch (e) { return res; }
+                }
               const __oc = URL.createObjectURL.bind(URL);
               URL.createObjectURL = (blob) => { const url = __oc(blob); blob.text().then((t) => { window.__blobs[url] = t; }); return url; };
               const __or = URL.revokeObjectURL.bind(URL);
@@ -516,6 +559,39 @@ def main() -> int:
         set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
         driver.get(BACKEND_URL)
         time.sleep(1.5)
+
+        def c_chart_plays_readable():
+            # B6: horizontal layout; every song title renders as a full, in-bounds tick label
+            chart = has("chart-public-plays")
+            ticks = [t for t in chart.find_elements(By.CSS_SELECTOR, ".recharts-yAxis .recharts-cartesian-axis-tick text") if t.text]
+            tick_texts = [t.text for t in ticks]
+            assert "Testlied" in tick_texts and "Adminsong" in tick_texts, f"plays chart tick labels: {tick_texts}"
+            rect = chart.rect
+            for t in ticks:
+                tr = driver.execute_script("const r = arguments[0].getBoundingClientRect(); return {x: r.x, w: r.width};", t)
+                assert tr["x"] >= rect["x"] - 1 and tr["x"] + tr["w"] <= rect["x"] + rect["width"] + 1, f"tick clipped: {tr} vs chart {rect}"
+            # backend cap scenario: 10 entries -> all ten titles fully readable
+            titles = ["Lied %02d" % i for i in range(1, 11)]
+            driver.execute_cdp_cmd(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": "window.__playsOverride = " + _json.dumps([{"title": t, "plays": 11 - i} for i, t in enumerate(titles, 1)]) + ";"},
+            )
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            chart = has("chart-public-plays")
+            ticks = [t for t in chart.find_elements(By.CSS_SELECTOR, ".recharts-yAxis .recharts-cartesian-axis-tick text") if t.text]
+            tick_texts = [t.text for t in ticks]
+            assert set(titles) <= set(tick_texts), f"10-entry chart missing titles: {tick_texts}"
+            rect = chart.rect
+            assert rect["height"] >= 250, f"chart must grow with 10 entries: {rect}"
+            for t in ticks:
+                tr = driver.execute_script("const r = arguments[0].getBoundingClientRect(); return {x: r.x, w: r.width};", t)
+                assert tr["x"] >= rect["x"] - 1 and tr["x"] + tr["w"] <= rect["x"] + rect["width"] + 1, f"tick clipped at 10 entries: {tr} vs {rect}"
+            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playsOverride = undefined;"})
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+
+        check("chart-plays-readable", c_chart_plays_readable)
 
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()
@@ -668,18 +744,37 @@ def main() -> int:
             assert "Reset-Termin" in form_text and "Sonnenaufgangs-Quelle" not in form_text
             opts = has("sunrise-source").find_elements(By.TAG_NAME, "option")
             labels = [o.text for o in opts]
+            # B9: no internal value in parentheses anymore ("(Mars Modus)" stays on kad_mars), sorted by label
             assert labels == [
-                "Bürokratenmodus (fixed)",
-                "Marsaufgang (mars)",
-                "Nachts ist es kälter als Draußen (Mars Modus) (kad_mars)",
-                "Nachts ist es kälter als Draußen (kad_sun)",
-                "Sonnenaufgang (sunrise)",
+                "Bürokratenmodus",
+                "Marsaufgang",
+                "Nachts ist es kälter als Draußen",
+                "Nachts ist es kälter als Draußen (Mars Modus)",
+                "Sonnenaufgang",
             ], f"reset mode options: {labels}"
             mars_opt = next(o for o in opts if o.get_attribute("value") == "mars")
             assert mars_opt.get_attribute("disabled"), "mars must be disabled without the ephemeris"
             rft = has("reset-fixed-time")
             assert rft.get_attribute("type") == "time"
             assert rft.get_attribute("disabled"), "hh:mm field must be disabled unless fixed mode is selected"
+            # B8: disabled state is visibly greyed out (opacity + not-allowed cursor)
+            rft_cls = rft.get_attribute("class") or ""
+            assert "disabled:opacity-40" in rft_cls and "disabled:cursor-not-allowed" in rft_cls, f"disabled styling missing: {rft_cls!r}"
+            # enabled in fixed mode: no disabled attribute (otherwise unchanged look)
+            driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='sunrise-source']\");"
+                "const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;"
+                "setter.call(el, 'fixed'); el.dispatchEvent(new Event('change', { bubbles: true }));"
+            )
+            time.sleep(0.4)
+            assert not has("reset-fixed-time").get_attribute("disabled"), "fixed mode must enable the time field"
+            driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='sunrise-source']\");"
+                "const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;"
+                "setter.call(el, 'sunrise'); el.dispatchEvent(new Event('change', { bubbles: true }));"
+            )
+            time.sleep(0.4)
+            assert has("reset-fixed-time").get_attribute("disabled"), "leaving fixed mode must disable the time field again"
             # MOD-369: status badge instead of "(status)" plain text
             badge = has("event-status-badge-1")
             assert badge.text == "active"
@@ -744,6 +839,24 @@ def main() -> int:
             assert abs(crect["height"] - row_h) < 2.5, f"cover must match the row height: cover {crect['height']} vs row {row_h}"
             assert has("cover-2")
             assert has("cover-2").get_attribute("src") == "http://img/t2-300"
+            # B2: no "Interpret" column anymore; the Titel cell stacks title + artist in one cell
+            heads = [th.text for th in driver.find_elements(By.CSS_SELECTOR, "[data-testid='playlist-table'] thead th")]
+            assert heads == ["Pos", "Cover", "Titel", "Länge", "Hinzugefügt von", "Aktionen"], f"table header: {heads}"
+            row1_text = has("song-row-1").text
+            assert "Testlied" in row1_text and "Künstler" in row1_text, repr(row1_text)
+            # B1: "Hinzugefügt von" cell shows the user and, on a second line, the timestamp in parentheses
+            assert re.search(r"\(\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}\)", row1_text), f"no timestamp line in row 1: {row1_text!r}"
+            # B3: role badge renders the display name, never the internal role name (response override on next document)
+            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playlistOverride = true;"})
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            has("nav-admin").click()
+            time.sleep(0.8)
+            has("tab-playlist").click()
+            time.sleep(1.2)
+            badge = has("role-badge-song-1")
+            assert badge.text == "Playlist-Manager", f"badge must show the display name: {badge.text!r}"
+            assert "playlist_manager" not in badge.text
             # MOD-387: icon buttons with the old texts as tooltips; testids unchanged
             assert has("del-1").get_attribute("title") == "Entfernen"
             assert "bg-red-900/60" in (has("del-1").get_attribute("class") or "")  # danger look
@@ -926,6 +1039,49 @@ def main() -> int:
             assert abs(mbox["h"] - mbox["rowH"]) < 2, f"cover must fill the card height: {mbox}"
 
         check("admin-monitoring", c_monitoring)
+
+        def c_monitoring_shuffle_loop_sources():
+            # B5: fresh daemon report is the primary source ("(Daemon)"), also without a
+            # playing title; a stale daemon falls back to the Web API ("(Web API)")
+            set_watchdog({"shuffle_state": True, "repeat_state": "context"})
+            set_daemon_playback_full({"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000, "shuffle": False, "loop": "track"}, age_sec=1)
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            has("nav-admin").click()
+            time.sleep(0.8)
+            has("tab-monitoring").click()
+            time.sleep(1.2)
+            sh = text_of("monitoring-shuffle")
+            lp = text_of("monitoring-loop")
+            assert "Aus" in sh and "(Daemon)" in sh, f"fresh daemon must win with (Daemon): {sh!r}"
+            assert "Titel wiederholen" in lp and "(Daemon)" in lp, f"loop from daemon: {lp!r}"
+            # fresh report without a title still delivers daemon shuffle/loop (B5)
+            set_daemon_playback_full({"playing": False, "shuffle": True, "loop": "off"}, age_sec=1)
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            has("nav-admin").click()
+            time.sleep(0.8)
+            has("tab-monitoring").click()
+            time.sleep(1.2)
+            sh = text_of("monitoring-shuffle")
+            assert "An" in sh and "(Daemon)" in sh, f"fresh report without title must still show (Daemon): {sh!r}"
+            # stale daemon -> Web API fallback with "(Web API)" suffix
+            set_daemon_playback_full({"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000, "shuffle": False, "loop": "track"}, age_sec=600)
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            has("nav-admin").click()
+            time.sleep(0.8)
+            has("tab-monitoring").click()
+            time.sleep(1.2)
+            sh = text_of("monitoring-shuffle")
+            lp = text_of("monitoring-loop")
+            assert "An" in sh and "(Web API)" in sh, f"stale daemon must fall back to (Web API): {sh!r}"
+            assert "Playlist wiederholen" in lp and "(Web API)" in lp, f"loop fallback: {lp!r}"
+            # restore the seeded fresh state for the following checks
+            set_daemon_playback(True, 1000)
+            set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
+
+        check("monitoring-shuffle-loop-sources", c_monitoring_shuffle_loop_sources)
 
         def c_queue_hint_only_concrete_states_monitoring():
             # MOD-378: same rendering rules on the monitoring page (same shared component)
