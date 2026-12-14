@@ -2313,8 +2313,10 @@ def main() -> int:
             mon_txt = driver.execute_script("return document.querySelector(\"[data-testid='monitoring-status']\").textContent;")
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
             # D-448: monitoring keeps the playback device (testid monitoring-device-name);
-            # the CDP patch above guarantees active_device_name in the monitoring response
-            deadline = time.time() + 12
+            # the CDP patch above guarantees active_device_name in the monitoring response,
+            # the daemon refresh keeps a current track (the device span renders only then)
+            set_daemon_playback(True, 1000)
+            deadline = time.time() + 14
             dev = None
             while time.time() < deadline:
                 dev = driver.execute_script(
