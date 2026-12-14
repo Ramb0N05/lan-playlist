@@ -93,9 +93,11 @@ export default function App() {
       <nav className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2">
         {/* block 1: title and version stacked in two lines */}
         <div className="flex flex-col">
-          <span className="font-bold">LAN-Playlist</span>
-          <span className="text-xs text-neutral-400" data-testid="nav-version">
-            v{APP_VERSION} · Backend v{status.data?.server_version ?? "?"}
+          {/* B10: title at ~1.1rem */}
+          <span className="text-[1.1rem] font-bold">LAN-Playlist</span>
+          {/* B10: version line at ~0.7rem, "Backend" renamed to "API" (same content) */}
+          <span className="text-[0.7rem] text-neutral-400" data-testid="nav-version">
+            v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
           </span>
         </div>
         {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
