@@ -254,6 +254,28 @@ def main() -> int:
             assert has("public-status")
             assert has("queue")
             assert has("login-button")
+            # D-462: nav logo 48x48 with the day-rotated motif (seeded day_index=1 -> motif 1
+            # = grumpy-listener) in the title grid cell; favicon links switched to its set
+            nav_logo = has("nav-logo")
+            lcls = nav_logo.get_attribute("class") or ""
+            assert "h-12 w-12" in lcls, f"D-462: nav-logo must be 48x48: {lcls!r}"
+            lrect = nav_logo.rect
+            assert abs(lrect["width"] - 48) < 0.6 and abs(lrect["height"] - 48) < 0.6, f"D-462: nav-logo rect: {lrect}"
+            assert nav_logo.get_attribute("src").endswith("/logos/logo-grumpy-listener.svg"), f"D-462: day_index 1 -> grumpy-listener: {nav_logo.get_attribute('src')}"
+            fav = driver.execute_script(
+                "const out = {};"
+                "for (const key of ['svg','png32','png16','ico','apple']) {"
+                "  const el = document.querySelector(`link[data-favicon-key='${key}']`);"
+                "  out[key] = el ? el.getAttribute('href') : null;"
+                "}"
+                "return out;"
+            )
+            assert fav["svg"] == "/favicons/grumpy-listener/favicon.svg", f"D-462: favicon svg link: {fav}"
+            assert fav["png32"] == "/favicons/grumpy-listener/favicon-32x32.png", f"D-462: {fav}"
+            assert fav["png16"] == "/favicons/grumpy-listener/favicon-16x16.png", f"D-462: {fav}"
+            assert fav["ico"] == "/favicons/grumpy-listener/favicon.ico", f"D-462: {fav}"
+            assert fav["apple"] == "/favicons/grumpy-listener/apple-touch-icon.png", f"D-462: {fav}"
+            assert not driver.find_elements(By.CSS_SELECTOR, "link[rel='icon'][href^='data:']"), "D-462: no data: favicon anymore"
             assert "Probelauf" in text_of("public-status")
             assert has("attribution-spotify")
             # block 10: reset source attribution shows the configured reset-mode label

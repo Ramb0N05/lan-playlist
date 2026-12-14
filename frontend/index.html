@@ -4,7 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LAN-Playlist</title>
-    <link rel="icon" href="data:," />
+    <!-- D-462: favicon set of motif 0 (playlist-moshpit); App.tsx swaps the whole set
+         at runtime when the day-rotated motif changes (data-favicon-key selects the file) -->
+    <link rel="icon" type="image/svg+xml" href="/favicons/playlist-moshpit/favicon.svg" data-favicon-key="svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicons/playlist-moshpit/favicon-32x32.png" data-favicon-key="png32" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicons/playlist-moshpit/favicon-16x16.png" data-favicon-key="png16" />
+    <link rel="shortcut icon" href="/favicons/playlist-moshpit/favicon.ico" data-favicon-key="ico" />
+    <link rel="apple-touch-icon" href="/favicons/playlist-moshpit/apple-touch-icon.png" data-favicon-key="apple" />
   </head>
   <body>
     <div id="root"></div>

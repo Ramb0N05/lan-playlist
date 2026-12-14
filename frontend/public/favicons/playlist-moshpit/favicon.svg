@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+  <title>LAN Playlist icon: playlist moshpit, 16x16</title>
+  <desc>Pixel-grid simplification of the moshpit variant: playlist card with playing row and equalizer, rocker, Mars dot.</desc>
+  <!-- App tile background -->
+  <rect x="0" y="0" width="16" height="16" rx="3.5" fill="#14171d"/>
+  <!-- Ringless Mars at the edge (KAD Mars mode nod) -->
+  <circle cx="2.2" cy="14" r="1" fill="#d95b38"/>
+  <!-- Playlist card -->
+  <rect x="1.5" y="2.5" width="9" height="11" rx="1.5" fill="#1c222b"/>
+  <!-- Header play button -->
+  <polygon points="4,3.4 4,5.2 5.4,4.3" fill="#1ED760"/>
+  <!-- Track rows -->
+  <rect x="4.4" y="6.2" width="4.4" height="0.8" rx="0.4" fill="#454b55"/>
+  <rect x="4.4" y="8" width="4.4" height="0.8" rx="0.4" fill="#454b55"/>
+  <!-- Currently playing row -->
+  <rect x="4.4" y="9.8" width="4.4" height="0.8" rx="0.4" fill="#1DB954"/>
+  <!-- Mini equalizer -->
+  <rect x="9.2" y="9.2" width="1" height="1.4" rx="0.3" fill="#1ED760"/>
+  <rect x="10.6" y="8.6" width="1" height="2" rx="0.3" fill="#1ED760"/>
+  <!-- Rocker with raised arm -->
+  <circle cx="13" cy="4.6" r="1.1" fill="#dfe3ea"/>
+  <path d="M13 5.7 L13 8.6" fill="none" stroke="#dfe3ea" stroke-width="1" stroke-linecap="round"/>
+  <path d="M13 6.3 L14.9 5.1" fill="none" stroke="#dfe3ea" stroke-width="1" stroke-linecap="round"/>
+  <!-- Loud exclamation mark -->
+  <rect x="14.6" y="1.6" width="0.9" height="2" rx="0.4" fill="#1ED760"/>
+</svg>

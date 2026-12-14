@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+  <title>LAN Playlist icon: grumpy listener, 16x16</title>
+  <desc>Pixel-grid simplification of the grumpy listener: X eyes, wobbly mouth, headphones, noise bolts, Mars dot.</desc>
+  <!-- App tile background -->
+  <rect x="0" y="0" width="16" height="16" rx="3.5" fill="#14171d"/>
+  <!-- Ringless Mars at the edge (KAD Mars mode nod) -->
+  <circle cx="13.8" cy="2.2" r="1" fill="#d95b38"/>
+  <!-- Head with X_X eyes and wobbly mouth -->
+  <circle cx="8" cy="8.8" r="4.6" fill="#dfe3ea"/>
+  <path d="M6.2 7.6 L7.4 8.8 M7.4 7.6 L6.2 8.8" fill="none" stroke="#14171d" stroke-width="0.9" stroke-linecap="round"/>
+  <path d="M8.6 7.6 L9.8 8.8 M9.8 7.6 L8.6 8.8" fill="none" stroke="#14171d" stroke-width="0.9" stroke-linecap="round"/>
+  <path d="M6.8 10.8 C 7.3 10.3 7.8 11.3 8.3 10.8 C 8.8 10.3 9.3 11.3 9.8 10.8" fill="none" stroke="#14171d" stroke-width="0.9" stroke-linecap="round"/>
+  <!-- Headphones: band and green cups -->
+  <path d="M2.5 8.2 C 2.5 2.6 13.5 2.6 13.5 8.2" fill="none" stroke="#dfe3ea" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="1.9" y="7.8" width="2.2" height="3.6" rx="1" fill="#1DB954"/>
+  <rect x="11.9" y="7.8" width="2.2" height="3.6" rx="1" fill="#1DB954"/>
+  <!-- Noise bolts -->
+  <path d="M1.6 6.4 L0.6 5.6 L1 7" fill="none" stroke="#1ED760" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M14.4 6.4 L15.4 5.6 L15 7" fill="none" stroke="#1ED760" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

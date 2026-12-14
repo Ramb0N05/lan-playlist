@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api/client";
-import type { Me } from "./api/types";
+import type { Me, PublicStatus } from "./api/types";
 import { PublicHome } from "./pages/PublicHome";
 import { UserView } from "./pages/UserView";
 import { EventAdmin } from "./pages/admin/EventAdmin";
@@ -15,6 +15,8 @@ import { StatsAdmin } from "./pages/admin/StatsAdmin";
 import { RolesAdmin } from "./pages/admin/RolesAdmin";
 import { Button, Card, Input } from "./components/ui";
 import { applyTheme } from "./lib/theme";
+import { applyFaviconSet, logoUrl, motifForDayIndex } from "./lib/logos";
+import { STATUS_POLL_INTERVAL_MS } from "./hooks/polling";
 import { APP_VERSION } from "./version";
 
 type View = "public" | "user" | "admin";
@@ -25,7 +27,14 @@ const VIEW_KEY = "lan-playlist-view";
 export default function App() {
   const queryClient = useQueryClient();
   const me = useQuery<Me>({ queryKey: ["me"], queryFn: () => api.get("/api/auth/me"), retry: false });
-  const status = useQuery<{ server_version?: string }>({ queryKey: ["public-status-nav"], queryFn: () => api.get("/api/public/status"), retry: false });
+  // D-462: the nav status poll runs with the same interval as the public page so the
+  // day-rotated logo motif (day_index % 3) switches live
+  const status = useQuery<PublicStatus>({ queryKey: ["public-status-nav"], queryFn: () => api.get("/api/public/status"), retry: false, refetchInterval: STATUS_POLL_INTERVAL_MS });
+  // D-462: active logo motif from the event day index (0 without an active event)
+  const motif = motifForDayIndex(status.data?.day_index ?? 0);
+  useEffect(() => {
+    applyFaviconSet(motif);
+  }, [motif]);
   // persist the current page across reloads (all views, not only the admin tab)
   const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) as View) || "public");
   const [showLogin, setShowLogin] = useState(false);
@@ -102,14 +111,25 @@ export default function App() {
           display center (middle column from md, own centered row below md), login/logout
           right-aligned in every view (column 2 below md, column 3 from md) */}
       <nav className="grid grid-cols-[1fr_auto] items-center gap-2 border-b border-neutral-800 px-4 py-2 md:grid-cols-[1fr_auto_1fr]">
-        {/* block 1: title and version stacked in two lines (left grid column, first row) */}
-        <div className="col-start-1 row-start-1 flex flex-col">
-          {/* B10: title at ~1.1rem */}
-          <span className="text-[1.1rem] font-bold">LAN-Playlist</span>
-          {/* B10: version line at ~0.7rem, "Backend" renamed to "API" (same content) */}
-          <span className="text-[0.7rem] text-neutral-400" data-testid="nav-version">
-            v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
-          </span>
+        {/* block 1: title and version stacked in two lines (left grid column, first row);
+            D-462: the nav logo (48x48, active motif) sits in the same grid cell, left of
+            the text block, vertically centered; -my-2 compensates the nav's py-2 so the
+            logo never grows the nav height */}
+        <div className="col-start-1 row-start-1 flex items-center gap-2">
+          <img
+            src={logoUrl(motif)}
+            alt="LAN-Playlist Logo"
+            className="-my-2 h-12 w-12 shrink-0"
+            data-testid="nav-logo"
+          />
+          <div className="flex flex-col">
+            {/* B10: title at ~1.1rem */}
+            <span className="text-[1.1rem] font-bold">LAN-Playlist</span>
+            {/* B10: version line at ~0.7rem, "Backend" renamed to "API" (same content) */}
+            <span className="text-[0.7rem] text-neutral-400" data-testid="nav-version">
+              v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
+            </span>
+          </div>
         </div>
         {/* E5: no page buttons at all without a login; below md they share their own
             centered row under the title (col-span-2), from md they occupy the middle

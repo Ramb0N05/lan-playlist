@@ -33,7 +33,8 @@ async def public_status(db: Session = Depends(get_db)):
     if event is None:
         from ..version import get_version
 
-        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "server_version": get_version()}
+        # D-462: day_index 0 without an active event (drives the logo motif rotation)
+        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version()}
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
@@ -123,6 +124,9 @@ async def public_status(db: Session = Depends(get_db)):
     from ..version import get_version
 
     next_reset = budget.next_sunrise_ts(db, event.id)
+    # D-462: current event day index (1-based, like the budget day) for the logo rotation
+    applied_row = db.get(AppSetting, f"sunrise_applied_{event.id}")
+    day_index = max(1, int(applied_row.value)) if applied_row and applied_row.value else 1
     try:
         playlist_id = parse_playlist_id(event.active_playlist_id)
     except LinkParseError:
@@ -130,6 +134,7 @@ async def public_status(db: Session = Depends(get_db)):
     return {
         "event": {"id": event.id, "name": event.name, "status": event.status, "timezone": event.timezone},
         "current": current,
+        "day_index": day_index,  # D-462
         "queue": queue,
         "total_duration_ms": sum(q["duration_ms"] for q in queue),  # MOD-383: resolved display durations
         "next_reset_ts": next_reset,

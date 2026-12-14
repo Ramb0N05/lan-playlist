@@ -1,5 +1,7 @@
 export interface PublicStatus {
   event: { id: number; name: string; status: string; timezone: string } | null;
+  day_index: number; // D-462: event day index (0 without an active event), drives the logo motif rotation
+  server_version?: string;
   current: {
     title: string;
     artist: string;

@@ -309,3 +309,24 @@ def test_my_overview_song_detail_fields(db, event):
     assert song["added_by_role"] == "user"
     assert song["default_role"] == "user"
     assert "cover_url_300" in song and "added_by_role_display_name" in song
+
+
+# --- D-462: day_index in the public status (drives the logo motif rotation) ---
+
+
+def test_public_status_day_index(client, db, event):
+    r = client.get("/api/public/status")
+    assert r.status_code == 200
+    assert r.json()["day_index"] == 1  # active event, no sunrise applied yet
+    # simulate an applied day 3
+    db.add(AppSetting(key=f"sunrise_applied_{event.id}", value="3"))
+    db.commit()
+    assert client.get("/api/public/status").json()["day_index"] == 3
+
+
+def test_public_status_day_index_zero_without_event(client, db, event):
+    event.status = "finished"
+    db.commit()
+    r = client.get("/api/public/status")
+    assert r.status_code == 200
+    assert r.json()["day_index"] == 0
