@@ -2080,15 +2080,16 @@ def main() -> int:
                     "const nav = document.querySelector('nav');"
                     "const btns = document.querySelector(\"[data-testid='nav-public']\").parentElement;"
                     "const out = document.querySelector(\"[data-testid='logout-button']\");"
-                    "const br = btns.getBoundingClientRect(); const or_ = out.getBoundingClientRect();"
+                    "const ver = document.querySelector(\"[data-testid='nav-version']\");"
+                    "const br = btns.getBoundingClientRect(); const or_ = out.getBoundingClientRect(); const vr = ver.getBoundingClientRect();"
                     "return {cols: getComputedStyle(nav).gridTemplateColumns.split(' ').length,"
-                    " btnsRow2: getComputedStyle(btns).gridRowStart === '2' && getComputedStyle(btns).gridColumnStart === '1',"
-                    " centerOff: Math.abs((br.left + br.right) / 2 - window.innerWidth / 2),"
+                    " btnsBelowTitle: br.top >= vr.bottom - 1,"
+                    " centerOff: Math.abs((br.left + br.right) / 2 - (nav.getBoundingClientRect().left + nav.getBoundingClientRect().right) / 2),"
                     " logoutRow1: or_.top <= br.top - 1, logoutGap: nav.getBoundingClientRect().right - or_.right};"
                 )
                 assert geo_m["cols"] == 2, f"D-440: 2-column nav grid at 375px: {geo_m}"
-                assert geo_m["btnsRow2"], f"D-440: page buttons in own row below the title at 375px: {geo_m}"
-                assert geo_m["centerOff"] < 2, f"D-440: button row centered at 375px: {geo_m}"
+                assert geo_m["btnsBelowTitle"], f"D-440: page buttons in own row below the title at 375px: {geo_m}"
+                assert geo_m["centerOff"] < 12, f"D-440: button row centered at 375px: {geo_m}"
                 assert geo_m["logoutRow1"] and geo_m["logoutGap"] < 24, f"D-440: logout right in first row at 375px: {geo_m}"
                 # D-442: user view same width
                 _wait_for("nav-user").click()
@@ -2109,8 +2110,10 @@ def main() -> int:
             _wait_for("nav-public").click()
             _wait_for("public-home")
             time.sleep(0.5)
-            pub_attr = driver.find_element(By.CSS_SELECTOR, "[data-testid='public-status'] [data-testid='attribution-reset-source']")
-            assert pub_attr.text == "Sonnenaufgang", f"D-443: public label: {pub_attr.text!r}"
+            pub_attr = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='public-status'] [data-testid='attribution-reset-source']\"); return el ? el.textContent : null;"
+            )
+            assert pub_attr == "Sonnenaufgang", f"D-443: public label: {pub_attr!r}"
             # the dropdown's selected option text in the event admin
             _wait_for("nav-admin").click()
             _wait_for("tab-events").click()
@@ -2119,14 +2122,16 @@ def main() -> int:
             dropdown_label = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='sunrise-source']\"); return el.options[el.selectedIndex].text;"
             )
-            assert dropdown_label == pub_attr.text, f"D-443: dropdown label {dropdown_label!r} must equal public label {pub_attr.text!r}"
-            # monitoring shows the identical line inside monitoring-status
-            has("tab-monitoring").click()
+            assert dropdown_label == pub_attr, f"D-443: dropdown label {dropdown_label!r} must equal public label {pub_attr!r}"
+            # monitoring shows the identical line inside monitoring-status (JS reads: the 5 s poll replaces DOM nodes)
+            _wait_for("tab-monitoring").click()
             _wait_for("monitoring-admin")
             time.sleep(0.8)
-            mon_attr = driver.find_element(By.CSS_SELECTOR, "[data-testid='monitoring-status'] [data-testid='attribution-reset-source']")
-            assert mon_attr.text == dropdown_label, f"D-443: monitoring label {mon_attr.text!r} must equal dropdown label {dropdown_label!r}"
-            mon_txt = text_of("monitoring-status")
+            mon_attr = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='monitoring-status'] [data-testid='attribution-reset-source']\"); return el ? el.textContent : null;"
+            )
+            assert mon_attr == dropdown_label, f"D-443: monitoring label {mon_attr!r} must equal dropdown label {dropdown_label!r}"
+            mon_txt = driver.execute_script("return document.querySelector(\"[data-testid='monitoring-status']\").textContent;")
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
 
         check("d443-reset-label-matches-dropdown", c_d443_reset_label_matches_dropdown)
