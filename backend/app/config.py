@@ -41,6 +41,11 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./data/app.db"
 
+    # E2: a play counts as fully played when daemon-confirmed seconds cover at
+    # least this ratio of the song duration (default 0.98); >= 1 confirmed second
+    # below the threshold counts as partially played
+    play_confirmed_ratio_threshold: float = 0.98
+
 
 @lru_cache
 def get_settings() -> Settings:

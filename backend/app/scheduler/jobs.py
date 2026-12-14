@@ -463,6 +463,70 @@ def record_play_observation(
     return entry
 
 
+def record_daemon_play_seconds(
+    db: Session,
+    event_id: int,
+    spotify_track_id: str,
+    prev_position_ms,
+    position_ms,
+) -> int:
+    """E2: credit daemon-confirmed seconds to the current PlayHistory row of a song.
+
+    Only daemon reports confirm seconds (never web_api). Second t is confirmed when
+    the daemon covers exactly that second of this song: all song seconds s with
+    prev_position_ms < s*1000 <= position_ms are credited (works for any heartbeat
+    interval; with the 1 s default exactly one second per beat). Returns the number
+    of newly credited seconds."""
+    if not isinstance(position_ms, (int, float)) or isinstance(position_ms, bool):
+        return 0
+    prev = prev_position_ms if isinstance(prev_position_ms, (int, float)) and not isinstance(prev_position_ms, bool) else 0
+    if position_ms <= prev:
+        return 0
+    ph = (
+        db.execute(
+            select(PlayHistory)
+            .where(PlayHistory.event_id == event_id, PlayHistory.spotify_track_id == spotify_track_id)
+            .order_by(PlayHistory.id.desc())
+        )
+        .scalars()
+        .first()
+    )
+    if ph is None:
+        return 0
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    from ..models import PlayConfirmedSecond
+
+    start_sec = int(prev // 1000) + 1
+    end_sec = int(position_ms // 1000)
+    credited = 0
+    for s in range(start_sec, end_sec + 1):
+        stmt = sqlite_insert(PlayConfirmedSecond).values(play_history_id=ph.id, second=s)
+        stmt = stmt.on_conflict_do_nothing(index_elements=["play_history_id", "second"])
+        result = db.execute(stmt)
+        credited += result.rowcount or 0
+    db.flush()
+    return credited
+
+
+def play_confirmation(db: Session, play_history_id: int, duration_ms: int) -> tuple[int, bool, bool]:
+    """E2: (confirmed_seconds, is_full, is_partial) of one PlayHistory row.
+
+    Full when confirmed_seconds / song_duration >= threshold (exact boundary
+    included); partial when at least one second is confirmed but below the
+    threshold; zero confirmed seconds = no rating."""
+    from ..config import get_settings
+    from ..models import PlayConfirmedSecond
+
+    confirmed = db.execute(
+        select(func.count(PlayConfirmedSecond.second)).where(PlayConfirmedSecond.play_history_id == play_history_id)
+    ).scalar_one()
+    threshold = get_settings().play_confirmed_ratio_threshold
+    is_full = duration_ms > 0 and confirmed * 1000 >= threshold * duration_ms
+    is_partial = confirmed >= 1 and not is_full
+    return confirmed, is_full, is_partial
+
+
 async def watchdog_tick(
     db: Session,
     spotify_client,

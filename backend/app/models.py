@@ -249,6 +249,19 @@ class PlayHistory(Base):
     __table_args__ = (CheckConstraint("observed_via IN ('web_api','daemon')", name="ck_play_history_via"),)
 
 
+class PlayConfirmedSecond(Base):
+    """E2: daemon-confirmed seconds of one playback (PlayHistory row).
+
+    second is the 0-based song second (floor(position_ms / 1000) of the daemon
+    report); only daemon reports ever confirm seconds, never web_api observations.
+    """
+
+    __tablename__ = "play_confirmed_seconds"
+
+    play_history_id: Mapped[int] = mapped_column(Integer, ForeignKey("play_history.id"), primary_key=True)
+    second: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
 class ApiCallCounter(Base):
     """WP-5 (D-083): per-minute buckets of real Spotify Web API network calls.
 

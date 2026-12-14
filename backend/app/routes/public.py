@@ -154,12 +154,15 @@ def public_stats(db: Session = Depends(get_db)):
 def public_stats_charts(db: Session = Depends(get_db)):
     """Aggregate chart data for the public page: songs per user (no budgets), adds per day
     and plays per song (block 7: counted from PlayHistory - one row per recognized
-    playback start, not per title occurrence in the playlist)."""
+    playback start, not per title occurrence in the playlist). E2: plays_per_song
+    counts only fully played songs (daemon-confirmed seconds cover >= threshold of the
+    song duration); partial_plays_per_song counts plays with >= 1 confirmed second
+    below the threshold. Both list EVERY song of the event, value 0 included."""
     from collections import Counter
 
     event = _active_event(db)
     if event is None:
-        return {"per_user": [], "adds_per_day": [], "plays_per_song": []}
+        return {"per_user": [], "adds_per_day": [], "plays_per_song": [], "partial_plays_per_song": []}
     songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     per_user = Counter()
@@ -177,23 +180,37 @@ def public_stats_charts(db: Session = Depends(get_db)):
         payload = json.loads(a.payload_json)
         if payload.get("event_id") == event.id:
             adds[a.ts[:10]] += 1
-    # block 7 + C2: plays per song from PlayHistory (one row per playback start /
+    # block 7 + C2 + E2: plays per song from PlayHistory (one row per playback start /
     # track change); EVERY song of the active event is listed, plays=0 included,
-    # sorted by plays descending then playlist position ascending (no cap)
+    # sorted by plays descending then playlist position ascending (no cap).
+    # E2: only daemon-confirmed full plays count in plays_per_song; plays with at
+    # least one confirmed second below the threshold land in partial_plays_per_song
+    from ..scheduler.jobs import play_confirmation
     from ..services.playlist import song_display_fields
 
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
+    duration_by_song = {s.id: s.duration_ms for s in songs}
     plays = Counter()
+    partials = Counter()
     for ph in db.execute(select(PlayHistory).where(PlayHistory.event_id == event.id)).scalars().all():
-        plays[ph.song_id] += 1
-    ordered = sorted(songs, key=lambda s: (-plays.get(s.id, 0), s.position_in_playlist, s.id))
-    plays_per_song = []
-    for song in ordered:
-        title, _, _ = song_display_fields(song, caches.get(song.spotify_track_id))
-        # B1: position included so the frontend can label the category axis "#{position} {title}"
-        plays_per_song.append({"title": title, "plays": plays.get(song.id, 0), "position": song.position_in_playlist})
+        _, is_full, is_partial = play_confirmation(db, ph.id, duration_by_song.get(ph.song_id, 0))
+        if is_full:
+            plays[ph.song_id] += 1
+        elif is_partial:
+            partials[ph.song_id] += 1
+    def _chart_rows(counter: Counter) -> list[dict]:
+        # sorted by count descending then playlist position ascending (no cap)
+        ordered = sorted(songs, key=lambda s: (-counter.get(s.id, 0), s.position_in_playlist, s.id))
+        rows = []
+        for song in ordered:
+            title, _, _ = song_display_fields(song, caches.get(song.spotify_track_id))
+            # B1: position included so the frontend can label the category axis "#{position} {title}"
+            rows.append({"title": title, "plays": counter.get(song.id, 0), "position": song.position_in_playlist})
+        return rows
+
     return {
         "per_user": [{"name": n, "songs": c, "minutes": minutes.get(n, 0)} for n, c in per_user.most_common()],
         "adds_per_day": [{"day": d, "count": c} for d, c in sorted(adds.items())],
-        "plays_per_song": plays_per_song,
+        "plays_per_song": _chart_rows(plays),
+        "partial_plays_per_song": _chart_rows(partials),
     }

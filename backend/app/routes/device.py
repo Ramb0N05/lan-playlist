@@ -55,14 +55,21 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # change records the playback start server-side (observed_via="daemon"), before the
     # commit; the marker last_play_start_{event_id} in record_play_observation keeps the
     # web_api fallback in watchdog_tick from double-counting the same start
-    if song_changed and new_playback.get("playing"):
-        from ..scheduler.jobs import record_play_observation
+    if new_playback.get("playing") and new_playback.get("title"):
+        from ..scheduler.jobs import record_daemon_play_seconds, record_play_observation
 
         event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
         if event is not None:
             song = match_daemon_track(db, event.id, new_playback.get("title"), new_playback.get("artist"))
             if song is not None:
-                record_play_observation(db, event.id, song.spotify_track_id, observed_via="daemon")
+                if song_changed:
+                    record_play_observation(db, event.id, song.spotify_track_id, observed_via="daemon")
+                # E2: only daemon reports confirm seconds; the covered song seconds of
+                # consecutive reports (same track, playing, advancing position_ms) are
+                # credited one by one to the current PlayHistory row
+                same_track = (prev_playback.get("title"), prev_playback.get("artist")) == (new_playback.get("title"), new_playback.get("artist"))
+                prev_pos = prev_playback.get("position_ms") if same_track and prev_playback.get("playing") else 0
+                record_daemon_play_seconds(db, event.id, song.spotify_track_id, prev_pos, new_playback.get("position_ms"))
     db.commit()
     # MOD-357: a changed playback title/artist (song change) triggers an immediate
     # watchdog tick in the background (own DB session, in-flight guarded), so the

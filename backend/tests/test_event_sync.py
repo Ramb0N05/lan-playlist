@@ -546,9 +546,18 @@ def test_plays_per_song_counts_each_playback_start(db, event):
     client.state = _state(event, "tA", playing=True)  # track change back to A: second start
     _tick(db, event, client)
     db.commit()
+    # E2: only daemon-confirmed full plays count in plays_per_song - confirm one
+    # second (song duration 1000 ms, threshold 0.98 -> 1 s is full) per play row
+    from app.models import PlayConfirmedSecond
+
+    for ph in db.execute(select(PlayHistory)).scalars().all():
+        db.add(PlayConfirmedSecond(play_history_id=ph.id, second=0))
+    db.commit()
     charts = public_stats_charts(db)
     plays = {p["title"]: p["plays"] for p in charts["plays_per_song"]}
     assert plays == {"Song tA": 2, "Song tB": 1}, plays
+    partials = {p["title"]: p["plays"] for p in charts["partial_plays_per_song"]}
+    assert partials == {"Song tA": 0, "Song tB": 0}, partials
 
 
 def test_c2_plays_per_song_lists_every_song_with_zero_plays(db, event):
@@ -561,12 +570,24 @@ def test_c2_plays_per_song_lists_every_song_with_zero_plays(db, event):
     sC = _add_song_row(db, event, "tC", 3)
     sD = _add_song_row(db, event, "tD", 4)
     now = to_iso(datetime.now(timezone.utc))
-    db.add(PlayHistory(event_id=event.id, song_id=sB.id, spotify_track_id="tB", started_at=now, observed_via="daemon"))
-    db.add(PlayHistory(event_id=event.id, song_id=sD.id, spotify_track_id="tD", started_at=now, observed_via="web_api"))
-    db.add(PlayHistory(event_id=event.id, song_id=sD.id, spotify_track_id="tD", started_at=now, observed_via="daemon"))
+    ph_b = PlayHistory(event_id=event.id, song_id=sB.id, spotify_track_id="tB", started_at=now, observed_via="daemon")
+    ph_d_web = PlayHistory(event_id=event.id, song_id=sD.id, spotify_track_id="tD", started_at=now, observed_via="web_api")
+    ph_d = PlayHistory(event_id=event.id, song_id=sD.id, spotify_track_id="tD", started_at=now, observed_via="daemon")
+    db.add_all([ph_b, ph_d_web, ph_d])
     db.commit()
-    entries = public_stats_charts(db)["plays_per_song"]
-    assert [e["title"] for e in entries] == ["Song tD", "Song tB", "Song tA", "Song tC"], entries
-    assert [e["plays"] for e in entries] == [2, 1, 0, 0], entries
+    # E2: only daemon-confirmed seconds count - the web_api row stays unrated,
+    # one confirmed second on a 1000 ms song is a full play (threshold 0.98)
+    from app.models import PlayConfirmedSecond
+
+    db.add(PlayConfirmedSecond(play_history_id=ph_b.id, second=0))
+    db.add(PlayConfirmedSecond(play_history_id=ph_d.id, second=0))
+    db.commit()
+    charts = public_stats_charts(db)
+    entries = charts["plays_per_song"]
+    assert [e["title"] for e in entries] == ["Song tB", "Song tD", "Song tA", "Song tC"], entries
+    assert [e["plays"] for e in entries] == [1, 1, 0, 0], entries
     # B1: every entry also carries the playlist position for the chart category labels
-    assert [e["position"] for e in entries] == [4, 2, 1, 3], entries
+    assert [e["position"] for e in entries] == [2, 4, 1, 3], entries
+    # E2: the unconfirmed web_api row is neither full nor partial
+    partials = charts["partial_plays_per_song"]
+    assert all(e["plays"] == 0 for e in partials), partials
