@@ -786,6 +786,64 @@ def main() -> int:
 
         check("d445-chart-layout", c_d445_chart_layout)
 
+        # --- D-446: song detail dialog via queue cover and large current cover ---
+        def c_d446_song_detail_dialog():
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
+                time.sleep(0.25)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"), "cover-1 not found"
+            # grant clipboard so the copy feedback path is exercised
+            try:
+                driver.execute_cdp_cmd("Browser.grantPermissions", {"permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"], "origin": BACKEND_URL})
+            except Exception:
+                pass
+            # 1) queue cover opens the dialog with all details
+            has("cover-1").click()
+            time.sleep(0.6)
+            assert has("song-detail-dialog"), "D-446: dialog must open on queue cover click"
+            dlg = driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                "const g = (id) => { const el = d.querySelector(\"[data-testid='\" + id + \"]\"); return el ? el.textContent : null; };"
+                "const link = d.querySelector(\"[data-testid='song-detail-link']\");"
+                "return {title: g('song-detail-title'), artist: g('song-detail-artist'), dur: g('song-detail-duration'),"
+                " pos: g('song-detail-position'), user: g('song-detail-user'), added: g('song-detail-added-at'),"
+                " plays: g('song-detail-plays'), partial: g('song-detail-partial-plays'),"
+                " href: link ? link.getAttribute('href') : null};"
+            )
+            assert dlg["title"] == "Testlied" and dlg["artist"] == "Künstler", f"D-446: dialog title/artist: {dlg}"
+            assert "3:20" in dlg["dur"], f"D-446: duration 200000ms = 3:20: {dlg['dur']!r}"
+            assert "#1" in dlg["pos"], f"D-446: position: {dlg['pos']!r}"
+            assert "bob" in dlg["user"], f"D-446: user line: {dlg['user']!r}"
+            assert dlg["href"] == "https://open.spotify.com/track/t1", f"D-446: spotify link: {dlg['href']!r}"
+            assert "3" in dlg["plays"] and "0" in dlg["partial"], f"D-446: chart values (3 full plays, 0 partial): {dlg}"
+            # copy feedback
+            has("copy-song-link").click()
+            time.sleep(0.6)
+            btn_txt = driver.execute_script("const b = document.querySelector(\"[data-testid='copy-song-link']\"); return b ? b.textContent : null;")
+            assert btn_txt == "Link kopiert!", f"D-446: copy feedback: {btn_txt!r}"
+            has("song-detail-close").click()
+            time.sleep(0.4)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-446: dialog must close"
+            # 2) privileged song (position 2) shows no user
+            has("cover-2").click()
+            time.sleep(0.6)
+            user2 = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-user']\"); return el ? el.textContent : null;")
+            assert user2 and "bob" not in user2 and "Privileged" in user2, f"D-446: privileged song without user: {user2!r}"
+            has("song-detail-close").click()
+            time.sleep(0.4)
+            # 3) the large current cover opens the dialog too
+            has("current-cover-large").click()
+            time.sleep(0.6)
+            assert has("song-detail-dialog"), "D-446: dialog must open on current-cover-large click"
+            t = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
+            assert t == "Testlied", f"D-446: current cover dialog title: {t!r}"
+            has("song-detail-close").click()
+            time.sleep(0.3)
+
+        check("d446-song-detail-dialog", c_d446_song_detail_dialog)
+
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()
         time.sleep(0.5)

@@ -14,6 +14,9 @@ export interface QueueSongItem {
   added_at?: string | null;
   cover_url?: string | null;
   song_id?: number | null;
+  spotify_track_id?: string | null; // D-446: for the Spotify link in the detail dialog
+  added_by?: string | null; // D-446: user line in the detail dialog
+  privileged?: boolean; // D-446: privileged badge in the detail dialog
 }
 
 export interface QueueSongTestIds {
@@ -67,6 +70,7 @@ export function QueueSongCard({
   trailing,
   actions,
   testIds,
+  onCoverClick,
 }: {
   item: QueueSongItem;
   isCurrent: boolean;
@@ -75,6 +79,7 @@ export function QueueSongCard({
   trailing?: ReactNode; // line 3 after the timestamp (user / privileged badge on the public queue)
   actions?: ReactNode; // optional action area at the end of the row (e.g. Entfernen)
   testIds: QueueSongTestIds;
+  onCoverClick?: (item: QueueSongItem) => void; // D-446: cover opens the song detail dialog (public home only)
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -106,7 +111,13 @@ export function QueueSongCard({
       <span className="relative z-10 w-12 shrink-0 self-center text-neutral-400">#{item.position}</span>
       {item.cover_url && (
         // MOD-398 (D-088): queue covers are 48x48 (h-12 w-12); relative + z-10 above the progress fill
-        <img src={item.cover_url} alt="" className="relative z-10 h-12 w-12 rounded object-cover" data-testid={testIds.cover} />
+        <img
+          src={item.cover_url}
+          alt=""
+          className={`relative z-10 h-12 w-12 rounded object-cover ${onCoverClick ? "cursor-pointer" : ""}`}
+          data-testid={testIds.cover}
+          onClick={onCoverClick ? () => onCoverClick(item) : undefined}
+        />
       )}
       {/* D-108: three text lines next to the cover (cover spans all lines);
           all three lines always render so row heights stay stable */}

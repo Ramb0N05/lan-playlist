@@ -6,6 +6,7 @@ import type { PublicStats, PublicStatus } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
 import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
+import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialog";
 import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
@@ -19,8 +20,56 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
   const [copied, setCopied] = useState(false);
+  // D-446: song detail dialog (queue covers + large current cover open it)
+  const [detail, setDetail] = useState<SongDetail | null>(null);
 
   const s = status.data;
+
+  const openDetail = (q: {
+    position: number;
+    title: string;
+    artist: string;
+    duration_ms: number;
+    added_by?: string | null;
+    privileged?: boolean;
+    added_at?: string | null;
+    spotify_track_id?: string | null;
+  }) => {
+    // song-specific chart values from the already loaded charts data (match via position)
+    const playsRow = charts.data?.plays_per_song?.find((p) => p.position === q.position);
+    const partialRow = charts.data?.partial_plays_per_song?.find((p) => p.position === q.position);
+    setDetail({
+      position: q.position,
+      title: q.title,
+      artist: q.artist,
+      duration_ms: q.duration_ms,
+      added_by: q.added_by ?? null,
+      privileged: !!q.privileged,
+      added_at: q.added_at ?? null,
+      spotify_track_id: q.spotify_track_id ?? null,
+      plays: playsRow ? playsRow.plays : null,
+      partial_plays: partialRow ? partialRow.plays : null,
+    });
+  };
+
+  // D-446: the large current cover opens the dialog for the current song (queue entry
+  // preferred for user/privileged/added_at, else the current playback fields)
+  const openCurrentDetail = () => {
+    if (!s?.current) return;
+    const q = s.queue?.find((e) => s.current?.song_id != null && e.song_id === s.current.song_id);
+    openDetail(
+      q ?? {
+        position: s.current.position,
+        title: s.current.title,
+        artist: s.current.artist,
+        duration_ms: s.current.duration_ms,
+        added_by: s.current.added_by,
+        privileged: false,
+        added_at: null,
+        spotify_track_id: s.current.spotify_track_id,
+      }
+    );
+  };
   // block 8: frame-accurate local progress (rAF) - polls only correct the base value
   const progressMs = useSmoothProgress(s?.current ?? null);
 
@@ -118,7 +167,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
             </div>
             {s.current && (s.current.cover_url_300 || s.current.cover_url) && (
               // C3/C11: large square cover (300x300 source preferred); no placeholder without a song
-              <SquareCover src={s.current.cover_url_300 || s.current.cover_url || ""} testId="current-cover-large" />
+              // D-446: clicking it opens the song detail dialog
+              <SquareCover src={s.current.cover_url_300 || s.current.cover_url || ""} testId="current-cover-large" onClick={openCurrentDetail} />
             )}
           </div>
         ) : (
@@ -140,6 +190,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   isCurrent={isCurrent}
                   progressMs={isCurrent && s.current ? progressMs : 0}
                   wipeOutWidthPct={exitingBar && exitingBar.position === q.position ? exitingBar.widthPct : null}
+                  onCoverClick={openDetail}
                   trailing={
                     q.privileged ? (
                       <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
@@ -189,6 +240,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       <footer className="flex gap-3">
         <SpotifyAttribution />
       </footer>
+
+      {/* D-446: song detail dialog (public home only) */}
+      {detail && <SongDetailDialog song={detail} onClose={() => setDetail(null)} />}
     </div>
   );
 }
