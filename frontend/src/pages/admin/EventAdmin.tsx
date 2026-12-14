@@ -28,8 +28,22 @@ interface EventItem {
     gaming_required: boolean;
     budget_reset_mode: string;
     sunrise_source: string;
+    reset_fixed_time: string | null; // block 12
   } | null;
 }
+
+// block 12: reset modes, alphabetically sorted by label, value in parentheses
+interface ResetModeOption {
+  value: string;
+  label: string;
+}
+const RESET_MODE_OPTIONS: ResetModeOption[] = [
+  { value: "fixed", label: "Bürokratenmodus (fixed)" },
+  { value: "mars", label: "Marsaufgang (mars)" },
+  { value: "kad_mars", label: "Nachts ist es kälter als Draußen (Mars Modus) (kad_mars)" },
+  { value: "kad_sun", label: "Nachts ist es kälter als Draußen (kad_sun)" },
+  { value: "sunrise", label: "Sonnenaufgang (sunrise)" },
+].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
 
 // all IANA zones known to the browser (fallback: common list)
 const TIMEZONES: string[] =
@@ -46,8 +60,10 @@ const round4 = (v: string): string => {
 
 export function EventAdmin() {
   const queryClient = useQueryClient();
-  const events = usePollingQuery<{ events: EventItem[] }>(["admin-events"], "/api/admin/events");
+  const events = usePollingQuery<{ events: EventItem[]; ephemeris_available?: boolean }>(["admin-events"], "/api/admin/events");
   const activeEvent = events.data?.events?.find((e) => e.status === "active") ?? null;
+  // block 12: the Mars option stays disabled while the JPL ephemeris is not available
+  const ephemerisAvailable = events.data?.ephemeris_available ?? false;
   const spotifyStatus = usePollingQuery<any>(["spotify-status"], "/api/admin/spotify/status");
   const [form, setForm] = useState({
     name: "",
@@ -67,7 +83,8 @@ export function EventAdmin() {
     add_after_sunrise: true,
     gaming_required: true,
     budget_reset_mode: "additive",
-    sunrise_source: "api",
+    sunrise_source: "sunrise", // block 12: default reset mode
+    reset_fixed_time: "06:00",
   });
   const [message, setMessage] = useState<string | null>(null);
 
@@ -98,6 +115,7 @@ export function EventAdmin() {
               gaming_required: activeEvent.config.gaming_required,
               budget_reset_mode: activeEvent.config.budget_reset_mode,
               sunrise_source: activeEvent.config.sunrise_source,
+              reset_fixed_time: activeEvent.config.reset_fixed_time ?? "06:00",
             }
           : {}),
       }));
@@ -262,11 +280,26 @@ export function EventAdmin() {
             </Select>
           </div>
           <div className="contents">
-            <label className="text-sm" htmlFor="sunrise-source">Sonnenaufgangs-Quelle</label>
+            <label className="text-sm" htmlFor="sunrise-source">Reset-Termin</label>
             <Select id="sunrise-source" value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source">
-              <option value="api">api (sunrise-sunset.org)</option>
-              <option value="local">lokal (astral)</option>
+              {RESET_MODE_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value} disabled={o.value === "mars" && !ephemerisAvailable}>
+                  {o.label}
+                </option>
+              ))}
             </Select>
+          </div>
+          <div className="contents">
+            {/* block 12: fixed time only active in Bürokratenmodus (fixed) */}
+            <label className="text-sm" htmlFor="reset-fixed-time">Feste Uhrzeit (hh:mm)</label>
+            <Input
+              id="reset-fixed-time"
+              type="time"
+              value={form.reset_fixed_time}
+              disabled={form.sunrise_source !== "fixed"}
+              onChange={(e) => setForm({ ...form, reset_fixed_time: e.target.value })}
+              data-testid="reset-fixed-time"
+            />
           </div>
           {/* MOD-368: each toggle gets its own full-width row */}
           <div className="md:col-span-2">
