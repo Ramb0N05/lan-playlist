@@ -102,6 +102,56 @@ def test_record_call_upserts_counter_rows(metrics_factory):
     assert rows[("playlists", "ok")].minute == minute
 
 
+def test_record_call_retries_on_database_locked_then_succeeds(monkeypatch, caplog, metrics_factory):
+    """B7: one OperationalError 'database is locked' is retried (50 ms backoff, patched
+    out here) and the upsert then succeeds - the row is written and no warning is logged."""
+    import sqlite3
+
+    from sqlalchemy.exc import OperationalError
+
+    attempts = {"n": 0}
+    real_upsert = metrics_mod._upsert_counter
+
+    def flaky(day, minute, family, outcome):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise OperationalError("INSERT INTO api_call_counters ...", {}, sqlite3.OperationalError("database is locked"))
+        return real_upsert(day, minute, family, outcome)
+
+    monkeypatch.setattr(metrics_mod, "_upsert_counter", flaky)
+    monkeypatch.setattr(metrics_mod.time, "sleep", lambda _s: None)
+    with caplog.at_level("WARNING"):
+        metrics_mod.record_call("playlists", "quota_exceeded")
+    assert attempts["n"] == 2
+    db = metrics_factory
+    rows = db.execute(
+        select(ApiCallCounter).where(ApiCallCounter.family == "playlists", ApiCallCounter.outcome == "quota_exceeded")
+    ).scalars().all()
+    assert len(rows) == 1 and rows[0].count == 1
+    assert not [r for r in caplog.records if "database is locked" in r.getMessage() or "record_call failed" in r.getMessage()]
+
+
+def test_record_call_gives_up_after_three_locked_attempts_but_never_raises(monkeypatch, caplog, metrics_factory):
+    """B7: after LOCK_RETRY_ATTEMPTS locked attempts the error is only logged as a
+    warning - record_call still never raises."""
+    import sqlite3
+
+    from sqlalchemy.exc import OperationalError
+
+    attempts = {"n": 0}
+
+    def always_locked(day, minute, family, outcome):
+        attempts["n"] += 1
+        raise OperationalError("INSERT INTO api_call_counters ...", {}, sqlite3.OperationalError("database is locked"))
+
+    monkeypatch.setattr(metrics_mod, "_upsert_counter", always_locked)
+    monkeypatch.setattr(metrics_mod.time, "sleep", lambda _s: None)
+    with caplog.at_level("WARNING"):
+        metrics_mod.record_call("playlists", "ok")  # must not raise
+    assert attempts["n"] == metrics_mod.LOCK_RETRY_ATTEMPTS == 3
+    assert any("record_call failed" in r.getMessage() for r in caplog.records)
+
+
 def test_record_call_never_raises(monkeypatch, db):
     def broken_factory():
         raise RuntimeError("no db")
