@@ -142,6 +142,37 @@ def _select_all_latest():
 # --- T4: override entries (action *_override / comment / overridden_steps) ---
 
 
+# --- C6: revertible query parameter on GET /api/admin/audit ---
+
+
+def test_c6_revertible_filter(db, user):
+    from app.routes.admin_audit import list_audit
+
+    e_add = audit.log_action(db, "song_add", {"song_id": 1}, actor_user_id=user.id)
+    e_login = audit.log_action(db, "login", {"username": "alice"}, actor_user_id=user.id)
+    e_cfg = audit.log_action(db, "config_change", {"key": "k", "old_value": 0, "new_value": 1}, actor_user_id=user.id)
+    db.commit()
+    # revertible=true -> only revertible entries
+    res = list_audit(revertible=True, db=db, admin=user)
+    ids = [e["id"] for e in res["entries"]]
+    assert e_add.id in ids and e_login.id not in ids and e_cfg.id not in ids
+    # combination with action
+    assert list_audit(action="login", revertible=True, db=db, admin=user)["entries"] == []
+    assert [e["id"] for e in list_audit(action="song_add", revertible=True, db=db, admin=user)["entries"]] == [e_add.id]
+    # combination with user and from
+    assert [e["id"] for e in list_audit(user=user.id, revertible=True, db=db, admin=user)["entries"]] == [e_add.id]
+    other = audit.log_action(db, "bonus_grant", {"user_id": 999}, actor_user_id=999)
+    db.commit()
+    assert [e["id"] for e in list_audit(user=999, revertible=True, db=db, admin=user)["entries"]] == [other.id]
+    # unfiltered still returns everything; override and revertible are independent sets
+    assert len(list_audit(db=db, admin=user)["entries"]) == 4
+    assert [e["id"] for e in list_audit(revertible=True, override=True, db=db, admin=user)["entries"]] == []
+    # a reverted entry is no longer revertible
+    audit.mark_reverted(db, e_add, user.id)
+    db.commit()
+    assert e_add.id not in [e["id"] for e in list_audit(revertible=True, db=db, admin=user)["entries"]]
+
+
 def test_is_override_entry_definition(db):
     plain = audit.log_action(db, "song_add", {"x": 1})
     by_action = audit.log_action(db, "song_remove_override", {"x": 1})

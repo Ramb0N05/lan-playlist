@@ -26,6 +26,7 @@ def list_audit(
     from_ts: str | None = None,
     to_ts: str | None = None,
     override: bool | None = None,
+    revertible: bool | None = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_permission("audit.view")),
 ):
@@ -43,6 +44,10 @@ def list_audit(
     # or non-empty overridden_steps in the payload)
     if override:
         entries = [e for e in entries if audit.is_override_entry(e)]
+    # C6: revertible=true -> only entries with a revert function (independent of the
+    # override set; one entry can be both)
+    if revertible:
+        entries = [e for e in entries if audit.is_revertible(e)]
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     return {
         "entries": [

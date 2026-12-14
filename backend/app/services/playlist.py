@@ -240,7 +240,8 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
     # T4: a removal with an override comment is logged as song_remove_override
     audit.log_action(
         db, "song_remove_override" if override_comment else "song_remove",
-        {"event_id": event.id, "song_id": song.id, "spotify_track_id": song.spotify_track_id},
+        {"event_id": event.id, "song_id": song.id, "spotify_track_id": song.spotify_track_id,
+         "title": song.title, "artist": song.artist},  # C6: human-readable audit rendering
         actor_user_id=actor.id if actor else None,
         spotify_snapshot_id=(response or {}).get("snapshot_id"),
         comment=override_comment,
@@ -268,7 +269,7 @@ async def reorder_song(db: Session, spotify_client, event: Event, song: Song, ne
     renumber_positions(db, event.id)
     audit.log_action(
         db, "reorder",
-        {"event_id": event.id, "song_id": song.id, "from": song.position_in_playlist, "to": new_position},
+        {"event_id": event.id, "song_id": song.id, "from": old_pos, "to": new_position},  # C6: real old position
         actor_user_id=actor.id,
         spotify_snapshot_id=(response or {}).get("snapshot_id"),
     )
@@ -283,9 +284,11 @@ async def assign_song(db: Session, spotify_client, event: Event, config: EventCo
         raise PlaylistError(422, "budget_exceeded", "Song passt nicht ins Budget des Nutzers; Übergehung nur mit Kommentar (ANF-039)")
     song.added_by_user_id = user_id
     state.budget_remaining_sec -= song.duration_ms // 1000
+    assigned_user = db.get(User, user_id)
     audit.log_action(
         db, "song_assign",
-        {"event_id": event.id, "song_id": song.id, "user_id": user_id},
+        {"event_id": event.id, "song_id": song.id, "user_id": user_id,
+         "user": display_name_of(assigned_user) if assigned_user else None},  # C6: human-readable audit rendering
         actor_user_id=actor.id, comment=override_comment,
     )
     db.commit()
@@ -300,8 +303,10 @@ async def unassign_song(db: Session, event: Event, song: Song, actor: User) -> N
         state = budget.get_state(db, event.id, song.added_by_user_id, day_index)
         if state is not None:
             state.budget_remaining_sec += song.duration_ms // 1000
+    prev_user = db.get(User, song.added_by_user_id) if song.added_by_user_id is not None else None
     song.added_by_user_id = None
-    audit.log_action(db, "song_unassign", {"event_id": event.id, "song_id": song.id}, actor_user_id=actor.id)
+    audit.log_action(db, "song_unassign", {"event_id": event.id, "song_id": song.id,
+                                           "user": display_name_of(prev_user) if prev_user else None}, actor_user_id=actor.id)  # C6: human-readable audit rendering
     db.commit()
 
 
