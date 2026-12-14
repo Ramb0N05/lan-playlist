@@ -5,6 +5,7 @@ import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../
 import type { PublicStats, PublicStatus } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
+import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -134,16 +135,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               )}
             </div>
             {s.current && (s.current.cover_url_300 || s.current.cover_url) && (
-              // block 6: square cover stretched to the card height via the wrapper,
-              // no placeholder block without a running song
-              <div className="aspect-square shrink-0 self-stretch">
-                <img
-                  src={s.current.cover_url_300 || s.current.cover_url || ""}
-                  alt=""
-                  className="h-full w-full rounded object-cover"
-                  data-testid="current-cover-large"
-                />
-              </div>
+              // block 6: large square cover matching the card height; no placeholder without a song
+              <SquareCover src={s.current.cover_url_300 || s.current.cover_url || ""} testId="current-cover-large" />
             )}
           </div>
         ) : (

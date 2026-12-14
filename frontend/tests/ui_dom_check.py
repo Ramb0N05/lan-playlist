@@ -232,12 +232,16 @@ def main() -> int:
             # block 6: large square cover of the current song in the status card
             big = has("current-cover-large")
             brect = big.rect
-            box = big.parentElement.getBoundingClientRect()
+            box = driver.execute_script(
+                "const i = document.querySelector(\"[data-testid='current-cover-large']\");"
+                "const b = i.parentElement.getBoundingClientRect();"
+                "const row = i.parentElement.parentElement.getBoundingClientRect();"
+                "return {w: b.width, h: b.height, rowH: row.height};"
+            )
             assert abs(brect["width"] - brect["height"]) < 0.6, f"current-cover-large not square: {brect}"
             assert brect["width"] > 50, f"current-cover-large collapsed: {brect}"
-            assert abs(box["width"] - box["height"]) < 0.6, f"cover box not square: {box}"
-            assert "aspect-square" in (big.parentElement.get_attribute("class") or "")
-            assert "self-stretch" in (big.parentElement.get_attribute("class") or ""), "cover wrapper must stretch to the card height"
+            assert abs(box["w"] - box["h"]) < 0.6, f"cover box not square: {box}"
+            assert abs(box["h"] - box["rowH"]) < 2, f"cover must fill the card height: {box}"
             # block 5: queue cover renders above the progress fill
             qcov_cls = has("cover-1").get_attribute("class") or ""
             assert "z-10" in qcov_cls and "relative" in qcov_cls
@@ -909,12 +913,16 @@ def main() -> int:
             # block 6: large square cover in the monitoring card
             mcov = has("monitoring-cover-large")
             mrect = mcov.rect
+            mbox = driver.execute_script(
+                "const i = document.querySelector(\"[data-testid='monitoring-cover-large']\");"
+                "const b = i.parentElement.getBoundingClientRect();"
+                "const row = i.parentElement.parentElement.getBoundingClientRect();"
+                "return {w: b.width, h: b.height, rowH: row.height};"
+            )
             assert abs(mrect["width"] - mrect["height"]) < 0.6, f"monitoring-cover-large not square: {mrect}"
             assert mrect["width"] > 50, f"monitoring-cover-large collapsed: {mrect}"
-            mbox = mcov.parentElement.getBoundingClientRect()
-            assert abs(mbox["width"] - mbox["height"]) < 0.6, f"cover box not square: {mbox}"
-            assert "aspect-square" in (mcov.parentElement.get_attribute("class") or "")
-            assert "self-stretch" in (mcov.parentElement.get_attribute("class") or "")
+            assert abs(mbox["w"] - mbox["h"]) < 0.6, f"cover box not square: {mbox}"
+            assert abs(mbox["h"] - mbox["rowH"]) < 2, f"cover must fill the card height: {mbox}"
 
         check("admin-monitoring", c_monitoring)
 

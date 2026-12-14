@@ -6,6 +6,7 @@ import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useTrackProgress } from "../.
 import type { MonitoringStatus } from "../../api/types";
 import { Button, Card, Select, formatDuration } from "../../components/ui";
 import { CurrentSongLine, QueueStateHint } from "../../components/CurrentSong";
+import { SquareCover } from "../../components/SquareCover";
 import { copyText } from "../../lib/clipboard";
 
 interface DeviceItem {
@@ -253,16 +254,8 @@ export function MonitoringAdmin() {
           )}
         </div>
         {m?.current_track?.title && (m.current_track.cover_url_300 || m.current_track.cover_url) && (
-          // block 6: square cover stretched to the card height via the wrapper,
-          // no placeholder block without a running song
-          <div className="aspect-square shrink-0 self-stretch">
-            <img
-              src={m.current_track.cover_url_300 || m.current_track.cover_url || ""}
-              alt=""
-              className="h-full w-full rounded object-cover"
-              data-testid="monitoring-cover-large"
-            />
-          </div>
+          // block 6: large square cover matching the card height; no placeholder without a song
+          <SquareCover src={m.current_track.cover_url_300 || m.current_track.cover_url || ""} testId="monitoring-cover-large" />
         )}
         </div>
       </Card>
