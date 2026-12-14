@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
-import type { AdminSong, AdminUser, PlaylistView } from "../../api/types";
+import type { AdminSong, AdminUser, Me, PlaylistView } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
 
 function useIsMobile() {
@@ -24,6 +24,9 @@ export function PlaylistAdmin() {
   const isMobile = useIsMobile();
   const view = usePollingQuery<PlaylistView>(["admin-playlist"], "/api/admin/playlist");
   const users = usePollingQuery<{ users: AdminUser[] }>(["admin-users"], "/api/admin/users");
+  // block 9: sync button only with the dedicated playlist.sync permission
+  const me = usePollingQuery<Me>(["me"], "/api/auth/me", { refetchInterval: false });
+  const canSync = !!me.data?.permissions?.["playlist.sync"];
   const [link, setLink] = useState("");
   // MOD-367: single select, always visible; "privileged" is one option among the users
   const [assignedUser, setAssignedUser] = useState("");
@@ -93,6 +96,16 @@ export function PlaylistAdmin() {
     mutationFn: (enabled: boolean) => api.put("/api/admin/playlist/auto-shuffle", { enabled }),
     onSuccess: refresh,
     onError: (e: any) => setMessage(e.message),
+  });
+  // block 9: manual sync via POST /api/admin/playlist/sync (backend rate-limited)
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const syncNow = useMutation({
+    mutationFn: () => api.post("/api/admin/playlist/sync", {}),
+    onSuccess: () => {
+      refresh();
+      setSyncMessage("Playlist synchronisiert.");
+    },
+    onError: (e: any) => setSyncMessage(e.message),
   });
 
   const p = view.data;
@@ -245,7 +258,16 @@ export function PlaylistAdmin() {
       </Card>
 
       <Card>
-        <h2 className="mb-2 text-lg font-semibold">Songs</h2>
+        {/* block 9: heading row with the sync button right-aligned (only with playlist.sync) */}
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-lg font-semibold">Songs</h2>
+          {canSync && (
+            <Button onClick={() => syncNow.mutate()} disabled={syncNow.isPending} testId="sync-playlist">
+              Synchronisieren
+            </Button>
+          )}
+        </div>
+        {syncMessage && <div className="mb-2 text-sm text-amber-400" data-testid="sync-message">{syncMessage}</div>}
         {/* D-104: the override comment sits directly under the heading, above the table and the mobile card list, full width */}
         <Input className="mb-2 w-full max-w-full" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
         {isMobile ? (
