@@ -37,12 +37,13 @@ interface ResetModeOption {
   value: string;
   label: string;
 }
+// B9: labels carry no internal value in parentheses ("(Mars Modus)" stays as a descriptive suffix)
 const RESET_MODE_OPTIONS: ResetModeOption[] = [
-  { value: "fixed", label: "Bürokratenmodus (fixed)" },
-  { value: "mars", label: "Marsaufgang (mars)" },
-  { value: "kad_mars", label: "Nachts ist es kälter als Draußen (Mars Modus) (kad_mars)" },
-  { value: "kad_sun", label: "Nachts ist es kälter als Draußen (kad_sun)" },
-  { value: "sunrise", label: "Sonnenaufgang (sunrise)" },
+  { value: "fixed", label: "Bürokratenmodus" },
+  { value: "mars", label: "Marsaufgang" },
+  { value: "kad_mars", label: "Nachts ist es kälter als Draußen (Mars Modus)" },
+  { value: "kad_sun", label: "Nachts ist es kälter als Draußen" },
+  { value: "sunrise", label: "Sonnenaufgang" },
 ].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
 
 // all IANA zones known to the browser (fallback: common list)
