@@ -145,6 +145,8 @@ export interface MonitoringStatus {
   }[];
   spotify_accounts: Record<string, { authorized_at: string; expires_at: string | null; has_tokens: boolean; scopes: string }>;
   auto_disable_shuffle?: boolean; // D-103
+  next_reset_ts?: string | null; // D-443: same reset line as the public page
+  sunrise_source?: string | null; // D-443: reset mode for the shared label
   server_time: string;
 }
 

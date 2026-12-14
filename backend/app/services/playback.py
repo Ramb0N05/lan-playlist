@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount, TrackCache, User, display_name_of
+from ..models import AppSetting, Event, EventConfig, PlaybackDevice, Song, SpotifyAccount, TrackCache, User, display_name_of
 from ..spotify.links import parse_playlist_id
 from ..timeutil import parse_iso, utcnow_iso
 from . import audit
@@ -592,7 +592,14 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             daemon_playback = playback
     repeat_map = {"off": "off", "track": "track", "context": "playlist"}
     repeat_state = watchdog.get("repeat_state")
+    # D-443: the monitoring page shows the same reset line as the public page
+    active_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    event_cfg = db.get(EventConfig, active_event.id) if active_event else None
+    from .budget import next_sunrise_ts
+
     return {
+        "next_reset_ts": next_sunrise_ts(db, active_event.id) if active_event else None,  # D-443
+        "sunrise_source": event_cfg.sunrise_source if event_cfg else None,  # D-443: reset mode for the label
         "watchdog": watchdog,
         "shuffle_loop": {
             "web_api": {

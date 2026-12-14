@@ -26,6 +26,34 @@ def _validate_event_times(start_ts: str, end_ts: str) -> None:
         raise HTTPException(422, {"error": {"code": "invalid_window", "message": "start_ts muss vor end_ts liegen (ANF-070)"}})
 
 
+# D-444: fields whose change invalidates the computed reset times
+_RESET_RELEVANT_FIELDS = ("sunrise_source", "reset_fixed_time", "location_lat", "location_lng", "timezone", "start_ts")
+
+
+async def _recompute_reset_times(db: Session, event_id: int) -> None:
+    """D-444: drop the recalc marker and recompute the reset times in the same request,
+    so the next status poll already serves the new time. Already applied days
+    (sunrise_applied) are never rewritten; TIME-FROZEN days keep their old row."""
+    from ..models import AppSetting
+    from ..scheduler import jobs
+
+    marker = db.get(AppSetting, f"reset_times_computed_at_{event_id}")
+    if marker is not None:
+        db.delete(marker)
+        db.flush()  # autoflush is off: the throttle check must not see the stale marker
+    event = db.get(Event, event_id)
+    if event is None:
+        return
+    try:
+        await jobs.ensure_sunrise_times(db, event)
+        db.commit()
+    except Exception:
+        import logging
+
+        logging.getLogger("lan-playlist").warning("reset-time recompute failed for event %s", event_id, exc_info=True)
+        db.rollback()
+
+
 async def _playlist_display_name(db: Session, playlist_id: str) -> str | None:
     """MOD-356: playlist name via GET /v1/playlists/{id} (ANF-155 whitelisted),
     fetched once and cached in AppSetting so the list view itself causes no
@@ -147,7 +175,7 @@ async def create_event(payload: EventCreateRequest, db: Session = Depends(get_db
 
 
 @router.put("/events/{event_id}")
-def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+async def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     event = db.get(Event, event_id)
     if event is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})
@@ -185,11 +213,14 @@ def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depen
             config.reset_fixed_time = payload.reset_fixed_time
     audit.log_action(db, "config_change", change_payload, actor_user_id=admin.id)
     db.commit()
+    # D-444: a change of any reset-relevant field recomputes the reset times at once
+    if any(f in changes for f in _RESET_RELEVANT_FIELDS):
+        await _recompute_reset_times(db, event_id)
     return {"ok": True}
 
 
 @router.put("/events/{event_id}/config")
-def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+async def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     config = db.get(EventConfig, event_id)
     if config is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Config nicht gefunden"}})
@@ -210,6 +241,9 @@ def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Session 
         change_payload["keys"] = sorted(changes)
     audit.log_action(db, "config_change", change_payload, actor_user_id=admin.id)
     db.commit()
+    # D-444: a change of any reset-relevant field recomputes the reset times at once
+    if any(f in changes for f in _RESET_RELEVANT_FIELDS):
+        await _recompute_reset_times(db, event_id)
     return {"ok": True}
 
 

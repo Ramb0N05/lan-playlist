@@ -32,10 +32,11 @@ logger = logging.getLogger(__name__)
 
 RESET_MODES = ("fixed", "kad_mars", "kad_sun", "mars", "sunrise")
 DEFAULT_RESET_MODE = "sunrise"
+# D-443: identical texts as the frontend reset-mode dropdown (lib/resetModes.ts RESET_MODE_OPTIONS)
 RESET_MODE_LABELS = {
-    "fixed": "Feste Uhrzeit",
-    "kad_mars": "Kälter als Draußen (Mars)",
-    "kad_sun": "Kälter als Draußen",
+    "fixed": "Bürokratenmodus",
+    "kad_mars": "Nachts ist es kälter als Draußen (Mars Modus)",
+    "kad_sun": "Nachts ist es kälter als Draußen",
     "mars": "Marsaufgang",
     "sunrise": "Sonnenaufgang",
 }

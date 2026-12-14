@@ -9,6 +9,7 @@ import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
+import { resetModeLabel } from "../lib/resetModes";
 import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
 type ChartData = StatsChartData;
@@ -93,10 +94,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               <QueueStateHint state={s.current?.queue_state} hasTrack={!!s.current} />
               <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
               <div>
-                {/* block 10: plain "Nächster Reset:" + reset-mode label as its own span */}
+                {/* block 10 + D-443: plain "Nächster Reset:" + the shared dropdown label as its own span */}
                 Nächster Reset:{" "}
                 {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
-                <ResetSourceAttribution label={s.reset_mode_label || "Sonnenaufgang"} />
+                <ResetSourceAttribution label={resetModeLabel(s.sunrise_source)} />
               </div>
               {s.playlist_url && (
                 <div className="flex flex-wrap items-center gap-2" data-testid="playlist-link-box">

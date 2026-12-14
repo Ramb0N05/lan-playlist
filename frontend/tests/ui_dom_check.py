@@ -758,6 +758,9 @@ def main() -> int:
                 time.sleep(0.5)
             assert "Restbudget" in text_of("budget-remaining")
             assert has("next-reset")
+            # D-443: the next-reset line carries the same shared dropdown label span
+            nr_attr = has("next-reset").find_element(By.CSS_SELECTOR, "[data-testid='attribution-reset-source']")
+            assert nr_attr.text == "Sonnenaufgang", f"D-443: user view reset label: {nr_attr.text!r}"
             assert has("gaming-status")
             assert has("my-songs")
             assert "Testlied" in text_of("my-songs")
@@ -2067,6 +2070,36 @@ def main() -> int:
                 time.sleep(0.6)
 
         check("d440-nav-centering-and-d442-width", c_d440_nav_centering_and_width)
+
+        # --- D-443: the reset label on public home, user view and monitoring is exactly
+        #     the selected option text of the sunrise-source dropdown in the event admin ---
+        def c_d443_reset_label_matches_dropdown():
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            _wait_for("nav-public").click()
+            _wait_for("public-home")
+            time.sleep(0.5)
+            pub_attr = driver.find_element(By.CSS_SELECTOR, "[data-testid='public-status'] [data-testid='attribution-reset-source']")
+            assert pub_attr.text == "Sonnenaufgang", f"D-443: public label: {pub_attr.text!r}"
+            # the dropdown's selected option text in the event admin
+            _wait_for("nav-admin").click()
+            _wait_for("tab-events").click()
+            _wait_for("sunrise-source")
+            time.sleep(0.4)
+            dropdown_label = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='sunrise-source']\"); return el.options[el.selectedIndex].text;"
+            )
+            assert dropdown_label == pub_attr.text, f"D-443: dropdown label {dropdown_label!r} must equal public label {pub_attr.text!r}"
+            # monitoring shows the identical line inside monitoring-status
+            has("tab-monitoring").click()
+            _wait_for("monitoring-admin")
+            time.sleep(0.8)
+            mon_attr = driver.find_element(By.CSS_SELECTOR, "[data-testid='monitoring-status'] [data-testid='attribution-reset-source']")
+            assert mon_attr.text == dropdown_label, f"D-443: monitoring label {mon_attr.text!r} must equal dropdown label {dropdown_label!r}"
+            mon_txt = text_of("monitoring-status")
+            assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
+
+        check("d443-reset-label-matches-dropdown", c_d443_reset_label_matches_dropdown)
 
         # --- E8: top-level cards carry the 3D shadow, nested queue cards stay flat ---
         def _wait_for(testid, timeout=8):

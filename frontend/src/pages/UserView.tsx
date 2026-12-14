@@ -5,7 +5,8 @@ import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
 import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
-import { SpotifyAttribution } from "../components/Attribution";
+import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
+import { resetModeLabel } from "../lib/resetModes";
 import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { Button, Card, Input, formatDuration, formatSec } from "../components/ui";
 
@@ -89,6 +90,8 @@ export function UserView() {
           <div data-testid="budget-remaining">Restbudget heute: {o ? formatSec(o.budget_remaining_sec) : "–"}</div>
           <div data-testid="next-reset">
             Nächster Reset: {o?.next_reset_ts ? new Date(o.next_reset_ts).toLocaleString("de-DE") : "–"}
+            {/* D-443: same shared dropdown label as on the public page (mode from the polled public status) */}
+            <ResetSourceAttribution label={resetModeLabel(status.data?.sunrise_source)} />
           </div>
           <div data-testid="gaming-status">
             Gaming-Session bestätigt: {o?.gaming_done ? "ja" : "nein"} · Bonus beansprucht: {o?.bonus_claimed ? "ja" : "nein"}

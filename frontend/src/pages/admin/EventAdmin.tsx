@@ -32,19 +32,9 @@ interface EventItem {
   } | null;
 }
 
-// block 12: reset modes, alphabetically sorted by label, value in parentheses
-interface ResetModeOption {
-  value: string;
-  label: string;
-}
-// B9: labels carry no internal value in parentheses ("(Mars Modus)" stays as a descriptive suffix)
-const RESET_MODE_OPTIONS: ResetModeOption[] = [
-  { value: "fixed", label: "Bürokratenmodus" },
-  { value: "mars", label: "Marsaufgang" },
-  { value: "kad_mars", label: "Nachts ist es kälter als Draußen (Mars Modus)" },
-  { value: "kad_sun", label: "Nachts ist es kälter als Draußen" },
-  { value: "sunrise", label: "Sonnenaufgang" },
-].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+// D-443: the reset-mode options come from the shared map (lib/resetModes.ts), so the
+// dropdown and all reset-date displays always show identical label texts
+import { RESET_MODE_OPTIONS } from "../../lib/resetModes";
 
 // all IANA zones known to the browser (fallback: common list)
 const TIMEZONES: string[] =

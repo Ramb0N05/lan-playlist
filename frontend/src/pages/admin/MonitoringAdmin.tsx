@@ -6,9 +6,11 @@ import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useTrackProgress } from "../.
 import type { MonitoringStatus } from "../../api/types";
 import { Button, Card, Select, formatDuration } from "../../components/ui";
 import { CurrentSongLine, QueueStateHint } from "../../components/CurrentSong";
+import { ResetSourceAttribution } from "../../components/Attribution";
 import { SquareCover } from "../../components/SquareCover";
 import { StatsCharts, type StatsChartData } from "../../components/StatsCharts";
 import { copyText } from "../../lib/clipboard";
+import { resetModeLabel } from "../../lib/resetModes";
 
 interface DeviceItem {
   id: number;
@@ -213,6 +215,13 @@ export function MonitoringAdmin() {
         <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="monitoring-status">
           <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
+          {/* D-443: identical reset line as on the public page (no line without an active event) */}
+          {m?.sunrise_source != null && (
+            <div>
+              Nächster Reset: {m.next_reset_ts ? new Date(m.next_reset_ts).toLocaleString("de-DE") : "–"}
+              <ResetSourceAttribution label={resetModeLabel(m.sunrise_source)} />
+            </div>
+          )}
           <div data-testid="monitoring-current-track">
             {/* MOD-365: shared line, identical to the public page (MOD-200: never a raw track id) */}
             <CurrentSongLine

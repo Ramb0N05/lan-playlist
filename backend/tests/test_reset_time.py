@@ -192,3 +192,127 @@ def test_ephemeris_availability_is_a_file_check_only(monkeypatch, tmp_path):
     assert reset_time.ephemeris_available() is False
     (tmp_path / "de421.bsp").write_bytes(b"x")
     assert reset_time.ephemeris_available() is True
+
+
+# --- D-443: backend labels identical to the frontend dropdown texts ---
+
+
+def test_reset_mode_labels_match_frontend_dropdown():
+    # exact texts of lib/resetModes.ts RESET_MODE_OPTIONS (D-443)
+    assert reset_time.RESET_MODE_LABELS == {
+        "fixed": "Bürokratenmodus",
+        "mars": "Marsaufgang",
+        "kad_mars": "Nachts ist es kälter als Draußen (Mars Modus)",
+        "kad_sun": "Nachts ist es kälter als Draußen",
+        "sunrise": "Sonnenaufgang",
+    }
+
+
+# --- D-444: source change recomputes the reset time immediately ---
+
+
+def _admin(db):
+    from app.models import User
+
+    u = User(username="admin-d444", role="admin", password_hash="x", login_disabled=0, created_at="2026-01-01T00:00:00+00:00")
+    db.add(u)
+    db.commit()
+    return u
+
+
+async def test_update_event_reset_field_recomputes_immediately(db, event):
+    from sqlalchemy import select
+
+    from app.models import AppSetting, EventConfig, SunriseTime
+    from app.routes import admin_event
+    from app.schemas import EventUpdateRequest
+    from app.scheduler import jobs
+
+    cfg = db.get(EventConfig, event.id)
+    cfg.sunrise_source = "fixed"
+    cfg.reset_fixed_time = "06:00"
+    db.commit()
+    await jobs.ensure_sunrise_times(db, event)  # fills the rows + the 6 h marker
+    db.commit()
+    assert db.get(AppSetting, f"reset_times_computed_at_{event.id}") is not None
+    day1 = db.execute(select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 1)).scalar_one()
+    old_ts = day1.sunrise_ts
+
+    # D-444: changing the fixed time via PUT /api/admin/events/{id} must recompute at
+    # once (the 6 h throttle would otherwise keep the old row)
+    await admin_event.update_event(event.id, EventUpdateRequest(reset_fixed_time="07:30"), db, _admin(db))
+    db.expire_all()
+    day1 = db.execute(select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 1)).scalar_one()
+    assert day1.sunrise_ts != old_ts
+    local = datetime.fromisoformat(day1.sunrise_ts).astimezone(ZoneInfo(event.timezone))
+    assert (local.hour, local.minute) == (7, 30)
+
+
+async def test_update_config_source_change_recomputes_immediately(db, event):
+    from sqlalchemy import select
+
+    from app.models import EventConfig, SunriseTime
+    from app.routes import admin_event
+    from app.schemas import EventConfigUpdateRequest
+    from app.scheduler import jobs
+
+    cfg = db.get(EventConfig, event.id)
+    cfg.sunrise_source = "fixed"
+    cfg.reset_fixed_time = "06:00"
+    db.commit()
+    await jobs.ensure_sunrise_times(db, event)
+    db.commit()
+    old = db.execute(select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 1)).scalar_one().sunrise_ts
+
+    await admin_event.update_config(event.id, EventConfigUpdateRequest(sunrise_source="fixed", reset_fixed_time="09:45"), db, _admin(db))
+    db.expire_all()
+    new = db.execute(select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 1)).scalar_one().sunrise_ts
+    assert new != old
+    local = datetime.fromisoformat(new).astimezone(ZoneInfo(event.timezone))
+    assert (local.hour, local.minute) == (9, 45)
+
+
+async def test_update_event_irrelevant_field_does_not_recompute(db, event, monkeypatch):
+    from app.models import EventConfig
+    from app.routes import admin_event
+    from app.schemas import EventUpdateRequest
+    from app.scheduler import jobs
+
+    cfg = db.get(EventConfig, event.id)
+    cfg.sunrise_source = "fixed"
+    cfg.reset_fixed_time = "06:00"
+    db.commit()
+    calls = []
+    real = jobs.ensure_sunrise_times
+
+    async def spy(db_, event_, now=None):
+        calls.append(event_.id)
+        return await real(db_, event_, now)
+
+    monkeypatch.setattr(jobs, "ensure_sunrise_times", spy)
+    await admin_event.update_event(event.id, EventUpdateRequest(name="Neuer Name"), db, _admin(db))
+    assert calls == [], "D-444: a pure name change must not trigger a recompute"
+
+
+async def test_recompute_keeps_applied_days_untouched(db, event):
+    from sqlalchemy import select
+
+    from app.models import AppSetting, EventConfig, SunriseTime
+    from app.routes import admin_event
+    from app.schemas import EventConfigUpdateRequest
+
+    cfg = db.get(EventConfig, event.id)
+    cfg.sunrise_source = "fixed"
+    cfg.reset_fixed_time = "06:00"
+    db.add(AppSetting(key=f"sunrise_applied_{event.id}", value="1"))
+    applied_ts = "2020-01-01T05:00:00+00:00"  # already applied day 1 - frozen row
+    db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=applied_ts, source="fixed"))
+    db.commit()
+
+    await admin_event.update_config(event.id, EventConfigUpdateRequest(reset_fixed_time="08:00"), db, _admin(db))
+    db.expire_all()
+    day1 = db.execute(select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 1)).scalar_one()
+    assert day1.sunrise_ts == applied_ts, "D-444: applied days must not be rewritten"
+    day2 = db.execute(select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == 2)).scalar_one()
+    local = datetime.fromisoformat(day2.sunrise_ts).astimezone(ZoneInfo(event.timezone))
+    assert (local.hour, local.minute) == (8, 0)
