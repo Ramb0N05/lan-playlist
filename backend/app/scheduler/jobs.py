@@ -342,17 +342,22 @@ def record_play_observation(
     observed_via: str,
     started_at: str | None = None,
 ) -> PlayHistory | None:
-    """Record a playback start for a song of the active event (ANF-042)."""
+    """Record a playback start for a song of the active event (ANF-042, block 7).
+
+    One PlayHistory row per recognized playback start (track change): while the same
+    track keeps playing, no new row is written (marker last_play_start_{event_id});
+    when the track changes away and back, the song counts again. song_played()
+    (removal lock) and _lowest_unplayed_position (desync B) keep working unchanged,
+    both only rely on the existence of at least one row per song."""
     song = db.execute(
         select(Song).where(Song.event_id == event_id, Song.spotify_track_id == spotify_track_id)
     ).scalar_one_or_none()
     if song is None:
         return None
-    existing = db.execute(
-        select(PlayHistory).where(PlayHistory.song_id == song.id)
-    ).first()
-    if existing is not None:
-        return existing
+    marker_key = f"last_play_start_{event_id}"
+    marker = db.get(AppSetting, marker_key)
+    if marker is not None and marker.value == spotify_track_id:
+        return None  # same track still playing: not a new playback start
     entry = PlayHistory(
         event_id=event_id,
         song_id=song.id,
@@ -361,6 +366,10 @@ def record_play_observation(
         observed_via=observed_via,
     )
     db.add(entry)
+    if marker is None:
+        db.add(AppSetting(key=marker_key, value=spotify_track_id))
+    else:
+        marker.value = spotify_track_id
     db.flush()
     return entry
 

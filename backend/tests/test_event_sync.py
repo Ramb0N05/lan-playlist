@@ -525,3 +525,27 @@ def test_manual_sync_endpoint_rate_limited_after_10_calls_per_hour(api_client, a
     err = r.json()["error"]
     assert err["code"] == "sync_rate_limited"
     assert err["details"]["retry_after_sec"] >= 1  # remaining wait in seconds
+
+
+def test_plays_per_song_counts_each_playback_start(db, event):
+    """Block 7 acceptance: track changes A -> B -> A yield plays_per_song A:2, B:1;
+    repeated ticks of the same track do not add rows (no more 1x-stuck counter)."""
+    from app.routes.public import public_stats_charts
+    from app.models import PlayHistory
+
+    _accounts(db)
+    _add_song_row(db, event, "tA", 1)
+    _add_song_row(db, event, "tB", 2)
+    client = TickClient(items=[_item("tA"), _item("tB")])
+    client.state = _state(event, "tA", playing=True)
+    _tick(db, event, client)
+    _tick(db, event, client)  # same track again: still one start
+    assert db.execute(select(PlayHistory)).scalars().all().__len__() == 1
+    client.state = _state(event, "tB", playing=True)
+    _tick(db, event, client)
+    client.state = _state(event, "tA", playing=True)  # track change back to A: second start
+    _tick(db, event, client)
+    db.commit()
+    charts = public_stats_charts(db)
+    plays = {p["title"]: p["plays"] for p in charts["plays_per_song"]}
+    assert plays == {"Song tA": 2, "Song tB": 1}, plays

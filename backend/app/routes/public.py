@@ -135,12 +135,14 @@ def public_stats(db: Session = Depends(get_db)):
 
 @router.get("/stats/charts")
 def public_stats_charts(db: Session = Depends(get_db)):
-    """Aggregate chart data for the public page: songs per user (no budgets) and adds per day."""
+    """Aggregate chart data for the public page: songs per user (no budgets), adds per day
+    and plays per song (block 7: counted from PlayHistory - one row per recognized
+    playback start, not per title occurrence in the playlist)."""
     from collections import Counter
 
     event = _active_event(db)
     if event is None:
-        return {"per_user": [], "adds_per_day": []}
+        return {"per_user": [], "adds_per_day": [], "plays_per_song": []}
     songs = db.execute(select(Song).where(Song.event_id == event.id)).scalars().all()
     users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
     per_user = Counter()
@@ -151,14 +153,30 @@ def public_stats_charts(db: Session = Depends(get_db)):
         name = users.get(s.added_by_user_id, "?")
         per_user[name] += 1
         minutes[name] = minutes.get(name, 0) + s.duration_ms // 60000
-    from ..models import AuditLog
+    from ..models import AuditLog, PlayHistory
 
     adds = Counter()
     for a in db.execute(select(AuditLog).where(AuditLog.action.in_(["song_add", "song_add_override"]))).scalars().all():
         payload = json.loads(a.payload_json)
         if payload.get("event_id") == event.id:
             adds[a.ts[:10]] += 1
+    # block 7: plays per song from PlayHistory (one row per playback start / track change)
+    from ..services.playlist import song_display_fields
+
+    caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
+    song_by_id = {s.id: s for s in songs}
+    plays = Counter()
+    for ph in db.execute(select(PlayHistory).where(PlayHistory.event_id == event.id)).scalars().all():
+        plays[ph.song_id] += 1
+    plays_per_song = []
+    for song_id, count in plays.most_common(10):
+        song = song_by_id.get(song_id)
+        if song is None:
+            continue
+        title, _, _ = song_display_fields(song, caches.get(song.spotify_track_id))
+        plays_per_song.append({"title": title, "plays": count})
     return {
         "per_user": [{"name": n, "songs": c, "minutes": minutes.get(n, 0)} for n, c in per_user.most_common()],
         "adds_per_day": [{"day": d, "count": c} for d, c in sorted(adds.items())],
+        "plays_per_song": plays_per_song,
     }
