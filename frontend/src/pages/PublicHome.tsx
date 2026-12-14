@@ -134,13 +134,16 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               )}
             </div>
             {s.current && (s.current.cover_url_300 || s.current.cover_url) && (
-              // block 6: square cover, self-stretch to the card height, no layout bloat without a song
-              <img
-                src={s.current.cover_url_300 || s.current.cover_url || ""}
-                alt=""
-                className="aspect-square shrink-0 self-stretch rounded object-cover"
-                data-testid="current-cover-large"
-              />
+              // block 6: square cover stretched to the card height via the wrapper,
+              // no placeholder block without a running song
+              <div className="shrink-0 self-stretch">
+                <img
+                  src={s.current.cover_url_300 || s.current.cover_url || ""}
+                  alt=""
+                  className="aspect-square h-full w-auto rounded object-cover"
+                  data-testid="current-cover-large"
+                />
+              </div>
             )}
           </div>
         ) : (

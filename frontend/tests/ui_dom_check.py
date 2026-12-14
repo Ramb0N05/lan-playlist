@@ -233,7 +233,9 @@ def main() -> int:
             big = has("current-cover-large")
             brect = big.rect
             assert abs(brect["width"] - brect["height"]) < 0.6, f"current-cover-large not square: {brect}"
-            assert "aspect-square" in (big.get_attribute("class") or "") and "self-stretch" in (big.get_attribute("class") or "")
+            assert brect["width"] > 50, f"current-cover-large collapsed: {brect}"
+            assert "aspect-square" in (big.get_attribute("class") or "")
+            assert "self-stretch" in (big.parentElement.get_attribute("class") or ""), "cover wrapper must stretch to the card height"
             # block 5: queue cover renders above the progress fill
             qcov_cls = has("cover-1").get_attribute("class") or ""
             assert "z-10" in qcov_cls and "relative" in qcov_cls
@@ -906,7 +908,9 @@ def main() -> int:
             mcov = has("monitoring-cover-large")
             mrect = mcov.rect
             assert abs(mrect["width"] - mrect["height"]) < 0.6, f"monitoring-cover-large not square: {mrect}"
-            assert "aspect-square" in (mcov.get_attribute("class") or "") and "self-stretch" in (mcov.get_attribute("class") or "")
+            assert mrect["width"] > 50, f"monitoring-cover-large collapsed: {mrect}"
+            assert "aspect-square" in (mcov.get_attribute("class") or "")
+            assert "self-stretch" in (mcov.parentElement.get_attribute("class") or "")
 
         check("admin-monitoring", c_monitoring)
 
