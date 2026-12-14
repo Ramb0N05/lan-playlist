@@ -87,10 +87,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
 
       <Card>
         {s?.event ? (
-          // C3: heading lives in the left content column; the large square cover is the
-          // right column and spans the full inner height of the card without ever
-          // influencing the card size (measured from the content column, not the row)
-          <div className="flex items-start gap-3">
+          // C3/C4: heading lives in the left content column; desktop (md+) the large
+          // square cover is the right column spanning the full card inner height;
+          // mobile the cover is its own square row below the content
+          <div className="flex flex-col gap-3 md:flex-row md:items-start">
             <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="public-status">
               <h2 className="mb-2 text-lg font-semibold">Aktueller Status</h2>
               <div>Veranstaltung: {s.event.name}</div>

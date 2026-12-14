@@ -1,13 +1,24 @@
-// C3: large square cover as its own column next to the content. The square side is
-// measured from the LEFT CONTENT COLUMN (previousElementSibling), never from the row
-// that contains the cover itself, so the cover can never grow the card (no feedback).
+// C3/C4: large square cover. Desktop (md+): own column on the right whose side equals
+// the height of the LEFT CONTENT COLUMN (previousElementSibling) - never measured from
+// the row containing the cover, so the cover can never grow the card (no feedback).
+// Mobile (<md): own row below the content, pure CSS square (aspect-ratio), bounded by
+// the card inner width; no measurement on mobile, so no feedback loop either.
 import { useEffect, useRef, useState } from "react";
 
 export function SquareCover({ src, testId, className = "" }: { src: string; testId: string; className?: string }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(0);
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
 
   useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (isMobile) return; // mobile: CSS-only square, deliberately not measured
     const content = wrapperRef.current?.previousElementSibling;
     if (!content) return;
     const update = () => setSize(content.clientHeight);
@@ -15,7 +26,15 @@ export function SquareCover({ src, testId, className = "" }: { src: string; test
     const observer = new ResizeObserver(update);
     observer.observe(content);
     return () => observer.disconnect();
-  }, []);
+  }, [isMobile]);
+
+  if (isMobile) {
+    return (
+      <div className={`aspect-square w-full max-w-[300px] ${className}`}>
+        <img src={src} alt="" className="h-full w-full rounded object-cover" data-testid={testId} />
+      </div>
+    );
+  }
 
   return (
     <div

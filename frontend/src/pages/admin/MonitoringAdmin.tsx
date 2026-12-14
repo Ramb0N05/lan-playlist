@@ -202,9 +202,10 @@ export function MonitoringAdmin() {
   return (
     <div className="space-y-4" data-testid="monitoring-admin">
       <Card>
-        {/* C3: heading lives in the left content column; the large square cover is the
-            right column and spans the full inner height without growing the card */}
-        <div className="flex items-start gap-2">
+        {/* C3/C4: heading lives in the left content column; desktop (md+) the large
+            square cover is the right column spanning the full card inner height;
+            mobile the cover is its own square row below the content */}
+        <div className="flex flex-col gap-2 md:flex-row md:items-start">
         <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="monitoring-status">
           <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
