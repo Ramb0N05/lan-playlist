@@ -1999,9 +1999,21 @@ def main() -> int:
         check("e5-nav-logged-in-centered", c_e5_nav_logged_in)
 
         # --- E8: top-level cards carry the 3D shadow, nested queue cards stay flat ---
+        def _wait_for(testid, timeout=8):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                els = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']")
+                if els:
+                    return els[0]
+                time.sleep(0.25)
+            raise AssertionError(f"element not found within {timeout}s: {testid}")
+
         def c_e8_card_shadows():
             driver.get(BACKEND_URL)
             time.sleep(1.2)
+            _wait_for("nav-public").click()  # back to the public home (view persists in localStorage)
+            _wait_for("public-home")
+            time.sleep(0.5)
             top = driver.execute_script(
                 "return Array.from(document.querySelector(\"[data-testid='public-home']\").children)"
                 ".filter((c) => c.className.includes('rounded-lg'))"
@@ -2026,11 +2038,15 @@ def main() -> int:
         def c_e7_monitoring_charts():
             driver.get(BACKEND_URL)
             time.sleep(1.2)
+            _wait_for("nav-public").click()
+            _wait_for("chart-public-plays")
+            time.sleep(0.5)
             pub_ticks = {tid: _chart_tick_labels(tid) for tid in ("chart-public-users", "chart-public-days", "chart-public-plays", "chart-public-partial-plays")}
             has("nav-admin").click()
             time.sleep(0.8)
-            has("tab-monitoring").click()
-            time.sleep(1.8)
+            _wait_for("tab-monitoring").click()
+            _wait_for("monitoring-charts")
+            time.sleep(0.5)
             cards = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-charts']")
             assert len(cards) == 1, f"E7: exactly one monitoring chart card, got {len(cards)}"
             for tid in ("chart-monitoring-users", "chart-monitoring-days", "chart-monitoring-plays", "chart-monitoring-partial-plays"):
@@ -2067,8 +2083,9 @@ def main() -> int:
             time.sleep(1.2)
             has("nav-admin").click()
             time.sleep(0.8)
-            has("tab-monitoring").click()
-            time.sleep(1.5)
+            _wait_for("tab-monitoring").click()
+            _wait_for("watchdog-warnings")
+            time.sleep(0.5)
             items = has("watchdog-warnings").find_elements(By.TAG_NAME, "li")
             texts = [i.text for i in items]
             assert len(items) == 2 and any("Desync A" in t for t in texts) and any("Desync B" in t for t in texts), f"E7: desync warnings as list: {texts}"
@@ -2078,8 +2095,9 @@ def main() -> int:
 
         # --- E8: user dropdowns show "Anzeigename (Benutzername)" ---
         def c_e8_dropdown_labels():
-            has("tab-playlist").click()
-            time.sleep(1.2)
+            _wait_for("tab-playlist").click()
+            _wait_for("add-user-select")
+            time.sleep(0.8)
             for sel_id in ("add-user-select", "assign-select-2"):
                 opts = [o.text for o in has(sel_id).find_elements(By.TAG_NAME, "option")]
                 assert "bob (bob)" in opts, f"E8: {sel_id} options must show 'Anzeigename (Benutzername)': {opts}"
