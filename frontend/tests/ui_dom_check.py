@@ -190,6 +190,9 @@ def post_daemon_log() -> None:
 
 def start_backend() -> subprocess.Popen:
     env = dict(os.environ)
+    # S-03: no real Spotify calls in UI tests - disable the watchdog scheduler so no
+    # tick overwrites the seeded/set watchdog_last snapshot mid-check (deterministic)
+    env["WATCHDOG_INTERVAL_SEC"] = "3600"
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8123"],
         cwd=BACKEND_DIR, env=env,
