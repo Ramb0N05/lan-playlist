@@ -47,13 +47,19 @@ def _hour_bucket_sum(db: Session, day: str, hour: int) -> tuple[int, dict[str, i
 
 
 def api_calls_hour(db: Session) -> dict:
-    """WP-5: API calls of the current and previous calendar hour (event timezone)."""
+    """WP-5 + D-460: API calls of the current and previous calendar hour (event
+    timezone), each with the per-family breakdown (previous_by_family added in D-460)."""
     tz = _event_timezone(db)
     now = datetime.now(tz)
     current, current_by_family = _hour_bucket_sum(db, now.strftime("%Y-%m-%d"), now.hour)
     prev = now - timedelta(hours=1)
-    previous, _ = _hour_bucket_sum(db, prev.strftime("%Y-%m-%d"), prev.hour)
-    return {"current": current, "previous": previous, "current_by_family": current_by_family}
+    previous, previous_by_family = _hour_bucket_sum(db, prev.strftime("%Y-%m-%d"), prev.hour)
+    return {
+        "current": current,
+        "previous": previous,
+        "current_by_family": current_by_family,
+        "previous_by_family": previous_by_family,  # D-460
+    }
 
 
 def api_calls_day(db: Session, day: str | None) -> dict:

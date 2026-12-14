@@ -2282,6 +2282,20 @@ def main() -> int:
             assert has("api-calls-chart")
             assert has("api-calls-day-select")
             assert has("api-calls-hour-counter")
+            # D-460: one row per quota family in fixed order, zeros included, then the
+            # total row separated by a double border-top
+            counter = has("api-calls-hour-counter")
+            rows = [el.text for el in counter.find_elements(By.XPATH, "./div")]
+            families = ["search", "playlists", "player", "tracks", "me", "audio_analysis", "other"]
+            assert len(rows) == 8, f"D-460: 7 family rows + total row expected: {rows!r}"
+            for i, f in enumerate(families):
+                assert rows[i].startswith(f"{f}: ") and " Calls (vorherige Stunde: " in rows[i], f"D-460: family row {f}: {rows[i]!r}"
+            assert rows[7].startswith("Gesamt: ") and " Calls (vorherige Stunde: " in rows[7], f"D-460: total row: {rows[7]!r}"
+            total_el = counter.find_elements(By.XPATH, "./div")[7]
+            assert "double" in (total_el.value_of_css_property("border-top-style") or ""), "D-460: double border-top on the total row"
+            for i in range(7):
+                el = counter.find_elements(By.XPATH, "./div")[i]
+                assert el.value_of_css_property("border-top-style") == "none", f"D-460: no border on family row {i}"
 
         check("admin-stats", c_stats)
 

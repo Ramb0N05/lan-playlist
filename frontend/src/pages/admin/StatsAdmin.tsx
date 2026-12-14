@@ -8,6 +8,9 @@ import type { ApiCallsDay, LiveStats } from "../../api/types";
 import { Card, formatDuration, formatSec } from "../../components/ui";
 import { Bar, BarChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
+// D-460: fixed row order of the quota families in the hourly counter card
+const API_CALL_FAMILIES = ["search", "playlists", "player", "tracks", "me", "audio_analysis", "other"];
+
 const FAMILY_COLORS: Record<string, string> = {
   playlists: "#10b981",
   search: "#6366f1",
@@ -69,8 +72,18 @@ export function StatsAdmin() {
       </Card>
       <Card>
         <h2 className="mb-2 text-lg font-semibold">API-Calls (aktuelle Stunde)</h2>
+        {/* D-460: simple table, one row per quota family in fixed order (zeros included),
+            then the total row as last line; only a double border-top separates the
+            summand rows from the total row */}
         <div className="text-sm" data-testid="api-calls-hour-counter">
-          {s?.api_calls_hour?.current ?? 0} Calls (vorherige Stunde: {s?.api_calls_hour?.previous ?? 0})
+          {API_CALL_FAMILIES.map((f) => (
+            <div key={f}>
+              {f}: {s?.api_calls_hour?.current_by_family?.[f] ?? 0} Calls (vorherige Stunde: {s?.api_calls_hour?.previous_by_family?.[f] ?? 0})
+            </div>
+          ))}
+          <div style={{ borderTop: "double" }}>
+            Gesamt: {s?.api_calls_hour?.current ?? 0} Calls (vorherige Stunde: {s?.api_calls_hour?.previous ?? 0})
+          </div>
         </div>
       </Card>
       <Card>

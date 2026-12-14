@@ -283,8 +283,11 @@ def test_api_calls_hour_aggregation(metrics_factory):
     assert hour["current"] == 6
     assert hour["previous"] == 7
     assert hour["current_by_family"] == {"player": 4, "playlists": 2}
+    # D-460: previous hour also carries the per-family breakdown
+    assert hour["previous_by_family"] == {"player": 7}
     live = stats.live_stats(db, event.id)
     assert live["api_calls_hour"]["current"] == 6
+    assert live["api_calls_hour"]["previous_by_family"] == {"player": 7}
 
 
 # --- endpoint level ---

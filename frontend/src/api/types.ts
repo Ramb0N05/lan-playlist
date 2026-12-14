@@ -154,7 +154,7 @@ export interface MonitoringStatus {
 
 export interface LiveStats {
   event_id: number;
-  api_calls_hour: { current: number; previous: number; current_by_family: Record<string, number> };
+  api_calls_hour: { current: number; previous: number; current_by_family: Record<string, number>; previous_by_family?: Record<string, number> }; // D-460
   total_songs: number;
   total_duration_ms: number;
   per_user: { username: string; songs: number; total_ms: number }[];
