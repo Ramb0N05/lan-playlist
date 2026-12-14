@@ -16,6 +16,50 @@ import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
 type ChartData = StatsChartData;
 
+type QueueEntry = NonNullable<PublicStatus["queue"]>[number];
+
+// D-456: shared line format for "Zuletzt hinzugefügt" and "Als nächstes" - identical
+// representation, user attribution with the same badge logic as the queue entries
+// (privileged -> Privileged badge, else "von {name}" plus role badge for non-default roles)
+function StatusSongLine({
+  label,
+  item,
+  defaultRole,
+  testId,
+  roleBadgeTestId,
+  privilegedBadgeTestId,
+}: {
+  label: string;
+  item: QueueEntry;
+  defaultRole: string | undefined;
+  testId: string;
+  roleBadgeTestId: string;
+  privilegedBadgeTestId: string;
+}) {
+  return (
+    <div data-testid={testId}>
+      {label}: {item.title} · {item.artist} · {formatDuration(item.duration_ms)}
+      {item.privileged ? (
+        <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={privilegedBadgeTestId}>
+          Privileged
+        </span>
+      ) : (
+        item.added_by && (
+          <>
+            {" · von "}
+            {item.added_by}
+            {item.added_by_role && item.added_by_role !== defaultRole && (
+              <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={roleBadgeTestId}>
+                {item.added_by_role_display_name ?? item.added_by_role}
+              </span>
+            )}
+          </>
+        )
+      )}
+    </div>
+  );
+}
+
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
@@ -104,6 +148,17 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
 
   // D-447: the queue entry with the latest added_at (empty queue -> no line)
   const lastAdded = s?.queue?.length ? s.queue.reduce((a, b) => ((b.added_at ?? "") >= (a.added_at ?? "") ? b : a)) : null;
+  // D-456: next-up song - no current song -> smallest queue position; current song with
+  // position p -> smallest position > p; none left -> no line
+  const nextUp = (() => {
+    const q = s?.queue ?? [];
+    if (!q.length) return null;
+    if (!s?.current) return q.reduce((a, b) => (a.position <= b.position ? a : b));
+    const curPos = s.current.position;
+    const candidates = q.filter((e) => e.position > curPos);
+    if (!candidates.length) return null;
+    return candidates.reduce((a, b) => (a.position <= b.position ? a : b));
+  })();
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-4" data-testid="public-home">
@@ -148,12 +203,27 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   <CurrentSongLine title={null} artist={null} addedBy={null} isPlaying={false} paused={false} progressMs={0} durationMs={0} deviceName={null} />
                 </div>
               )}
-              {/* D-447: own line for the most recently added queue song (no line when empty) */}
+              {/* D-456: "Als nächstes" directly after the current-song line, same format as last-added */}
+              {nextUp && (
+                <StatusSongLine
+                  label="Als nächstes"
+                  item={nextUp}
+                  defaultRole={s.default_role}
+                  testId="next-up-song"
+                  roleBadgeTestId="role-badge-next-up-song"
+                  privilegedBadgeTestId="privileged-badge-next-up-song"
+                />
+              )}
+              {/* D-447 + D-456: own line for the most recently added queue song (no line when empty) */}
               {lastAdded && (
-                <div data-testid="last-added-song">
-                  Zuletzt hinzugefügt: {lastAdded.title} · {lastAdded.artist} · {formatDuration(lastAdded.duration_ms)}
-                  {!lastAdded.privileged && lastAdded.added_by ? ` · von ${lastAdded.added_by}` : ""}
-                </div>
+                <StatusSongLine
+                  label="Zuletzt hinzugefügt"
+                  item={lastAdded}
+                  defaultRole={s.default_role}
+                  testId="last-added-song"
+                  roleBadgeTestId="role-badge-last-added-song"
+                  privilegedBadgeTestId="privileged-badge-last-added-song"
+                />
               )}
               {/* MOD-364: same queue-state hint logic as the monitoring page */}
               <QueueStateHint state={s.current?.queue_state} hasTrack={!!s.current} />

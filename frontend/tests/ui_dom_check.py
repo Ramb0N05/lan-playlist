@@ -276,6 +276,30 @@ def main() -> int:
             # D-455: field separators use "·", not "–" (the en dash is only a placeholder elsewhere)
             assert " – " not in cs_txt, f"D-455: current-song line must use '·' separators: {cs_txt!r}"
             assert " · " in la_txt and " – " not in la_txt, f"D-455: last-added line must use '·' separators: {la_txt!r}"
+            # D-456: "Als nächstes" directly after the current-song line (current = position 1
+            # -> next is position 2 "Adminsong", privileged -> Privileged badge, no "von" suffix)
+            nu = driver.find_element(By.CSS_SELECTOR, "[data-testid='next-up-song']")
+            nu_txt = nu.text
+            assert nu_txt.startswith("Als nächstes: Adminsong · Admin-Band · 3:00"), f"D-456: next-up line: {nu_txt!r}"
+            assert "von " not in nu_txt, f"D-456: privileged next-up must not show 'von': {nu_txt!r}"
+            assert has("privileged-badge-next-up-song"), "D-456: privileged badge on next-up line"
+            order = driver.execute_script(
+                "const cs = document.querySelector(\"[data-testid='current-song']\");"
+                "const nu = document.querySelector(\"[data-testid='next-up-song']\");"
+                "const la = document.querySelector(\"[data-testid='last-added-song']\");"
+                "return {csY: cs.getBoundingClientRect().y, nuY: nu.getBoundingClientRect().y, laY: la.getBoundingClientRect().y};"
+            )
+            assert order["csY"] < order["nuY"] < order["laY"], f"D-456: line order current < next-up < last-added: {order}"
+            # D-456: last-added keeps "von bob"; bob has the default role -> no role badge
+            assert "von bob" in la_txt, f"D-456: last-added user suffix: {la_txt!r}"
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='role-badge-last-added-song']"), "D-456: default role -> no role badge"
+            # D-456: current = position 2 (Adminsong) -> no position > 2 -> no next-up line
+            set_daemon_playback(True, 1000, title="Adminsong", artist="Admin-Band")
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='next-up-song']"), "D-456: no next-up when the last queue song plays"
+            assert has("last-added-song"), "D-456: last-added line stays"
+            set_daemon_playback(True, 1000)  # restore the seeded playback (Testlied) for later checks
             # block 11: event name next to the headline
             h1 = driver.find_element(By.CSS_SELECTOR, "h1")
             assert h1.text == "LAN-Playlist · Probelauf", f"h1: {h1.text!r}"
