@@ -85,6 +85,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     spotify_track_id?: string | null;
     song_id?: number | null;
     cover_url?: string | null;
+    cover_url_300?: string | null;
   }) => {
     // D-458: plays/partial-plays/last_plays/eta are fetched by the dialog itself from
     // /api/public/songs/{song_id}/play-info (no more charts position match)
@@ -102,6 +103,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       added_at: q.added_at ?? null,
       spotify_track_id: q.spotify_track_id ?? null,
       cover_url: q.cover_url ?? null,
+      cover_url_300: q.cover_url_300 ?? null,
     });
   };
 
@@ -123,7 +125,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
         added_at: null,
         spotify_track_id: s.current.spotify_track_id,
         song_id: s.current.song_id,
-        cover_url: s.current.cover_url_300 || s.current.cover_url,
+        cover_url: s.current.cover_url,
+        cover_url_300: s.current.cover_url_300,
       }
     );
   };

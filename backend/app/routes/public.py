@@ -120,6 +120,7 @@ async def public_status(db: Session = Depends(get_db)):
             "privileged": s.added_by_user_id is None,
             "added_at": s.added_at,  # B1: timestamp of the add, shown on the public queue
             "cover_url": covers.get(s.spotify_track_id),
+            "cover_url_300": covers_300.get(s.spotify_track_id),  # D-458: 300px variant for the detail dialog cover
         })
     from ..version import get_version
 

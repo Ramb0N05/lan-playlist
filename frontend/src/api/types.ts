@@ -34,6 +34,7 @@ export interface PublicStatus {
     privileged: boolean;
     added_at: string; // B1: ISO timestamp of the add, shown in queue line 3
     cover_url: string | null;
+    cover_url_300?: string | null; // D-458: 300px variant for the detail dialog cover
   }[];
   total_duration_ms: number;
   next_reset_ts: string | null;

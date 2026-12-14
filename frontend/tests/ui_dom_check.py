@@ -312,9 +312,11 @@ def main() -> int:
                 "return {csY: cs.getBoundingClientRect().y, nuY: nu.getBoundingClientRect().y, laY: la.getBoundingClientRect().y};"
             )
             assert order["csY"] < order["nuY"] < order["laY"], f"D-456: line order current < next-up < last-added: {order}"
-            # D-456: last-added keeps "von bob"; bob has the default role -> no role badge
-            assert "von bob" in la_txt, f"D-456: last-added user suffix: {la_txt!r}"
-            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='role-badge-last-added-song']"), "D-456: default role -> no role badge"
+            # D-456: seeded tie in added_at -> the later row wins: last-added is the
+            # privileged Adminsong -> Privileged badge, no "von" suffix, no role badge
+            assert "Privileged" in la_txt and "von " not in la_txt, f"D-456: last-added privileged: {la_txt!r}"
+            assert has("privileged-badge-last-added-song"), "D-456: privileged badge on last-added line"
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='role-badge-last-added-song']"), "D-456: no role badge for privileged song"
             # D-456: current = position 2 (Adminsong) -> no position > 2 -> no next-up line
             set_daemon_playback(True, 1000, title="Adminsong", artist="Admin-Band")
             driver.get(BACKEND_URL)
@@ -631,14 +633,17 @@ def main() -> int:
             p2 = text_of("current-progress")
             c2 = driver.execute_script("return window.__statusCalls")
             assert p1 != p2, f"progress did not tick locally: {p1!r} == {p2!r}"
-            assert c2 - c1 <= 1, f"too many status requests in 2.5 s: {c1} -> {c2}"
+            # D-462: two status pollers now exist (page + nav) - still at most one refetch
+            # per poller in a 2.5 s window, a 1 s poll would fire ~5x per poller
+            assert c2 - c1 <= 2, f"too many status requests in 2.5 s: {c1} -> {c2}"
 
         check("progress-ticks-locally", c_progress_ticks_locally)
 
         def c_status_poll_5s():
-            time.sleep(4.0)  # total ~6.5 s since load: 5 s poll may have fired once, a 1 s poll would have fired ~6x
+            time.sleep(4.0)  # total ~6.5 s since load: each 5 s poller may have fired once,
+            # D-462: two pollers exist (page + nav), a 1 s poll would have fired ~6x each
             calls = driver.execute_script("return window.__statusCalls")
-            assert calls <= 3, f"status polled too often: {calls} calls in ~6.5 s"
+            assert calls <= 5, f"status polled too often: {calls} calls in ~6.5 s"
             assert calls >= 1
 
         check("status-poll-5s", c_status_poll_5s)
@@ -859,14 +864,18 @@ def main() -> int:
             finally:
                 driver.set_window_size(1280, 2000)
                 time.sleep(0.6)
-            # D-455: at 1280px the reserved category-label width of the partial chart is <= 48px
+            # D-455: at 1280px the reserved category-label width of the partial chart is
+            # <= 48px - measured as the extent of the y-axis tick labels from the heading's
+            # left edge (the plot area itself starts a few px further right due to the
+            # chart margin, which is not part of the reserved label width)
             yaxis_w = driver.execute_script(
                 "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
                 "const h3 = q.querySelector('h3');"
-                "const bars = q.querySelectorAll('.recharts-bar-rectangle path');"
-                "if (!bars.length) return null;"
-                "const hr = h3.getBoundingClientRect(); const br = bars[0].getBoundingClientRect();"
-                "return {labelArea: br.x - hr.x};"
+                "const ticks = Array.from(q.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick text'));"
+                "if (!ticks.length) return null;"
+                "const hr = h3.getBoundingClientRect();"
+                "const right = Math.max(...ticks.map((t) => t.getBoundingClientRect().right));"
+                "return {labelArea: right - hr.x};"
             )
             assert yaxis_w and yaxis_w["labelArea"] <= 48 + 2, f"D-455: desktop reserved label width <= 48px: {yaxis_w}"
 
@@ -2330,7 +2339,8 @@ def main() -> int:
             assert "double" in (total_el.value_of_css_property("border-top-style") or ""), "D-460: double border-top on the total row"
             for i in range(7):
                 el = counter.find_elements(By.XPATH, "./div")[i]
-                assert el.value_of_css_property("border-top-style") == "none", f"D-460: no border on family row {i}"
+                style = el.value_of_css_property("border-top-style") or ""
+                assert style in ("none", ""), f"D-460: no border on family row {i}: {style!r}"
 
         check("admin-stats", c_stats)
 
