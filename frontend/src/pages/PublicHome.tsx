@@ -41,6 +41,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const progressPct =
     s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
 
+  // B6: plays chart data (drives the dynamic chart height)
+  const playsData = (charts.data?.plays_per_song ?? []).map((p) => ({ name: p.title, Abspielungen: p.plays }));
+
   // block 8: progress-fill animation state - the width itself advances per rAF tick
   // (no per-poll transition restart); mount/unmount via <= 300 ms clip-path wipe; the
   // unmount copy keeps the old bar visible for 300 ms so it wipes out instead of popping
@@ -259,16 +262,21 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="h-40" data-testid="chart-public-plays">
+          {/* B6: horizontal bars with a category axis and a height that grows with the
+              entry count, so every song title stays fully readable even at the backend
+              cap of 10 entries (testid unchanged) */}
+          <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid="chart-public-plays">
             <h3 className="mb-1 text-sm font-semibold">Abspielungen je Song</h3>
-            <ResponsiveContainer>
-              <BarChart data={(charts.data?.plays_per_song ?? []).map((p) => ({ name: p.title, Abspielungen: p.plays }))}>
-                <XAxis dataKey="name" />
-                <YAxis allowDecimals={false} />
-                <Tooltip />
-                <Bar dataKey="Abspielungen" fill="#f59e0b" />
-              </BarChart>
-            </ResponsiveContainer>
+            <div className="h-[calc(100%-1.5rem)]">
+              <ResponsiveContainer>
+                <BarChart layout="vertical" data={playsData}>
+                  <XAxis type="number" allowDecimals={false} />
+                  <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Bar dataKey="Abspielungen" fill="#f59e0b" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
         </div>
       </Card>
