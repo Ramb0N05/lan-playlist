@@ -268,3 +268,21 @@ def test_t3_day1_flag_survives_apply_reset(db, event, user):
     assert db.get(AppSetting, budget.day1_credit_key(event.id, user.id)).value == "1"
     gaming.confirm_gaming_session(db, event, cfg, [user.id], None, actor=user)
     assert budget.get_state(db, event.id, user.id, 2).budget_remaining_sec == 10 * 60 + 5 * 60
+
+
+def test_b2_live_stats_budgets_one_row_per_user_highest_day(db, event, user):
+    """B2: live_stats budgets contain exactly one entry per user - the state with
+    the highest day_index (day-1 and day-2 rows both exist after a sunrise reset)."""
+    from app.models import EventConfig
+    from app.services import stats
+
+    cfg = db.get(EventConfig, event.id)
+    s1 = budget.ensure_state(db, event, cfg, user.id, 1)
+    s1.budget_remaining_sec = 111
+    s2 = budget.ensure_state(db, event, cfg, user.id, 2)
+    s2.budget_remaining_sec = 222
+    db.commit()
+    live = stats.live_stats(db, event.id)
+    rows = [b for b in live["budgets"] if b["user_id"] == user.id]
+    assert len(rows) == 1, f"expected exactly one budget row for the user, got {rows}"
+    assert rows[0]["day_index"] == 2 and rows[0]["budget_remaining_sec"] == 222, rows[0]

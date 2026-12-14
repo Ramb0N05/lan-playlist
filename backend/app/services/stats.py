@@ -103,6 +103,13 @@ def live_stats(db: Session, event_id: int) -> dict:
         payload = json.loads(a.payload_json)
         if payload.get("event_id") == event_id:
             adds_per_day[str(a.ts[:10])] += 1
+    # B2: exactly one budget row per user - the state with the highest day_index
+    # (after a sunrise reset a user has one row per day; only the latest is shown)
+    latest_state: dict[int, UserEventState] = {}
+    for s in states:
+        current = latest_state.get(s.user_id)
+        if current is None or s.day_index > current.day_index:
+            latest_state[s.user_id] = s
     return {
         "event_id": event_id,
         "api_calls_hour": api_calls_hour(db),
@@ -121,7 +128,7 @@ def live_stats(db: Session, event_id: int) -> dict:
                 "gaming_done": bool(s.gaming_done),
                 "bonus_claimed": bool(s.bonus_claimed),
             }
-            for s in states
+            for s in latest_state.values()
         ],
     }
 
