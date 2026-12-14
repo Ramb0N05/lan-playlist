@@ -69,7 +69,8 @@ export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
       {...props}
-      className={`rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 ${props.className ?? ""}`}
+      // B8: disabled state is clearly visible (greyed out + not-allowed cursor), matching the button pattern
+      className={`rounded border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 ${props.className ?? ""}`}
     />
   );
 }
