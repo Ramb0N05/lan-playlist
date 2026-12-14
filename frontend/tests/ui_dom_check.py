@@ -285,9 +285,10 @@ def main() -> int:
             link = has("playlist-link")
             assert "open.spotify.com/playlist/pl1" in link.get_attribute("href")
             assert has("copy-playlist-link")
-            # MOD-398 (D-088): queue covers on the public page are 48x48
+            # MOD-398 (D-088): queue covers on the public page are 48x48; C11: 64x64 source
             qcov = has("cover-1")
             assert "h-12 w-12 rounded object-cover" in (qcov.get_attribute("class") or "")
+            assert qcov.get_attribute("src") == "http://img/t1", f"queue cover must use the 64px source: {qcov.get_attribute('src')}"
             qrect = qcov.rect
             assert abs(qrect["width"] - 48) < 0.6 and abs(qrect["height"] - 48) < 0.6, f"queue cover {qrect} != 48x48"
 
@@ -372,28 +373,31 @@ def main() -> int:
             driver.set_window_size(375, 900)
             driver.get(BACKEND_URL)
             time.sleep(1.5)
-            cov = has("current-cover-large")
-            geo = driver.execute_script(
-                "const i = document.querySelector(\"[data-testid='current-cover-large']\");"
-                "const b = i.parentElement.getBoundingClientRect();"
-                "const card = i.closest('div.rounded-lg');"
-                "const content = document.querySelector(\"[data-testid='public-status']\");"
-                "const cr = content.getBoundingClientRect();"
-                "return {w: b.width, h: b.height, top: b.top, contentBottom: cr.bottom, cardInnerW: card.clientWidth - 32};"
-            )
-            assert abs(geo["w"] - geo["h"]) < 0.6, f"C4: mobile cover not square: {geo}"
-            assert geo["w"] <= geo["cardInnerW"] + 1, f"C4: mobile cover wider than card inner width: {geo}"
-            assert geo["top"] >= geo["contentBottom"] - 1, f"C4: mobile cover must be its own row below the content: {geo}"
-            title = driver.find_element(By.CSS_SELECTOR, "nav span.font-bold")
-            ver = has("nav-version")
-            navbtn = has("nav-public")
-            assert navbtn.rect["y"] >= ver.rect["y"] + ver.rect["height"] - 1, f"C9: nav buttons must be below the title block: {navbtn.rect} vs {ver.rect}"
-            assert abs(navbtn.rect["y"] - has("nav-login").rect["y"]) < 2, "C9: all nav buttons must share one row"
-            assert title.rect["y"] <= ver.rect["y"], "title must be the first nav line"
-            # C7: privileged badge keeps nowrap on mobile too
-            assert "whitespace-nowrap" in (has("privileged-badge-2").get_attribute("class") or "")
-            driver.set_window_size(1280, 2000)
-            time.sleep(0.6)
+            try:
+                cov = has("current-cover-large")
+                geo = driver.execute_script(
+                    "const i = document.querySelector(\"[data-testid='current-cover-large']\");"
+                    "const b = i.parentElement.getBoundingClientRect();"
+                    "const card = i.closest('div.rounded-lg');"
+                    "const content = document.querySelector(\"[data-testid='public-status']\");"
+                    "const cr = content.getBoundingClientRect();"
+                    "return {w: b.width, h: b.height, top: b.top, contentBottom: cr.bottom, cardInnerW: card.clientWidth - 32};"
+                )
+                assert abs(geo["w"] - geo["h"]) < 0.6, f"C4: mobile cover not square: {geo}"
+                assert geo["w"] <= geo["cardInnerW"] + 1, f"C4: mobile cover wider than card inner width: {geo}"
+                assert geo["top"] >= geo["contentBottom"] - 1, f"C4: mobile cover must be its own row below the content: {geo}"
+                title = driver.find_element(By.CSS_SELECTOR, "nav span.font-bold")
+                ver = has("nav-version")
+                navbtn = has("nav-public")
+                assert navbtn.rect["y"] >= ver.rect["y"] + ver.rect["height"] - 1, f"C9: nav buttons must be below the title block: {navbtn.rect} vs {ver.rect}"
+                assert abs(navbtn.rect["y"] - has("nav-login").rect["y"]) < 2, "C9: all nav buttons must share one row"
+                assert title.rect["y"] <= ver.rect["y"], "title must be the first nav line"
+                # C7: privileged badge keeps nowrap on mobile too
+                bcls = has("privileged-badge-2").get_attribute("class") or ""
+                assert "whitespace-nowrap" in bcls, f"C7: badge class: {bcls!r}"
+            finally:
+                driver.set_window_size(1280, 2000)
+                time.sleep(0.6)
 
         check("mobile-375-public-nav-cover", c_mobile_375_public_nav_cover)
 
@@ -879,21 +883,15 @@ def main() -> int:
                 "return {sameRow: !!h && Math.abs(h.getBoundingClientRect().y - b.getBoundingClientRect().y) < 24, cls: row.className};"
             )
             assert heading_row["sameRow"] and "justify-between" in heading_row["cls"], heading_row
-            # MOD-387: cover per row; B4: the 300x300 variant is preferred and the cover
-            # is a dynamic square matching the row height (SquareCover pattern, 1:1)
+            # C8/C11: cover per row is exactly 48x48 from the 64x64 source (cover_url),
+            # no dynamic row-height sizing on this page anymore
             cov = has("cover-1")
-            assert "h-full w-full rounded object-cover" in (cov.get_attribute("class") or "")
-            assert cov.get_attribute("src") == "http://img/t1-300", f"cover must use the 300px variant: {cov.get_attribute('src')}"
+            assert "h-12 w-12" in (cov.get_attribute("class") or ""), cov.get_attribute("class")
+            assert cov.get_attribute("src") == "http://img/t1", f"cover must use the 64px source: {cov.get_attribute('src')}"
             crect = cov.rect
-            assert abs(crect["width"] - crect["height"]) < 0.6, f"row cover not square: {crect}"
-            assert crect["width"] > 20, f"row cover collapsed: {crect}"
-            row_h = driver.execute_script(
-                "const i = document.querySelector(\"[data-testid='cover-1']\");"
-                "const tr = i.closest('tr'); return tr ? tr.getBoundingClientRect().height : 0;"
-            )
-            assert abs(crect["height"] - row_h) < 2.5, f"cover must match the row height: cover {crect['height']} vs row {row_h}"
+            assert abs(crect["width"] - 48) < 0.6 and abs(crect["height"] - 48) < 0.6, f"row cover must be 48x48: {crect}"
             assert has("cover-2")
-            assert has("cover-2").get_attribute("src") == "http://img/t2-300"
+            assert has("cover-2").get_attribute("src") == "http://img/t2"
             # B2: no "Interpret" column anymore; the Titel cell stacks title + artist in one cell
             heads = [th.text for th in driver.find_elements(By.CSS_SELECTOR, "[data-testid='playlist-table'] thead th")]
             assert heads == ["Pos", "Cover", "Titel", "Länge", "Hinzugefügt von", "Aktionen"], f"table header: {heads}"
@@ -911,10 +909,11 @@ def main() -> int:
             time.sleep(1.2)
             badge = has("role-badge-song-1")
             assert badge.text == "Playlist-Manager", f"badge must show the display name: {badge.text!r}"
-            assert "playlist_manager" not in badge.text
+            assert "playlist_manager" not in badge.text, f"internal role name leaked: {badge.text!r}"
             # C7: the badge never breaks internally
             assert "whitespace-nowrap" in (badge.get_attribute("class") or ""), badge.get_attribute("class")
-            assert driver.execute_script("return getComputedStyle(arguments[0]).whiteSpace", badge) == "nowrap"
+            ws = driver.execute_script("return getComputedStyle(arguments[0]).whiteSpace", badge)
+            assert ws == "nowrap", f"badge white-space: {ws!r}"
             # C8/C11: playlist covers are exactly 48x48 from the 64x64 source
             pcov = has("cover-1")
             assert "h-12 w-12" in (pcov.get_attribute("class") or ""), pcov.get_attribute("class")
@@ -1009,36 +1008,38 @@ def main() -> int:
             # horizontally, and the add-row inputs never exceed the display width
             driver.set_window_size(390, 1600)
             time.sleep(0.8)
-            assert has("playlist-admin")
-            assert "playlist-table" not in driver.page_source, "table must not render below md"
-            assert has("playlist-cards")
-            for tid in ("song-row-1", "song-row-2", "cover-1", "up-1", "down-1", "del-1", "unassign-1", "assign-select-2", "assign-2"):
-                assert has(tid), f"{tid} missing in the card variant"
-            assert has("shuffle-playlist") and has("auto-shuffle-toggle")
-            ov = driver.execute_script(
-                "const d = document.documentElement; return {sw: d.scrollWidth, cw: d.clientWidth};"
-            )
-            assert ov["sw"] <= ov["cw"] + 1, f"horizontal overflow at 390px: {ov}"
-            for tid in ("admin-link", "add-user-select", "shuffle-playlist", "auto-shuffle-toggle", "override-comment"):
-                r = has(tid).rect
-                assert r["x"] >= -1 and r["x"] + r["width"] <= 391, f"{tid} exceeds the 390px viewport: {r}"
-            # stacked add row: link input above the select (flex-col below md)
-            assert has("admin-link").rect["y"] < has("add-user-select").rect["y"]
-            # C8/C11: mobile card cover is also exactly 48x48 from the 64px source, card py = 2px
-            mcov = has("cover-1")
-            mrect = mcov.rect
-            assert abs(mrect["width"] - 48) < 0.6 and abs(mrect["height"] - 48) < 0.6, f"mobile cover-1 {mrect} != 48x48"
-            assert mcov.get_attribute("src") == "http://img/t1", mcov.get_attribute("src")
-            mpad = driver.execute_script("const el = document.querySelector(\"[data-testid='song-row-1']\"); return getComputedStyle(el).paddingTop;")
-            assert mpad == "2px", f"mobile song card padding-top: {mpad}"
-            # C10: action buttons and the user dropdown share one line; the dropdown is
-            # narrow and content-based (capped at 42vw), not full width
-            sel = has("assign-select-2")
-            tops = {round(has(t).rect["y"], 1) for t in ("up-2", "down-2", "del-2", "assign-2", "assign-select-2")}
-            assert len(tops) == 1, f"C10: buttons and dropdown must share one line at 390px: {tops}"
-            assert sel.rect["width"] <= 0.42 * 390 + 2, f"dropdown must be capped at 42vw: {sel.rect['width']}"
-            driver.set_window_size(1280, 2000)
-            time.sleep(0.6)
+            try:
+                assert has("playlist-admin")
+                assert "playlist-table" not in driver.page_source, "table must not render below md"
+                assert has("playlist-cards")
+                for tid in ("song-row-1", "song-row-2", "cover-1", "up-1", "down-1", "del-1", "unassign-1", "assign-select-2", "assign-2"):
+                    assert has(tid), f"{tid} missing in the card variant"
+                assert has("shuffle-playlist") and has("auto-shuffle-toggle")
+                ov = driver.execute_script(
+                    "const d = document.documentElement; return {sw: d.scrollWidth, cw: d.clientWidth};"
+                )
+                assert ov["sw"] <= ov["cw"] + 1, f"horizontal overflow at 390px: {ov}"
+                for tid in ("admin-link", "add-user-select", "shuffle-playlist", "auto-shuffle-toggle", "override-comment"):
+                    r = has(tid).rect
+                    assert r["x"] >= -1 and r["x"] + r["width"] <= 391, f"{tid} exceeds the 390px viewport: {r}"
+                # stacked add row: link input above the select (flex-col below md)
+                assert has("admin-link").rect["y"] < has("add-user-select").rect["y"]
+                # C8/C11: mobile card cover is also exactly 48x48 from the 64px source, card py = 2px
+                mcov = has("cover-1")
+                mrect = mcov.rect
+                assert abs(mrect["width"] - 48) < 0.6 and abs(mrect["height"] - 48) < 0.6, f"mobile cover-1 {mrect} != 48x48"
+                assert mcov.get_attribute("src") == "http://img/t1", mcov.get_attribute("src")
+                mpad = driver.execute_script("const el = document.querySelector(\"[data-testid='song-row-1']\"); return getComputedStyle(el).paddingTop;")
+                assert mpad == "2px", f"mobile song card padding-top: {mpad}"
+                # C10: action buttons and the user dropdown share one line; the dropdown is
+                # narrow and content-based (capped in vw), not full width
+                sel = has("assign-select-2")
+                tops = {round(has(t).rect["y"], 1) for t in ("up-2", "down-2", "del-2", "assign-2", "assign-select-2")}
+                assert len(tops) == 1, f"C10: buttons and dropdown must share one line at 390px: {tops}"
+                assert sel.rect["width"] <= 0.34 * 390 + 2, f"dropdown must be capped at 34vw: {sel.rect['width']}"
+            finally:
+                driver.set_window_size(1280, 2000)
+                time.sleep(0.6)
             assert has("playlist-table"), "table must render again at md+"
             assert "playlist-cards" not in driver.page_source
 
