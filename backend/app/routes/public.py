@@ -190,7 +190,8 @@ def public_stats_charts(db: Session = Depends(get_db)):
     plays_per_song = []
     for song in ordered:
         title, _, _ = song_display_fields(song, caches.get(song.spotify_track_id))
-        plays_per_song.append({"title": title, "plays": plays.get(song.id, 0)})
+        # B1: position included so the frontend can label the category axis "#{position} {title}"
+        plays_per_song.append({"title": title, "plays": plays.get(song.id, 0), "position": song.position_in_playlist})
     return {
         "per_user": [{"name": n, "songs": c, "minutes": minutes.get(n, 0)} for n, c in per_user.most_common()],
         "adds_per_day": [{"day": d, "count": c} for d, c in sorted(adds.items())],

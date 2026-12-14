@@ -13,7 +13,7 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recha
 interface ChartData {
   per_user: { name: string; songs: number; minutes: number }[];
   adds_per_day: { day: string; count: number }[];
-  plays_per_song: { title: string; plays: number }[]; // block 7
+  plays_per_song: { title: string; plays: number; position: number }[]; // block 7 + B1: position for the category labels
 }
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
@@ -41,8 +41,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const progressPct =
     s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
 
-  // B6: plays chart data (drives the dynamic chart height)
-  const playsData = (charts.data?.plays_per_song ?? []).map((p) => ({ name: p.title, Abspielungen: p.plays }));
+  // B6: plays chart data (drives the dynamic chart height); B1: category label "#{position} {title}"
+  const playsData = (charts.data?.plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, Abspielungen: p.plays }));
 
   // block 8: progress-fill animation state - the width itself advances per rAF tick
   // (no per-poll transition restart); mount/unmount via <= 300 ms clip-path wipe; the
@@ -242,27 +242,34 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
         </div>
         {/* block 7: charts stacked vertically, third chart = plays per song */}
         <div className="mt-3 space-y-4">
-          <div className="h-40" data-testid="chart-public-users">
+          {/* B1: heading outside the chart wrapper; the chart alone owns a fixed height
+              so ResponsiveContainer always measures a definite size; bar entry animation
+              disabled so resizes/refetches can never freeze bars at width 0 */}
+          <div data-testid="chart-public-users">
             <h3 className="mb-1 text-sm font-semibold">Songs je Nutzer</h3>
-            <ResponsiveContainer>
-              <BarChart data={(charts.data?.per_user ?? []).map((u) => ({ name: u.name, Songs: u.songs }))}>
-                <XAxis dataKey="name" />
-                <YAxis allowDecimals={false} />
-                <Tooltip />
-                <Bar dataKey="Songs" fill="#10b981" />
-              </BarChart>
-            </ResponsiveContainer>
+            <div className="h-32">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={(charts.data?.per_user ?? []).map((u) => ({ name: u.name, Songs: u.songs }))}>
+                  <XAxis dataKey="name" />
+                  <YAxis allowDecimals={false} />
+                  <Tooltip />
+                  <Bar dataKey="Songs" fill="#10b981" isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
-          <div className="h-40" data-testid="chart-public-days">
+          <div data-testid="chart-public-days">
             <h3 className="mb-1 text-sm font-semibold">Zugaben je Tag</h3>
-            <ResponsiveContainer>
-              <BarChart data={(charts.data?.adds_per_day ?? []).map((d) => ({ Tag: d.day, Zugaben: d.count }))}>
-                <XAxis dataKey="Tag" />
-                <YAxis allowDecimals={false} />
-                <Tooltip />
-                <Bar dataKey="Zugaben" fill="#6366f1" />
-              </BarChart>
-            </ResponsiveContainer>
+            <div className="h-32">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={(charts.data?.adds_per_day ?? []).map((d) => ({ Tag: d.day, Zugaben: d.count }))}>
+                  <XAxis dataKey="Tag" />
+                  <YAxis allowDecimals={false} />
+                  <Tooltip />
+                  <Bar dataKey="Zugaben" fill="#6366f1" isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
           {/* B6: horizontal bars with a category axis and a height that grows with the
               entry count, so every song title stays fully readable even at the backend
@@ -270,12 +277,12 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
           <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid="chart-public-plays">
             <h3 className="mb-1 text-sm font-semibold">Abspielungen je Song</h3>
             <div style={{ height: "calc(100% - 1.5rem)" }}>
-              <ResponsiveContainer>
+              <ResponsiveContainer width="100%" height="100%">
                 <BarChart layout="vertical" data={playsData}>
                   <XAxis type="number" allowDecimals={false} />
                   <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
                   <Tooltip />
-                  <Bar dataKey="Abspielungen" fill="#f59e0b" />
+                  <Bar dataKey="Abspielungen" fill="#f59e0b" isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

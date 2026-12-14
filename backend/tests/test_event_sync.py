@@ -568,3 +568,5 @@ def test_c2_plays_per_song_lists_every_song_with_zero_plays(db, event):
     entries = public_stats_charts(db)["plays_per_song"]
     assert [e["title"] for e in entries] == ["Song tD", "Song tB", "Song tA", "Song tC"], entries
     assert [e["plays"] for e in entries] == [2, 1, 0, 0], entries
+    # B1: every entry also carries the playlist position for the chart category labels
+    assert [e["position"] for e in entries] == [4, 2, 1, 3], entries
