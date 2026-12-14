@@ -111,6 +111,7 @@ async def public_status(db: Session = Depends(get_db)):
             "added_by": users.get(s.added_by_user_id) if s.added_by_user_id else None,
             "added_by_role": roles_map.get(s.added_by_user_id) if s.added_by_user_id else None,
             "privileged": s.added_by_user_id is None,
+            "added_at": s.added_at,  # B1: timestamp of the add, shown on the public queue
             "cover_url": covers.get(s.spotify_track_id),
         })
     from ..version import get_version

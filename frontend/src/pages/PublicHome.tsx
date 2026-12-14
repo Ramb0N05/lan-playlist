@@ -199,6 +199,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                         formatDuration(q.duration_ms)
                       )}
                       {" - "}
+                      {/* B1: add timestamp between duration and user (de-DE locale, e.g. "14.12.2026, 06:39") */}
+                      {q.added_at ? new Date(q.added_at).toLocaleString("de-DE") : ""}
+                      {" - "}
                       {q.privileged ? (
                         <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
                           Privileged

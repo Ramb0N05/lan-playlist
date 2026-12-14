@@ -342,6 +342,28 @@ def test_search_during_quota_cooldown_returns_503(client, api_db, seeded):
         cooldowns.reset()
 
 
+def test_public_queue_and_admin_playlist_carry_added_at(client, api_db, seeded):
+    """B1: every public queue row carries the Song.added_at ISO timestamp, and the
+    admin playlist rows keep sending added_at for the second "Hinzugefuegt von" line."""
+    from app.models import Song
+
+    now = datetime.now(timezone.utc)
+    added = to_iso(now - timedelta(minutes=7))
+    song = Song(event_id=seeded["event"].id, spotify_track_id="c" * 22, title="C", artist="Z",
+                duration_ms=1000, added_by_user_id=seeded["user"].id, added_at=added, position_in_playlist=1)
+    api_db.add(song)
+    api_db.commit()
+    pub = client.get("/api/public/status")
+    assert pub.status_code == 200
+    q = pub.json()["queue"]
+    assert len(q) == 1 and q[0]["added_at"] == added
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/playlist")
+    assert r.status_code == 200
+    rows = {s["id"]: s for s in r.json()["songs"]}
+    assert rows[song.id]["added_at"] == added
+
+
 def test_admin_playlist_cover_and_display_fallback(client, api_db, seeded):
     """MOD-383 (T1): admin playlist rows carry cover_url from the TrackCache and use the
     DB-only display fallback (Song -> TrackCache -> raw id); no Spotify call without token."""

@@ -29,6 +29,7 @@ export interface PublicStatus {
     added_by: string | null;
     added_by_role: string | null;
     privileged: boolean;
+    added_at: string; // B1: ISO timestamp of the add, shown in queue line 3
     cover_url: string | null;
   }[];
   total_duration_ms: number;

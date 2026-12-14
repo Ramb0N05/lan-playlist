@@ -153,9 +153,17 @@ export function PlaylistAdmin() {
     </>
   );
 
+  // B1: second line under the user - the add timestamp in parentheses (de-DE, e.g. "(14.12.2026, 06:39)")
+  const addedAtLine = (s: AdminSong) => (
+    <div className="text-xs text-neutral-400">({s.added_at ? new Date(s.added_at).toLocaleString("de-DE") : "\u2013"})</div>
+  );
+
   const addedBy = (s: AdminSong) =>
     s.privileged ? (
-      "privileged"
+      <>
+        privileged
+        {addedAtLine(s)}
+      </>
     ) : (
       <>
         {s.added_by}
@@ -164,6 +172,7 @@ export function PlaylistAdmin() {
             {s.added_by_role}
           </span>
         )}
+        {addedAtLine(s)}
       </>
     );
 
