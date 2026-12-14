@@ -208,7 +208,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                       {q.added_at ? new Date(q.added_at).toLocaleString("de-DE") : ""}
                       {" - "}
                       {q.privileged ? (
-                        <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
+                        <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
                           Privileged
                         </span>
                       ) : (
@@ -216,7 +216,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                           <>
                             {q.added_by}
                             {q.added_by_role && q.added_by_role !== s.default_role && (
-                              <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
+                              <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
                                 {q.added_by_role_display_name ?? q.added_by_role}
                               </span>
                             )}

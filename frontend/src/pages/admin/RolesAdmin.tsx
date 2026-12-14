@@ -109,7 +109,7 @@ export function RolesAdmin() {
                 <span>
                   <strong>{r.display_name}</strong> ({r.name}) · {r.user_count} Nutzer{" "}
                   {r.is_default && <span className="rounded bg-emerald-800 px-1 text-xs">Standardrolle</span>}
-                  {r.is_admin_role && <span className="rounded bg-indigo-800 px-1 text-xs">Admin-Rolle (alle Rechte, nicht löschbar)</span>}
+                  {r.is_admin_role && <span className="whitespace-nowrap rounded bg-indigo-800 px-1 text-xs">Admin-Rolle (alle Rechte, nicht löschbar)</span>}
                 </span>
                 {!r.is_admin_role && (
                   <Button

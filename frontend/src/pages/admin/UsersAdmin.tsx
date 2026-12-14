@@ -154,7 +154,7 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
                 <span>
                   {u.display_name || u.username} ({u.username})
                   {u.role !== defaultRole && (
-                    <span className="ml-1 rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${u.id}`}>
+                    <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${u.id}`}>
                       {roleDisplay(u.role)}
                     </span>
                   )}
