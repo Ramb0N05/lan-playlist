@@ -161,11 +161,15 @@ export function AuditAdmin() {
           </Button>
         </div>
         <ul className="space-y-2 text-sm" data-testid="audit-list">
-          {entries.data?.entries?.map((e) => (
+          {entries.data?.entries?.map((e) => {
+            // B3: exactly one accent applies, in this order - override red, revert amber, else neutral
+            const isRevert = e.action === "revert" || e.revert_of_id != null;
+            const accent = e.is_override ? "border-red-600/70" : isRevert ? "border-amber-600/70" : "border-neutral-800";
+            return (
             <li
               key={e.id}
-              // C6: compact card per entry; override entries keep the amber border
-              className={`rounded border p-2 ${e.is_override ? "border-amber-600/70" : "border-neutral-800"}`}
+              // C6: compact card per entry; B3 accent per decision tree
+              className={`rounded border p-2 ${accent}`}
               data-testid={`audit-${e.id}`}
             >
               <div className="flex flex-wrap items-center gap-x-2">
@@ -174,8 +178,13 @@ export function AuditAdmin() {
                   {e.reverted ? " · REVERTED" : ""}
                 </span>
                 {e.is_override && (
-                  <span className="rounded bg-amber-800 px-1 text-xs" data-testid={`override-badge-${e.id}`}>
+                  <span className="rounded bg-red-800 px-1 text-xs" data-testid={`override-badge-${e.id}`}>
                     Override
+                  </span>
+                )}
+                {!e.is_override && isRevert && (
+                  <span className="rounded bg-amber-800 px-1 text-xs" data-testid={`revert-badge-${e.id}`}>
+                    Revert
                   </span>
                 )}
                 {e.revertible && !e.reverted && (
@@ -196,7 +205,8 @@ export function AuditAdmin() {
                 </div>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       </Card>
     </div>
