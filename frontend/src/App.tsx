@@ -74,15 +74,15 @@ export default function App() {
   const effectiveView: View = view === "public" ? "public" : view === "admin" && canAdmin ? "admin" : view === "user" && role ? "user" : "public";
 
   const allTabs: [string, string, string][] = [
+    // E5: tab order - Audit-Log, Backend-Log, Daemon-Log first (aendert D-428/D-430)
+    ["audit", "Audit-Log", "logs.audit.view"],
+    ["logs-backend", "Backend-Log", "logs.backend.view"],  // D-106
+    ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
     ["events", "Veranstaltung", "events.view"],
     ["users", "Nutzer", "users.view"],
     ["roles", "Rollen", "roles.manage"],
     ["playlist", "Playlist", "playlist.view"],
     ["monitoring", "Monitoring", "monitoring.view"],
-    ["logs-backend", "Backend-Log", "logs.backend.view"],  // D-106
-    ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
-    // B5: audit log treated like a log - directly next to the two log tabs, perm renamed
-    ["audit", "Audit-Log", "logs.audit.view"],
     ["stats", "Statistik", "stats.view"],
   ];
   const tabs = allTabs.filter(([, , perm]) => hasPerm(perm));
@@ -115,13 +115,16 @@ export default function App() {
           )}
         </div>
         {/* C9: md:contents dissolves this wrapper into the nav row from md on;
-            below md the page buttons share their own row under the title block */}
-        <div className="flex flex-wrap items-center gap-2 md:contents">
-          {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
-          <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
-          {role && <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
-          {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
-        </div>
+            below md the page buttons share their own row under the title block.
+            E5: no page buttons at all without a login; the button row is centered */}
+        {role && (
+          <div className="flex flex-wrap items-center justify-center gap-2 md:contents">
+            {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
+            <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
+            <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>
+            {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
+          </div>
+        )}
       </nav>
 
       {showLogin && (
@@ -164,7 +167,7 @@ export default function App() {
       {effectiveView === "user" && <UserView />}
       {effectiveView === "admin" && canAdmin && (
         <div className="mx-auto max-w-5xl space-y-4 p-4" data-testid="admin-ui">
-          <div className="flex flex-wrap gap-2" data-testid="admin-tabs">
+          <div className="flex flex-wrap justify-center gap-2" data-testid="admin-tabs">
             {tabs.map(([key, label]) => (
               <Button key={key} variant={activeTab === key ? "primary" : "ghost"} onClick={() => setAdminTab(key)} testId={`tab-${key}`}>
                 {label}
