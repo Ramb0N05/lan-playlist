@@ -136,7 +136,8 @@ export function PlaylistAdmin() {
             <option value="">Nutzer zuordnen…</option>
             {users.data?.users?.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.username}
+                {/* E8: "Anzeigename (Benutzername)" */}
+                {u.display_name || u.username} ({u.username})
               </option>
             ))}
           </Select>
@@ -220,7 +221,8 @@ export function PlaylistAdmin() {
             <option value="">Nutzer wählen…</option>
             {users.data?.users?.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.display_name || u.username}
+                {/* E8: "Anzeigename (Benutzername)" */}
+                {u.display_name || u.username} ({u.username})
               </option>
             ))}
             <option value="privileged">privileged (kein Nutzerbudget, keine Gaming-Session nötig)</option>
@@ -289,8 +291,10 @@ export function PlaylistAdmin() {
         {isMobile ? (
           // T5: below md one card per song; all data-testids identical to the table variant
           <div className="space-y-2" data-testid="playlist-cards">
+            {/* E8: mobile song cards use equal padding on every side (p-2), so the
+                action buttons no longer stick to the card's bottom edge */}
             {p?.songs?.map((s) => (
-              <div key={s.id} className="space-y-1 rounded-lg border border-neutral-800 px-2 py-0.5" data-testid={`song-row-${s.id}`}>
+              <div key={s.id} className="space-y-1 rounded-lg border border-neutral-800 p-2" data-testid={`song-row-${s.id}`}>
                 {/* B6: cover spans all text lines; duration + timestamp + user are own lines under the artist */}
                 <div className="flex items-center gap-2">
                   <span className="shrink-0 self-center text-neutral-400">#{s.position}</span>

@@ -80,8 +80,9 @@ export function QueueSongCard({
   return (
     <li
       data-testid={testIds.row}
-      // B6: every queue row is its own card (E8: border removed, position span gets a fixed width)
-      className={`relative flex items-center gap-2 overflow-hidden rounded-lg border border-neutral-800 px-2 py-1 ${
+      // B6: every queue row is its own card; E8: no border (aendert D-429), the position
+      // span gets a fixed width (room for three-digit positions) so the rest never shifts
+      className={`relative flex items-center gap-2 overflow-hidden rounded-lg px-2 py-1 ${
         isCurrent ? "font-semibold text-emerald-300" : ""
       }`}
     >
@@ -100,8 +101,9 @@ export function QueueSongCard({
           aria-hidden="true"
         />
       )}
-      {/* B6: position number always vertically centered in front of the cover */}
-      <span className="relative z-10 shrink-0 self-center text-neutral-400">#{item.position}</span>
+      {/* B6 + E8: position number vertically centered in front of the cover, fixed
+          width (w-12 fits three-digit positions) so the remaining content never shifts */}
+      <span className="relative z-10 w-12 shrink-0 self-center text-neutral-400">#{item.position}</span>
       {item.cover_url && (
         // MOD-398 (D-088): queue covers are 48x48 (h-12 w-12); relative + z-10 above the progress fill
         <img src={item.cover_url} alt="" className="relative z-10 h-12 w-12 rounded object-cover" data-testid={testIds.cover} />
@@ -109,8 +111,9 @@ export function QueueSongCard({
       {/* D-108: three text lines next to the cover (cover spans all lines);
           all three lines always render so row heights stay stable */}
       <span className="relative min-w-0 flex-1">
-        <div>{item.title}</div>
-        <div>{item.artist}</div>
+        {/* E8: below md title and artist truncate; the artist line is neutral-400 like in the admin playlist cards */}
+        <div className="max-md:truncate">{item.title}</div>
+        <div className="max-md:truncate max-md:text-neutral-400">{item.artist}</div>
         <div>
           {isCurrent ? (
             // current row: the duration slot carries the interpolated "m:ss von m:ss"
