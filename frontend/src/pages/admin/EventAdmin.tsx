@@ -281,7 +281,7 @@ export function EventAdmin() {
           </div>
           <div className="contents">
             <label className="text-sm" htmlFor="sunrise-source">Reset-Termin</label>
-            <Select id="sunrise-source" value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source">
+            <Select id="sunrise-source" value={form.sunrise_source} onChange={(e) => setForm({ ...form, sunrise_source: e.target.value })} data-testid="sunrise-source" className="max-w-full min-w-0">
               {RESET_MODE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value} disabled={o.value === "mars" && !ephemerisAvailable}>
                   {o.label}

@@ -303,7 +303,9 @@ def main() -> int:
             # current row: duration slot carries the interpolated "m:ss von m:ss" inside queue-progress-1
             qp = has("queue-progress-1")
             assert re.fullmatch(r"\d+:\d{2} von 3:20", qp.text), f"queue-progress-1 text: {qp.text!r}"
-            assert qp.text in lines1[2].text
+            # block 8: the fill ticks per animation frame, so compare pattern-wise (the two
+            # reads can straddle a second boundary)
+            assert re.search(r"\d+:\d{2} von 3:20", lines1[2].text), repr(lines1[2].text)
             assert " - bob" in lines1[2].text, repr(lines1[2].text)  # "{duration} - {user}"
             assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
             # non-current privileged row: plain m:ss duration, " - ", Privileged badge in the user slot
