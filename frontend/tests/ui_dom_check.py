@@ -45,6 +45,7 @@ from app.models import (  # noqa: E402
     Event,
     EventConfig,
     PlaybackDevice,
+    PlayConfirmedSecond,
     Song,
     PlayHistory,
     SpotifyAccount,
@@ -91,10 +92,18 @@ def seed() -> None:
     # B4: seeded 300px variants so the lazy backfill has nothing to do (no Spotify call in UI tests, S-03)
     db.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/t1", cover_url_300="http://img/t1-300", fetched_at=to_iso(now)))
     db.add(TrackCache(spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, cover_url="http://img/t2", cover_url_300="http://img/t2-300", fetched_at=to_iso(now)))
-    # B6: play history so the "Abspielungen je Song" chart has entries
-    for _i in range(3):
-        db.add(PlayHistory(event_id=event.id, song_id=1, spotify_track_id="t1", started_at=to_iso(now), observed_via="daemon"))
-    db.add(PlayHistory(event_id=event.id, song_id=2, spotify_track_id="t2", started_at=to_iso(now), observed_via="web_api"))
+    # B6 + E2: play history so the charts have entries; daemon-confirmed seconds make
+    # the three t1 plays full (196/200 s = 0.98 exactly at the threshold) and the t2
+    # play partial (10/180 s), so plays and partial-plays charts both render bars
+    ph1 = [PlayHistory(event_id=event.id, song_id=1, spotify_track_id="t1", started_at=to_iso(now), observed_via="daemon") for _i in range(3)]
+    ph2 = PlayHistory(event_id=event.id, song_id=2, spotify_track_id="t2", started_at=to_iso(now), observed_via="web_api")
+    db.add_all(ph1 + [ph2])
+    db.flush()
+    for _ph in ph1:
+        for _sec in range(196):
+            db.add(PlayConfirmedSecond(play_history_id=_ph.id, second=_sec))
+    for _sec in range(10):
+        db.add(PlayConfirmedSecond(play_history_id=ph2.id, second=_sec))
     db.add(SpotifyAccount(account="admin", access_token=None, refresh_token="rt", expires_at=None, authorized_at=to_iso(now), scopes="playlist-modify-public playlist-modify-private"))
     db.add(SpotifyAccount(account="playback", access_token="at", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="user-read-playback-state user-modify-playback-state"))
     db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json=_json.dumps({"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000}, "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}], "default_device": "d1"}, ensure_ascii=False), restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))
@@ -277,8 +286,15 @@ def main() -> int:
             # block 5: queue cover renders above the progress fill
             qcov_cls = has("cover-1").get_attribute("class") or ""
             assert "z-10" in qcov_cls and "relative" in qcov_cls
-            # block 7: third chart stacked below the other two
+            # block 7: third chart stacked below the other two; E2: partial plays chart below it
             assert has("chart-public-plays")
+            assert has("chart-public-partial-plays")
+            pp = driver.execute_script(
+                "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
+                "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
+                "return {playsTop: p.getBoundingClientRect().top, partialTop: q.getBoundingClientRect().top};"
+            )
+            assert pp["partialTop"] >= pp["playsTop"], "E2: partial plays chart must be below the plays chart"
             stats_card = driver.execute_script(
                 "const c = document.querySelector(\"[data-testid='chart-public-plays']\");"
                 "const u = document.querySelector(\"[data-testid='chart-public-users']\");"
@@ -309,7 +325,7 @@ def main() -> int:
             )
 
         def _assert_bars_visible(stage):
-            for tid in ("chart-public-users", "chart-public-days", "chart-public-plays"):
+            for tid in ("chart-public-users", "chart-public-days", "chart-public-plays", "chart-public-partial-plays"):
                 rects = _bar_rects(tid)
                 assert rects, f"{stage}: {tid} renders no bar rects at all"
                 bad = [r for r in rects if r["w"] <= 0 or r["h"] <= 0]
@@ -373,9 +389,10 @@ def main() -> int:
             # B6: title without position prefix; the "#n" sits in its own span before the cover
             assert lines1[0].text == "Testlied", repr(lines1[0].text)
             assert lines1[1].text == "K\u00fcnstler", repr(lines1[1].text)
-            # B6: the queue row is a bordered card; position span "#1" left of the cover, vertically centered
+            # B6: the queue row is a card; E8 (aendert D-429): no border class anymore, no shadow
             li1_cls = item1.get_attribute("class") or ""
-            assert "border" in li1_cls and "rounded-lg" in li1_cls, f"B6: queue-item-1 must be a bordered card: {li1_cls!r}"
+            assert "rounded-lg" in li1_cls and "border" not in li1_cls, f"E8: queue-item-1 must be a borderless card: {li1_cls!r}"
+            assert "shadow" not in li1_cls, f"E8: nested queue card must stay flat: {li1_cls!r}"
             pos_geo = driver.execute_script(
                 "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
                 "const pos = li.querySelector('span.shrink-0');"
@@ -387,6 +404,8 @@ def main() -> int:
             assert pos_geo["txt"] == "#1", f"B6: position span text: {pos_geo!r}"
             assert pos_geo["x"] < pos_geo["covX"], f"B6: #position must be left of the cover: {pos_geo}"
             assert abs(pos_geo["posMid"] - pos_geo["liMid"]) < 2, f"B6: position span must be vertically centered: {pos_geo}"
+            pos_cls = driver.execute_script("return document.querySelector('[data-testid=\'queue-item-1\'] span.shrink-0').className")
+            assert "w-12" in pos_cls, f"E8: position span must have a fixed width (w-12): {pos_cls!r}"
             # current row: duration slot carries the interpolated "m:ss von m:ss" inside queue-progress-1
             qp = has("queue-progress-1")
             assert re.fullmatch(r"\d+:\d{2} von 3:20", qp.text), f"queue-progress-1 text: {qp.text!r}"
@@ -436,18 +455,19 @@ def main() -> int:
                 assert geo["top"] >= geo["contentBottom"] - 1, f"C4: mobile cover must be its own row below the content: {geo}"
                 title = driver.find_element(By.CSS_SELECTOR, "nav span.font-bold")
                 ver = has("nav-version")
-                navbtn = has("nav-public")
-                assert navbtn.rect["y"] >= ver.rect["y"] + ver.rect["height"] - 1, f"C9: page buttons must be below the title block: {navbtn.rect} vs {ver.rect}"
+                # E5: logged out -> no page buttons at all (nav-public/nav-user/nav-admin gone)
+                for tid in ("nav-public", "nav-user", "nav-admin"):
+                    assert not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{tid}']"), f"E5: {tid} must not render while logged out"
                 # B7: login/logout sits in the FIRST nav row, right of the title/version block
                 login_btn = has("nav-login")
-                assert login_btn.rect["y"] < navbtn.rect["y"], f"B7: nav-login must be in the first nav row: {login_btn.rect} vs {navbtn.rect}"
+                assert login_btn.rect["y"] <= ver.rect["y"] + ver.rect["height"] + 1, f"B7: nav-login must be in the first nav row: {login_btn.rect} vs {ver.rect}"
                 assert abs(login_btn.rect["y"] + login_btn.rect["height"] / 2 - (title.rect["y"] + ver.rect["y"] + ver.rect["height"]) / 2) < 12, f"B7: nav-login must be vertically centered between the two text lines: {login_btn.rect}"
                 assert "ml-auto" in (login_btn.get_attribute("class") or ""), "B7: nav-login pinned right (ml-auto)"
                 assert title.rect["y"] <= ver.rect["y"], "title must be the first nav line"
-                # B6 at 375px: queue rows are bordered cards, "#n" before the cover, "\u00b7" separator
+                # B6 at 375px: queue rows are cards, "#n" before the cover, "\u00b7" separator; E8: no border
                 qli = has("queue-item-1")
                 qcls = qli.get_attribute("class") or ""
-                assert "border" in qcls and "rounded-lg" in qcls, f"B6: queue-item-1 card border at 375px: {qcls!r}"
+                assert "rounded-lg" in qcls and "border" not in qcls, f"E8: queue-item-1 borderless card at 375px: {qcls!r}"
                 qgeo = driver.execute_script(
                     "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
                     "const pos = li.querySelector('span.shrink-0');"
@@ -707,6 +727,16 @@ def main() -> int:
             driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playsOverride = undefined;"})
             driver.get(BACKEND_URL)
             time.sleep(1.5)
+            # E2: the partial plays chart renders with the same "#position title" labels
+            pdata = driver.execute_script(
+                "const c = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
+                "if (!c) return null;"
+                "return {ticks: Array.from(c.querySelectorAll('text')).map((t) => t.textContent).filter(Boolean),"
+                " h: c.getBoundingClientRect().height};"
+            )
+            assert pdata, "chart-public-partial-plays not rendered"
+            assert "#1 Testlied" in pdata["ticks"] and "#2 Adminsong" in pdata["ticks"], f"E2: partial chart labels: {pdata['ticks']}"
+            assert pdata["h"] >= 160, f"E2: partial chart height: {pdata['h']}"
 
         check("chart-plays-readable", c_chart_plays_readable)
 
@@ -728,12 +758,27 @@ def main() -> int:
             assert has("search-field")
             assert has("link-field")
             assert has("password-box")
-            # block 2: 32x32 cover left of the text in "Meine Songs"
+            # E6: "Meine Songs" uses the queue-card design (D-429): 48x48 cover, three
+            # text lines, position span - without the user line
+            row = has("my-song-item-1")
+            row_cls = row.get_attribute("class") or ""
+            assert "rounded-lg" in row_cls and "border" not in row_cls, f"E6: my-song row must be a queue card: {row_cls!r}"
             cov = has("my-song-cover-1")
-            assert "h-8 w-8" in (cov.get_attribute("class") or ""), cov.get_attribute("class")
+            assert "h-12 w-12" in (cov.get_attribute("class") or ""), cov.get_attribute("class")
             assert cov.get_attribute("src") == "http://img/t1"
             rect = cov.rect
-            assert abs(rect["width"] - 32) < 0.6 and abs(rect["height"] - 32) < 0.6, f"my-song cover {rect} != 32x32"
+            assert abs(rect["width"] - 48) < 0.6 and abs(rect["height"] - 48) < 0.6, f"E6: my-song cover {rect} != 48x48"
+            lines = row.find_elements(By.XPATH, "./span[contains(@class,'relative')]/div")
+            assert len(lines) == 3, f"E6: my-song card must have 3 lines: {len(lines)}"
+            assert lines[0].text == "Testlied" and lines[1].text == "K\u00fcnstler", f"E6: lines: {[l.text for l in lines]}"
+            assert re.search(r" \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}$", lines[2].text), f"E6: line 3 = duration \u00b7 timestamp, no user: {lines[2].text!r}"
+            assert "bob" not in lines[2].text, f"E6: no user line on my-songs: {lines[2].text!r}"
+            # E6: seeded daemon playback is t1 (bob's own song) -> highlighted like the public queue
+            assert has("my-song-progress-bar"), "E6: current own song must show the progress fill"
+            bar_cls = has("my-song-progress-bar").get_attribute("class") or ""
+            assert "queue-wipe-in" in bar_cls, f"E6: wipe-in animation on the current my-song: {bar_cls!r}"
+            assert "emerald" in row_cls, f"E6: current my-song row must be highlighted: {row_cls!r}"
+            assert re.fullmatch(r"\d+:\d{2} von 3:20", has("my-song-progress-1").text), f"E6: my-song-progress-1: {has('my-song-progress-1').text!r}"
 
         check("user-view", c_userview)
 
@@ -1095,8 +1140,8 @@ def main() -> int:
                 mrect = mcov.rect
                 assert abs(mrect["width"] - 48) < 0.6 and abs(mrect["height"] - 48) < 0.6, f"mobile cover-1 {mrect} != 48x48"
                 assert mcov.get_attribute("src") == "http://img/t1", mcov.get_attribute("src")
-                mpad = driver.execute_script("const el = document.querySelector(\"[data-testid='song-row-1']\"); return getComputedStyle(el).paddingTop;")
-                assert mpad == "2px", f"mobile song card padding-top: {mpad}"
+                mpad = driver.execute_script("const el = document.querySelector(\"[data-testid='song-row-1']\"); const cs = getComputedStyle(el); return [cs.paddingTop, cs.paddingLeft, cs.paddingRight, cs.paddingBottom];")
+                assert mpad == ["8px", "8px", "8px", "8px"], f"E8: mobile song card must use equal padding on every side (p-2): {mpad}"
                 # B6: mobile card = cover spanning four text lines (title, artist, duration · timestamp, user);
                 # the separate meta line under the card row is gone
                 card = driver.execute_script(
@@ -1882,10 +1927,16 @@ def main() -> int:
             assert "Logs" in by_head and "logs.audit.view" in by_head["Logs"] and "logs.backend.view" in by_head["Logs"] and "logs.daemon.view" in by_head["Logs"], f"B5: Logs group: {by_head.get('Logs')}"
             assert "Audit/Statistik" not in by_head, f"B5: group Audit/Statistik must be gone: {list(by_head)}"
             assert "Sonstige" not in by_head, f"B5: every key must be grouped, no Sonstige: {list(by_head)}"
-            # B5: audit tab sits directly next to the two log tabs
+            # E3: renamed keys live in "Nutzer" (alphabetical), device.manage + spotify.auth
+            # in "System" (alphabetical); "Budget/Gaming" and "Ger\u00e4te/Spotify" are gone
+            assert "Budget/Gaming" not in by_head and "Ger\u00e4te/Spotify" not in by_head, f"E3: old groups must be gone: {list(by_head)}"
+            assert by_head.get("Nutzer") == ["users.budget.correct", "users.edit", "users.gaming.confirm", "users.lock", "users.lockdown", "users.manage", "users.view"], f"E3: Nutzer group alphabetical: {by_head.get('Nutzer')}"
+            assert by_head.get("System") == ["device.manage", "roles.manage", "spotify.auth", "stats.view"], f"E3: System group alphabetical: {by_head.get('System')}"
+            # E5: tab order - Audit-Log, Backend-Log, Daemon-Log are the first three tabs
             tab_ids = [b.get_attribute("data-testid") for b in has("admin-tabs").find_elements(By.CSS_SELECTOR, "button")]
-            ia, ib, idm = tab_ids.index("tab-audit"), tab_ids.index("tab-logs-backend"), tab_ids.index("tab-logs-daemon")
-            assert max(ia, ib, idm) - min(ia, ib, idm) <= 2 and abs(ia - idm) <= 1, f"B5: audit tab must sit directly next to the log tabs: {tab_ids}"
+            assert tab_ids[:3] == ["tab-audit", "tab-logs-backend", "tab-logs-daemon"], f"E5: tab order must start Audit-Log, Backend-Log, Daemon-Log: {tab_ids}"
+            tabs_cls = has("admin-tabs").get_attribute("class") or ""
+            assert "justify-center" in tabs_cls, f"E5: admin tabs must be centered: {tabs_cls!r}"
 
         check("admin-roles", c_roles)
 
@@ -1932,6 +1983,108 @@ def main() -> int:
             assert "bg-neutral-800" in (has("nav-public").get_attribute("class") or "")
 
         check("nav-active-and-logout", c_nav_active_and_logout)
+
+        # --- E5: logged-in nav - page buttons present again, button row centered ---
+        def c_e5_nav_logged_in():
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            assert has("nav-public") and has("nav-user") and has("nav-admin"), "E5: page buttons must render when logged in"
+            nav_wrap_cls = driver.execute_script(
+                "const b = document.querySelector(\"[data-testid='nav-public']\"); return b.parentElement.className;"
+            )
+            assert "justify-center" in nav_wrap_cls, f"E5: nav button row must be centered: {nav_wrap_cls!r}"
+            logout = has("logout-button")
+            assert "ml-auto" in (logout.get_attribute("class") or ""), "E5: logout stays right-aligned"
+
+        check("e5-nav-logged-in-centered", c_e5_nav_logged_in)
+
+        # --- E8: top-level cards carry the 3D shadow, nested queue cards stay flat ---
+        def c_e8_card_shadows():
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            top = driver.execute_script(
+                "return Array.from(document.querySelector(\"[data-testid='public-home']\").children)"
+                ".filter((c) => c.className.includes('rounded-lg'))"
+                ".map((c) => c.className);"
+            )
+            assert top and all("shadow-md" in c and "shadow-black/40" in c for c in top), f"E8: top-level cards need shadow-md shadow-black/40: {top}"
+            nested = driver.execute_script(
+                "return Array.from(document.querySelectorAll(\"[data-testid='queue'] li\")).map((c) => c.className);"
+            )
+            assert nested and all("shadow" not in c for c in nested), f"E8: nested queue cards must stay flat: {nested}"
+
+        check("e8-card-shadows", c_e8_card_shadows)
+
+        # --- E7: monitoring chart card is an exact copy of the public charts ---
+        def _chart_tick_labels(tid):
+            return driver.execute_script(
+                "const c = document.querySelector(\"[data-testid='" + tid + "']\");"
+                "if (!c) return null;"
+                "return Array.from(c.querySelectorAll('text')).map((t) => t.textContent).filter(Boolean);"
+            )
+
+        def c_e7_monitoring_charts():
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            pub_ticks = {tid: _chart_tick_labels(tid) for tid in ("chart-public-users", "chart-public-days", "chart-public-plays", "chart-public-partial-plays")}
+            has("nav-admin").click()
+            time.sleep(0.8)
+            has("tab-monitoring").click()
+            time.sleep(1.8)
+            cards = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-charts']")
+            assert len(cards) == 1, f"E7: exactly one monitoring chart card, got {len(cards)}"
+            for tid in ("chart-monitoring-users", "chart-monitoring-days", "chart-monitoring-plays", "chart-monitoring-partial-plays"):
+                els = cards[0].find_elements(By.CSS_SELECTOR, f"[data-testid='{tid}']")
+                assert len(els) == 1, f"E7: {tid} must be inside the single chart card"
+                mon = _chart_tick_labels(tid)
+                pub = pub_ticks[tid.replace("chart-monitoring", "chart-public")]
+                assert mon == pub, f"E7: {tid} must show identical data as the public chart: {mon} vs {pub}"
+
+        check("e7-monitoring-charts", c_e7_monitoring_charts)
+
+        def c_e7_monitoring_buttons_and_checkbox():
+            # still on the monitoring tab from the previous check
+            order = driver.execute_script(
+                "const g = document.querySelector(\"[data-testid='actions-daemon']\");"
+                "const ids = ['daemon-repeat', 'daemon-client-start', 'daemon-client-restart'];"
+                "return ids.map((id) => Array.from(g.querySelectorAll('[data-testid]')).findIndex((e) => e.getAttribute('data-testid') === id));"
+            )
+            assert all(i >= 0 for i in order), f"E7: daemon buttons missing: {order}"
+            assert order[0] < order[1] < order[2], f"E7: Loop must come before Client starten/Client neu starten: {order}"
+            pos = driver.execute_script(
+                "const card = document.querySelector(\"[data-testid='monitoring-admin']\");"
+                "const els = Array.from(card.querySelectorAll('[data-testid]'));"
+                "const idx = (id) => els.findIndex((e) => e.getAttribute('data-testid') === id);"
+                "return {vol: idx('volume-control'), cb: idx('auto-disable-shuffle'), web: idx('actions-webapi'), daemon: idx('actions-daemon')};"
+            )
+            assert 0 <= pos["vol"] < pos["cb"] < pos["web"] and pos["cb"] < pos["daemon"], f"E7: checkbox must sit between the volume block and both action groups: {pos}"
+            # E7(a): desync warnings render as a list on the monitoring page
+            set_watchdog({"warnings": [
+                {"code": "playlist_desync_a", "message": "Playlist-Desync A: laufender Song nicht in der Veranstaltungs-Playlist"},
+                {"code": "playlist_desync_b", "message": "Playlist-Desync B: Song an Position 2 gespielt, erwartet Position 1"},
+            ]})
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            has("nav-admin").click()
+            time.sleep(0.8)
+            has("tab-monitoring").click()
+            time.sleep(1.5)
+            items = has("watchdog-warnings").find_elements(By.TAG_NAME, "li")
+            texts = [i.text for i in items]
+            assert len(items) == 2 and any("Desync A" in t for t in texts) and any("Desync B" in t for t in texts), f"E7: desync warnings as list: {texts}"
+            set_watchdog({"warnings": [], "current_track": "t1", "context_uri": None, "playing": True, "paused": False})
+
+        check("e7-monitoring-buttons-checkbox-warnings", c_e7_monitoring_buttons_and_checkbox)
+
+        # --- E8: user dropdowns show "Anzeigename (Benutzername)" ---
+        def c_e8_dropdown_labels():
+            has("tab-playlist").click()
+            time.sleep(1.2)
+            for sel_id in ("add-user-select", "assign-select-2"):
+                opts = [o.text for o in has(sel_id).find_elements(By.TAG_NAME, "option")]
+                assert "bob (bob)" in opts, f"E8: {sel_id} options must show 'Anzeigename (Benutzername)': {opts}"
+
+        check("e8-dropdown-labels", c_e8_dropdown_labels)
 
         driver.quit()
     finally:
