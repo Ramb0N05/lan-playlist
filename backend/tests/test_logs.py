@@ -21,9 +21,10 @@ os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-logs.db"
 import pathlib as _pl
 
 for _suffix in ("", "-wal", "-shm"):
-    _p = _pl.Path(f"/tmp/lan-playlist-test-logs.db{_suffix}")
-    if _p.exists():
-        _p.unlink()
+    for _base in ("/tmp/lan-playlist-test-logs.db", "/tmp/lan-playlist-test-logs-logs.db"):
+        _p = _pl.Path(f"{_base}{_suffix}")
+        if _p.exists():
+            _p.unlink()
 
 from app.auth.passwords import hash_password  # noqa: E402
 from app.db import Base, get_db  # noqa: E402
@@ -154,6 +155,8 @@ def test_log_store_survives_restart_on_same_db():
 
     db_mod._engine = None
     db_mod._SessionLocal = None  # simulated restart: new engine on the same DATABASE_URL file
+    logstore._log_engine = None
+    logstore._log_session_factory = None  # same for the log-store engine (own logs DB file)
     try:
         stored = logstore.daemon_logs(limit=100)
         assert [e["seq"] for e in stored] == [2, 1]  # dedup keys persisted, order kept

@@ -80,16 +80,47 @@ def _ts_epoch(ts) -> float:
     return _now_epoch()
 
 
-def _session():
-    """A session on the app engine with the log tables ensured (E1: persistent)."""
-    from ..db import get_engine, get_session_factory
+def _logs_db_url() -> str:
+    """E1: the log store lives in its own SQLite file next to the app DB
+    (app.db -> app-logs.db), so log writes never contend with an open request
+    transaction on the app database."""
+    from ..config import get_settings
 
-    engine = get_engine()
-    with engine.connect() as conn:
+    url = get_settings().database_url
+    if url.startswith("sqlite:///") and not url.endswith(":memory:"):
+        return url[: -len(".db")] + "-logs.db" if url.endswith(".db") else url + "-logs"
+    return "sqlite:////tmp/lan-playlist-logs.db"
+
+
+_log_engine = None
+_log_session_factory = None
+
+
+def _log_session():
+    """A session on the dedicated log-store engine with the tables ensured."""
+    global _log_engine, _log_session_factory
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    if _log_engine is None:
+        _log_engine = create_engine(_logs_db_url(), connect_args={"check_same_thread": False, "timeout": 30}, future=True)
+
+        @event.listens_for(_log_engine, "connect")
+        def _wal(dbapi_connection, _record):
+            cur = dbapi_connection.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.close()
+
+        _log_session_factory = sessionmaker(bind=_log_engine, autoflush=False, expire_on_commit=False)
+    with _log_engine.connect() as conn:
         for stmt in _SCHEMA:
             conn.execute(text(stmt))
         conn.commit()
-    return get_session_factory()()
+    return _log_session_factory()
+
+
+def _session():
+    return _log_session()
 
 
 def _purge_expired(db) -> None:

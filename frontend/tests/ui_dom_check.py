@@ -404,7 +404,7 @@ def main() -> int:
             assert pos_geo["txt"] == "#1", f"B6: position span text: {pos_geo!r}"
             assert pos_geo["x"] < pos_geo["covX"], f"B6: #position must be left of the cover: {pos_geo}"
             assert abs(pos_geo["posMid"] - pos_geo["liMid"]) < 2, f"B6: position span must be vertically centered: {pos_geo}"
-            pos_cls = driver.execute_script("return document.querySelector('[data-testid=\'queue-item-1\'] span.shrink-0').className")
+            pos_cls = driver.execute_script('return document.querySelector("[data-testid=\'queue-item-1\'] span.shrink-0").className')
             assert "w-12" in pos_cls, f"E8: position span must have a fixed width (w-12): {pos_cls!r}"
             # current row: duration slot carries the interpolated "m:ss von m:ss" inside queue-progress-1
             qp = has("queue-progress-1")
