@@ -18,15 +18,17 @@ interface RoleItem {
 // T2: permission checkboxes grouped by prefix with German group headings
 // B5: playlist.sync in "Playlist", stats.view in "System", logs.audit.view in "Logs";
 // the former "Audit/Statistik" group is gone - every key lives in exactly one group
+// E3: lockdown -> users.lockdown, budget.correct -> users.budget.correct,
+// gaming.confirm -> users.gaming.confirm; groups "Budget/Gaming" and
+// "Geräte/Spotify" removed; device.manage + spotify.auth moved to "System";
+// keys sorted alphabetically within each group
 const PERMISSION_GROUPS: [string, string[]][] = [
-  ["Playlist", ["playlist.view", "playlist.edit", "playlist.sync", "playlist.shuffle", "playlist.reorder"]],
-  ["Nutzer", ["users.view", "users.edit", "users.lock", "users.manage"]],
-  ["Veranstaltung", ["events.view", "events.manage"]],
-  ["Budget/Gaming", ["budget.correct", "gaming.confirm"]],
-  ["Monitoring", ["monitoring.view", "monitoring.control"]],
+  ["Playlist", ["playlist.edit", "playlist.reorder", "playlist.shuffle", "playlist.sync", "playlist.view"]],
+  ["Nutzer", ["users.budget.correct", "users.edit", "users.gaming.confirm", "users.lock", "users.lockdown", "users.manage", "users.view"]],
+  ["Veranstaltung", ["events.manage", "events.view"]],
+  ["Monitoring", ["monitoring.control", "monitoring.view"]],
   ["Logs", ["logs.audit.view", "logs.backend.view", "logs.daemon.view"]],  // D-106 + B5
-  ["Geräte/Spotify", ["device.manage", "spotify.auth"]],
-  ["System", ["roles.manage", "lockdown", "stats.view"]],  // B5: stats.view moved here
+  ["System", ["device.manage", "roles.manage", "spotify.auth", "stats.view"]],
 ];
 
 function permissionGroups(allPerms: string[]): [string, string[]][] {

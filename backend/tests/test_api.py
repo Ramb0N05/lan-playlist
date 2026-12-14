@@ -467,8 +467,8 @@ PERMISSION_CASES = [
     ("playlist.sync", "POST", "/api/admin/playlist/sync", {}),  # block 4
     ("playlist.shuffle", "POST", "/api/admin/playlist/shuffle", {}),
     ("playlist.reorder", "PUT", "/api/admin/playlist/reorder", {"song_id": "{sid}", "new_position": 1}),
-    ("budget.correct", "PUT", "/api/admin/users/{uid}/budget-correction", {"delta_sec": 60, "comment": "t2-test"}),
-    ("gaming.confirm", "POST", "/api/admin/gaming-sessions", {"user_ids": ["{uid}"]}),
+    ("users.budget.correct", "PUT", "/api/admin/users/{uid}/budget-correction", {"delta_sec": 60, "comment": "t2-test"}),
+    ("users.gaming.confirm", "POST", "/api/admin/gaming-sessions", {"user_ids": ["{uid}"]}),
     ("monitoring.view", "GET", "/api/admin/playback/status", None),
     ("monitoring.control", "POST", "/api/admin/playback/webapi/pause", {"args": {}}),
     ("logs.audit.view", "GET", "/api/admin/audit", None),  # B5: renamed from audit.view
@@ -476,7 +476,7 @@ PERMISSION_CASES = [
     ("device.manage", "GET", "/api/admin/devices", None),
     ("spotify.auth", "GET", "/api/admin/spotify/status", None),
     ("roles.manage", "GET", "/api/admin/roles", None),
-    ("lockdown", "PUT", "/api/admin/lockdown", {"enabled": False}),
+    ("users.lockdown", "PUT", "/api/admin/lockdown", {"enabled": False}),
     ("logs.backend.view", "GET", "/api/admin/logs/backend", None),  # D-106
     ("logs.daemon.view", "GET", "/api/admin/logs/daemon", None),  # D-106
 ]
@@ -564,7 +564,7 @@ def test_auth_me_returns_effective_permissions(client, seeded):
     _login(client, "pam", "pam-password-123")
     perms = client.get("/api/auth/me").json()["permissions"]
     assert perms["playlist.view"] and perms["playlist.edit"] and perms["playlist.shuffle"] and perms["playlist.reorder"]
-    assert perms["budget.correct"] and perms["gaming.confirm"]
+    assert perms["users.budget.correct"] and perms["users.gaming.confirm"]
     assert not perms["users.view"] and not perms["logs.audit.view"] and not perms["events.view"]
 
 

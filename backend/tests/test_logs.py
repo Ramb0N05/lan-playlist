@@ -468,6 +468,36 @@ def test_b5_migrate_renames_audit_view_in_stored_role_json():
     assert perms2 == perms
 
 
+def test_e3_migrate_renames_three_permission_keys_idempotent():
+    # E3: idempotent one-time migration in db._migrate - lockdown/budget.correct/
+    # gaming.confirm =true become users.lockdown/users.budget.correct/users.gaming.confirm=true
+    # unless the new key is already set in the role JSON; a second run changes nothing
+    import json as _json
+
+    from sqlalchemy import create_engine, text
+
+    from app.db import Base, _migrate
+    from app.models import Role  # noqa: F401  (register tables)
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO roles (name, display_name, permissions, is_default, is_admin_role) VALUES ('r1','R1',:p,0,0)"), {"p": _json.dumps({"lockdown": True, "budget.correct": True, "gaming.confirm": True})})
+        conn.execute(text("INSERT INTO roles (name, display_name, permissions, is_default, is_admin_role) VALUES ('r2','R2',:p,0,0)"), {"p": _json.dumps({"lockdown": True, "users.lockdown": False})})
+    _migrate(engine)
+    with engine.connect() as conn:
+        perms = {r[0]: _json.loads(r[1]) for r in conn.execute(text("SELECT name, permissions FROM roles")).all()}
+    assert perms["r1"].get("users.lockdown") is True
+    assert perms["r1"].get("users.budget.correct") is True
+    assert perms["r1"].get("users.gaming.confirm") is True
+    # already-set new key wins: no overwrite (idempotent, never downgrades)
+    assert perms["r2"].get("users.lockdown") is False, perms["r2"]
+    _migrate(engine)  # second run must be a no-op
+    with engine.connect() as conn:
+        perms2 = {r[0]: _json.loads(r[1]) for r in conn.execute(text("SELECT name, permissions FROM roles")).all()}
+    assert perms2 == perms
+
+
 def test_logs_endpoints_partial_keys(client, seeded, api_db):
     _make_role_user(api_db, "backendonly", {"logs.backend.view": True})
     assert _login(client, "backendonly", "backendonly-password-123").status_code == 200

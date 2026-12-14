@@ -55,7 +55,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"error": {"code": "unauthorized", "message": "Nicht angemeldet"}},
         )
-    if get_lockdown(db) and not user_has_permission(db, user, "lockdown"):
+    if get_lockdown(db) and not user_has_permission(db, user, "users.lockdown"):  # E3: renamed from lockdown
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"error": {"code": "lockdown", "message": "Globaler Lockdown aktiv"}},

@@ -149,12 +149,33 @@ def _migrate(engine) -> None:
             if isinstance(perms, dict) and perms.get("audit.view") and "logs.audit.view" not in perms:
                 perms["logs.audit.view"] = True
                 conn.execute(text("UPDATE roles SET permissions=:p WHERE name=:n"), {"p": _json.dumps(perms), "n": rname})
+        # E3: one-time idempotent renames - old key true -> new key true unless the
+        # new key is already set there (same pattern as D-428)
+        e3_renames = (
+            ("lockdown", "users.lockdown"),
+            ("budget.correct", "users.budget.correct"),
+            ("gaming.confirm", "users.gaming.confirm"),
+        )
+        for rname, rperms in conn.execute(text("SELECT name, permissions FROM roles")).all():
+            try:
+                perms = _json.loads(rperms or "{}")
+            except Exception:
+                continue
+            if not isinstance(perms, dict):
+                continue
+            changed = False
+            for old_key, new_key in e3_renames:
+                if perms.get(old_key) and new_key not in perms:
+                    perms[new_key] = True
+                    changed = True
+            if changed:
+                conn.execute(text("UPDATE roles SET permissions=:p WHERE name=:n"), {"p": _json.dumps(perms), "n": rname})
         # seed built-in roles
         from .models import ALL_PERMISSIONS
 
         builtin = [
             ("admin", "Admin", ALL_PERMISSIONS, 0, 1),
-            ("playlist_manager", "Playlist-Manager", {p: True for p in ["playlist.edit", "budget.correct", "gaming.confirm"]}, 0, 0),
+            ("playlist_manager", "Playlist-Manager", {p: True for p in ["playlist.edit", "users.budget.correct", "users.gaming.confirm"]}, 0, 0),  # E3: renamed keys
             ("user", "Nutzer", {}, 1, 0),
         ]
         for name, dn, perms, is_default, is_admin in builtin:

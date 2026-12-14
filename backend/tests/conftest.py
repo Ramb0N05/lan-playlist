@@ -62,7 +62,7 @@ def seed_roles(session):
     session.add(Role(name="admin", display_name="Admin", permissions=_json.dumps(ALL_PERMISSIONS), is_default=0, is_admin_role=1))
     # T2: playlist_manager keeps every previously allowed action (playlist view/edit/
     # shuffle/reorder, budget correction, gaming confirmation)
-    session.add(Role(name="playlist_manager", display_name="Playlist-Manager", permissions=_json.dumps({p: True for p in ["playlist.view", "playlist.edit", "playlist.shuffle", "playlist.reorder", "budget.correct", "gaming.confirm"]}), is_default=0, is_admin_role=0))
+    session.add(Role(name="playlist_manager", display_name="Playlist-Manager", permissions=_json.dumps({p: True for p in ["playlist.view", "playlist.edit", "playlist.shuffle", "playlist.reorder", "users.budget.correct", "users.gaming.confirm"]}), is_default=0, is_admin_role=0))
     session.add(Role(name="user", display_name="Nutzer", permissions="{}", is_default=1, is_admin_role=0))
     session.commit()
 

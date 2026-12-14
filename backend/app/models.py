@@ -69,15 +69,15 @@ PERMISSIONS = [
     "playlist.sync",  # block 4: dedicated permission for POST /api/admin/playlist/sync
     "playlist.shuffle",
     "playlist.reorder",
-    "budget.correct",
-    "gaming.confirm",
+    "users.budget.correct",  # E3: renamed from budget.correct
+    "users.gaming.confirm",  # E3: renamed from gaming.confirm
     "monitoring.view",
     "monitoring.control",
     "stats.view",
     "device.manage",
     "spotify.auth",
     "roles.manage",
-    "lockdown",
+    "users.lockdown",  # E3: renamed from lockdown
     "logs.audit.view",  # B5: renamed from audit.view; guards GET /api/admin/audit + POST revert
     "logs.backend.view",  # D-106: replaces audit.view on GET /api/admin/logs/backend
     "logs.daemon.view",  # D-106: replaces audit.view on GET /api/admin/logs/daemon

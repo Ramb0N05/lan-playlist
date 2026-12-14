@@ -129,7 +129,7 @@ def set_login_disabled(user_id: int, payload: LoginDisabledRequest, db: Session 
 
 
 @router.put("/lockdown")
-def set_lockdown(payload: LockdownRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("lockdown"))):
+def set_lockdown(payload: LockdownRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("users.lockdown"))):  # E3: renamed from lockdown
     row = db.get(AppSetting, "global_lockdown")
     if row is None:
         row = AppSetting(key="global_lockdown", value="1" if payload.enabled else "0")
@@ -142,7 +142,7 @@ def set_lockdown(payload: LockdownRequest, db: Session = Depends(get_db), admin:
 
 
 @router.put("/users/{user_id}/budget-correction")
-def budget_correction(user_id: int, payload: BudgetCorrectionRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("budget.correct"))):
+def budget_correction(user_id: int, payload: BudgetCorrectionRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("users.budget.correct"))):  # E3: renamed from budget.correct
     target = db.get(User, user_id)
     if target is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Nutzer nicht gefunden"}})
@@ -168,7 +168,7 @@ def budget_correction(user_id: int, payload: BudgetCorrectionRequest, db: Sessio
 
 
 @router.post("/gaming-sessions")
-def confirm_gaming_session(payload: GamingSessionRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("gaming.confirm"))):
+def confirm_gaming_session(payload: GamingSessionRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("users.gaming.confirm"))):  # E3: renamed from gaming.confirm
     event = _active_event(db)
     if event is None:
         raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
