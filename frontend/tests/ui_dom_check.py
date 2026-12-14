@@ -2020,6 +2020,36 @@ def main() -> int:
 
         check("e5-nav-logged-in-centered", c_e5_nav_logged_in)
 
+
+        # --- E8: top-level cards carry the 3D shadow, nested queue cards stay flat ---
+        def _wait_for(testid, timeout=8):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                els = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']")
+                if els:
+                    return els[0]
+                time.sleep(0.25)
+            raise AssertionError(f"element not found within {timeout}s: {testid}")
+
+        def c_e8_card_shadows():
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            _wait_for("nav-public").click()  # back to the public home (view persists in localStorage)
+            _wait_for("public-home")
+            time.sleep(0.5)
+            top = driver.execute_script(
+                "return Array.from(document.querySelector(\"[data-testid='public-home']\").children)"
+                ".filter((c) => c.className.includes('rounded-lg'))"
+                ".map((c) => c.className);"
+            )
+            assert top and all("shadow-md" in c and "shadow-black/40" in c for c in top), f"E8: top-level cards need shadow-md shadow-black/40: {top}"
+            nested = driver.execute_script(
+                "return Array.from(document.querySelectorAll(\"[data-testid='queue'] li\")).map((c) => c.className);"
+            )
+            assert nested and all("shadow" not in c for c in nested), f"E8: nested queue cards must stay flat: {nested}"
+
+        check("e8-card-shadows", c_e8_card_shadows)
+
         # --- D-440/D-442: nav grid centering at desktop AND mobile widths, uniform max-w-5xl ---
         def c_d440_nav_centering_and_width():
             driver.get(BACKEND_URL)
@@ -2100,35 +2130,6 @@ def main() -> int:
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
 
         check("d443-reset-label-matches-dropdown", c_d443_reset_label_matches_dropdown)
-
-        # --- E8: top-level cards carry the 3D shadow, nested queue cards stay flat ---
-        def _wait_for(testid, timeout=8):
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                els = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']")
-                if els:
-                    return els[0]
-                time.sleep(0.25)
-            raise AssertionError(f"element not found within {timeout}s: {testid}")
-
-        def c_e8_card_shadows():
-            driver.get(BACKEND_URL)
-            time.sleep(1.2)
-            _wait_for("nav-public").click()  # back to the public home (view persists in localStorage)
-            _wait_for("public-home")
-            time.sleep(0.5)
-            top = driver.execute_script(
-                "return Array.from(document.querySelector(\"[data-testid='public-home']\").children)"
-                ".filter((c) => c.className.includes('rounded-lg'))"
-                ".map((c) => c.className);"
-            )
-            assert top and all("shadow-md" in c and "shadow-black/40" in c for c in top), f"E8: top-level cards need shadow-md shadow-black/40: {top}"
-            nested = driver.execute_script(
-                "return Array.from(document.querySelectorAll(\"[data-testid='queue'] li\")).map((c) => c.className);"
-            )
-            assert nested and all("shadow" not in c for c in nested), f"E8: nested queue cards must stay flat: {nested}"
-
-        check("e8-card-shadows", c_e8_card_shadows)
 
         # --- E7: monitoring chart card is an exact copy of the public charts ---
         def _chart_tick_labels(tid):
