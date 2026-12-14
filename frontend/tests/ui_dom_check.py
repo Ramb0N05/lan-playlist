@@ -82,8 +82,8 @@ def seed() -> None:
     )
     db.add(event)
     db.commit()
-    db.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8, bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=1, gaming_required=1, budget_reset_mode="additive", sunrise_source="api"))
-    db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(now + timedelta(hours=5)), source="api"))
+    db.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8, bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=1, gaming_required=1, budget_reset_mode="additive", sunrise_source="sunrise"))
+    db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(now + timedelta(hours=5)), source="sunrise"))
     db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=1))
     # MOD-387: privileged second row (assign button) + cache rows so the covers render
     db.add(Song(event_id=event.id, spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2))
