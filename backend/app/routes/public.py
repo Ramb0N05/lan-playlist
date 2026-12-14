@@ -177,21 +177,20 @@ def public_stats_charts(db: Session = Depends(get_db)):
         payload = json.loads(a.payload_json)
         if payload.get("event_id") == event.id:
             adds[a.ts[:10]] += 1
-    # block 7: plays per song from PlayHistory (one row per playback start / track change)
+    # block 7 + C2: plays per song from PlayHistory (one row per playback start /
+    # track change); EVERY song of the active event is listed, plays=0 included,
+    # sorted by plays descending then playlist position ascending (no cap)
     from ..services.playlist import song_display_fields
 
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
-    song_by_id = {s.id: s for s in songs}
     plays = Counter()
     for ph in db.execute(select(PlayHistory).where(PlayHistory.event_id == event.id)).scalars().all():
         plays[ph.song_id] += 1
+    ordered = sorted(songs, key=lambda s: (-plays.get(s.id, 0), s.position_in_playlist, s.id))
     plays_per_song = []
-    for song_id, count in plays.most_common(10):
-        song = song_by_id.get(song_id)
-        if song is None:
-            continue
+    for song in ordered:
         title, _, _ = song_display_fields(song, caches.get(song.spotify_track_id))
-        plays_per_song.append({"title": title, "plays": count})
+        plays_per_song.append({"title": title, "plays": plays.get(song.id, 0)})
     return {
         "per_user": [{"name": n, "songs": c, "minutes": minutes.get(n, 0)} for n, c in per_user.most_common()],
         "adds_per_day": [{"day": d, "count": c} for d, c in sorted(adds.items())],

@@ -549,3 +549,22 @@ def test_plays_per_song_counts_each_playback_start(db, event):
     charts = public_stats_charts(db)
     plays = {p["title"]: p["plays"] for p in charts["plays_per_song"]}
     assert plays == {"Song tA": 2, "Song tB": 1}, plays
+
+
+def test_c2_plays_per_song_lists_every_song_with_zero_plays(db, event):
+    """C2: no cap anymore - every song of the active event appears (0 plays included),
+    sorted by plays descending, then playlist position ascending."""
+    from app.routes.public import public_stats_charts
+
+    sA = _add_song_row(db, event, "tA", 1)
+    sB = _add_song_row(db, event, "tB", 2)
+    sC = _add_song_row(db, event, "tC", 3)
+    sD = _add_song_row(db, event, "tD", 4)
+    now = to_iso(datetime.now(timezone.utc))
+    db.add(PlayHistory(event_id=event.id, song_id=sB.id, spotify_track_id="tB", started_at=now, observed_via="daemon"))
+    db.add(PlayHistory(event_id=event.id, song_id=sD.id, spotify_track_id="tD", started_at=now, observed_via="web_api"))
+    db.add(PlayHistory(event_id=event.id, song_id=sD.id, spotify_track_id="tD", started_at=now, observed_via="daemon"))
+    db.commit()
+    entries = public_stats_charts(db)["plays_per_song"]
+    assert [e["title"] for e in entries] == ["Song tD", "Song tB", "Song tA", "Song tC"], entries
+    assert [e["plays"] for e in entries] == [2, 1, 0, 0], entries
