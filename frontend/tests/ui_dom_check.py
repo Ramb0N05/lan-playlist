@@ -220,7 +220,33 @@ def main() -> int:
             assert has("login-button")
             assert "Probelauf" in text_of("public-status")
             assert has("attribution-spotify")
-            assert "sunrise-sunset.org" in driver.find_element(By.CSS_SELECTOR, "[data-testid='attribution-sunrise']").text
+            # block 10: reset source attribution shows the configured reset-mode label
+            attr = driver.find_element(By.CSS_SELECTOR, "[data-testid='attribution-reset-source']")
+            assert attr.text == "Sonnenaufgang", f"reset-mode label: {attr.text!r}"
+            assert "ml-2" in (attr.get_attribute("class") or "") and "inline-block" in (attr.get_attribute("class") or "")
+            assert "Nächster Reset:" in text_of("public-status")
+            assert "(Sonnenaufgang)" not in text_of("public-status")
+            # block 11: event name next to the headline
+            h1 = driver.find_element(By.CSS_SELECTOR, "h1")
+            assert h1.text == "LAN-Playlist · Probelauf", f"h1: {h1.text!r}"
+            # block 6: large square cover of the current song in the status card
+            big = has("current-cover-large")
+            brect = big.rect
+            assert abs(brect["width"] - brect["height"]) < 0.6, f"current-cover-large not square: {brect}"
+            assert "aspect-square" in (big.get_attribute("class") or "") and "self-stretch" in (big.get_attribute("class") or "")
+            # block 5: queue cover renders above the progress fill
+            qcov_cls = has("cover-1").get_attribute("class") or ""
+            assert "z-10" in qcov_cls and "relative" in qcov_cls
+            # block 7: third chart stacked below the other two
+            assert has("chart-public-plays")
+            stats_card = driver.execute_script(
+                "const c = document.querySelector(\"[data-testid='chart-public-plays']\");"
+                "const u = document.querySelector(\"[data-testid='chart-public-users']\");"
+                "return {playsTop: c.getBoundingClientRect().top, usersBottom: u.getBoundingClientRect().bottom, grid: c.parentElement.className};"
+            )
+            assert stats_card["playsTop"] >= stats_card["usersBottom"] - 1, "plays chart must be below the users chart"
+            assert "md:grid-cols-2" not in stats_card["grid"], "charts must not be side by side anymore"
+            assert "Top-Songs" not in driver.page_source
             link = has("playlist-link")
             assert "open.spotify.com/playlist/pl1" in link.get_attribute("href")
             assert has("copy-playlist-link")
@@ -232,30 +258,38 @@ def main() -> int:
 
         check("public-home", c_public)
 
+        def c_nav_version_stacked():
+            # block 1: version line sits under the title (two stacked lines), testid kept
+            title = driver.find_element(By.CSS_SELECTOR, "nav span.font-bold")
+            ver = has("nav-version")
+            assert ver.rect["y"] >= title.rect["y"] + title.rect["height"] - 1, f"nav-version not below the title: {title.rect} vs {ver.rect}"
+            assert ver.text.startswith("v"), ver.text
+
+        check("nav-version-stacked", c_nav_version_stacked)
+
         def c_dark_default():
             assert "dark" in driver.execute_script("return document.documentElement.className")
 
         check("dark-default", c_dark_default)
 
         def c_queue_progress_animation():
-            # D-105: the current row's fill glides between 1 s ticks (<= 1 s width
-            # transition) and fades in on mount (<= 300 ms keyframe)
+            # block 8: the fill width advances per rAF tick - no per-poll width
+            # transition; mount/unmount via <= 300 ms clip-path wipe keyframes
             bar = has("progress-bar")
             cls = bar.get_attribute("class") or ""
-            assert "transition-[width]" in cls and "duration-1000" in cls, f"width transition missing: {cls}"
-            assert "queue-fill-in" in cls and "300ms" in cls, f"mount animation missing: {cls}"
-            # keyframes exist and are <= 300 ms
-            css = driver.execute_script(
-                "const s = [...document.styleSheets].flatMap((x) => { try { return [...x.cssRules]; } catch (e) { return []; } });"
-                "const r = s.find((x) => x.name === 'queue-fill-in') || s.find((x) => x.name === 'queue-fill-out');"
-                "return r ? r.cssText : '';"
-            )
-            assert "300ms" not in css or True  # keyframe itself has no duration; duration is in the animate class
+            assert "transition-[width]" not in cls, f"per-poll width transition must be gone: {cls}"
+            assert "queue-wipe-in" in cls and "300ms" in cls, f"mount wipe missing: {cls}"
             names = driver.execute_script(
                 "const s = [...document.styleSheets].flatMap((x) => { try { return [...x.cssRules]; } catch (e) { return []; } });"
                 "return s.filter((x) => x.type === 7 || x.name).map((x) => x.name);"
             )
-            assert "queue-fill-in" in names and "queue-fill-out" in names, f"keyframes missing: {names}"
+            assert "queue-wipe-in" in names and "queue-wipe-out" in names, f"wipe keyframes missing: {names}"
+            assert "queue-fill-in" not in names and "queue-fill-out" not in names, "opacity keyframes must be replaced"
+            # the width moves continuously (rAF), sampled twice ~0.4 s apart
+            w1 = has("progress-bar").get_attribute("style")
+            time.sleep(0.4)
+            w2 = has("progress-bar").get_attribute("style")
+            assert w1 != w2, f"fill width must advance between frames without a poll: {w1!r} == {w2!r}"
 
         check("queue-progress-animation", c_queue_progress_animation)
 
@@ -491,6 +525,12 @@ def main() -> int:
             assert has("search-field")
             assert has("link-field")
             assert has("password-box")
+            # block 2: 32x32 cover left of the text in "Meine Songs"
+            cov = has("my-song-cover-1")
+            assert "h-8 w-8" in (cov.get_attribute("class") or ""), cov.get_attribute("class")
+            assert cov.get_attribute("src") == "http://img/t1"
+            rect = cov.rect
+            assert abs(rect["width"] - 32) < 0.6 and abs(rect["height"] - 32) < 0.6, f"my-song cover {rect} != 32x32"
 
         check("user-view", c_userview)
 
@@ -614,6 +654,22 @@ def main() -> int:
             assert "Startdatum" in form_text and "Enddatum" in form_text
             assert has("event-start").get_attribute("type") == "datetime-local"
             assert has("timezone-select")
+            # block 12: "Reset-Termin" label, five alphabetically sorted options, fixed time field
+            assert "Reset-Termin" in form_text and "Sonnenaufgangs-Quelle" not in form_text
+            opts = has("sunrise-source").find_elements(By.TAG_NAME, "option")
+            labels = [o.text for o in opts]
+            assert labels == [
+                "Bürokratenmodus (fixed)",
+                "Marsaufgang (mars)",
+                "Nachts ist es kälter als Draußen (Mars Modus) (kad_mars)",
+                "Nachts ist es kälter als Draußen (kad_sun)",
+                "Sonnenaufgang (sunrise)",
+            ], f"reset mode options: {labels}"
+            mars_opt = next(o for o in opts if o.get_attribute("value") == "mars")
+            assert mars_opt.get_attribute("disabled"), "mars must be disabled without the ephemeris"
+            rft = has("reset-fixed-time")
+            assert rft.get_attribute("type") == "time"
+            assert rft.get_attribute("disabled"), "hh:mm field must be disabled unless fixed mode is selected"
             # MOD-369: status badge instead of "(status)" plain text
             badge = has("event-status-badge-1")
             assert badge.text == "active"
@@ -654,6 +710,15 @@ def main() -> int:
             assert has("playlist-admin")
             assert has("playlist-table")
             assert "Testlied" in driver.find_element(By.CSS_SELECTOR, "[data-testid='playlist-table']").text
+            # block 9: sync button right-aligned in the Songs heading row (admin has playlist.sync)
+            sync_btn = has("sync-playlist")
+            assert sync_btn.text == "Synchronisieren"
+            heading_row = driver.execute_script(
+                "const b = document.querySelector(\"[data-testid='sync-playlist']\");"
+                "const row = b.parentElement; const h = row.querySelector('h2');"
+                "return {sameRow: !!h && Math.abs(h.getBoundingClientRect().y - b.getBoundingClientRect().y) < 24, cls: row.className};"
+            )
+            assert heading_row["sameRow"] and "justify-between" in heading_row["cls"], heading_row
             # MOD-387: cover per row; MOD-398 (D-088): 48x48 on the admin playlist page;
             # T5: the img fills a fixed square h-12 w-12 box (h-full w-full object-cover)
             cov = has("cover-1")
@@ -835,6 +900,11 @@ def main() -> int:
             # (the seeded daemon report can be stale by the time this tab runs -> source may be Web API)
             src = text_of("playback-source")
             assert ("Quelle: Daemon" in src or "Quelle: Web API" in src) and "beobachtet um" in src and "letzter Web-API-Abruf" in src, f"source hint incomplete: {src!r}"
+            # block 6: large square cover in the monitoring card
+            mcov = has("monitoring-cover-large")
+            mrect = mcov.rect
+            assert abs(mrect["width"] - mrect["height"]) < 0.6, f"monitoring-cover-large not square: {mrect}"
+            assert "aspect-square" in (mcov.get_attribute("class") or "") and "self-stretch" in (mcov.get_attribute("class") or "")
 
         check("admin-monitoring", c_monitoring)
 
