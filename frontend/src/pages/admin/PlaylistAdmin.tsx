@@ -162,12 +162,10 @@ export function PlaylistAdmin() {
     <div className="text-xs text-neutral-400">({s.added_at ? new Date(s.added_at).toLocaleString("de-DE") : "\u2013"})</div>
   );
 
-  const addedBy = (s: AdminSong) =>
+  // B6: the user + role badge alone (mobile card line 4); the table cell adds the timestamp line
+  const addedByBadge = (s: AdminSong) =>
     s.privileged ? (
-      <>
-        privileged
-        {addedAtLine(s)}
-      </>
+      <>privileged</>
     ) : (
       <>
         {s.added_by}
@@ -176,9 +174,15 @@ export function PlaylistAdmin() {
             {s.added_by_role_display_name ?? s.added_by_role}
           </span>
         )}
-        {addedAtLine(s)}
       </>
     );
+
+  const addedBy = (s: AdminSong) => (
+    <>
+      {addedByBadge(s)}
+      {addedAtLine(s)}
+    </>
+  );
 
   // C8/C11: cover is always exactly 48x48 (h-12 w-12) from the 64x64 source (cover_url),
   // identical in table rows and mobile cards; no dynamic sizing on this page
@@ -287,16 +291,18 @@ export function PlaylistAdmin() {
           <div className="space-y-2" data-testid="playlist-cards">
             {p?.songs?.map((s) => (
               <div key={s.id} className="space-y-1 rounded-lg border border-neutral-800 px-2 py-0.5" data-testid={`song-row-${s.id}`}>
+                {/* B6: cover spans all text lines; duration + timestamp + user are own lines under the artist */}
                 <div className="flex items-center gap-2">
-                  <span className="shrink-0 text-neutral-400">#{s.position}</span>
+                  <span className="shrink-0 self-center text-neutral-400">#{s.position}</span>
                   {cover(s)}
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{s.title}</div>
                     <div className="truncate text-sm text-neutral-400">{s.artist}</div>
+                    <div className="text-xs text-neutral-400">
+                      {formatDuration(s.duration_ms)} · {s.added_at ? new Date(s.added_at).toLocaleString("de-DE") : "–"}
+                    </div>
+                    <div className="text-xs text-neutral-400">{addedByBadge(s)}</div>
                   </div>
-                </div>
-                <div className="text-xs text-neutral-400">
-                  {formatDuration(s.duration_ms)} · Hinzugefügt von: {addedBy(s)}
                 </div>
                 {/* MOD-395 (D-085): actions stay on one line; T5 adds the wrapper testid for both variants */}
                 <div className="flex flex-wrap items-center gap-2" data-testid={`actions-${s.id}`}>

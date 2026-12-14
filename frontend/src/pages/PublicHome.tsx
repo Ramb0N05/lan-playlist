@@ -165,7 +165,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 <li
                   key={q.position}
                   data-testid={`queue-item-${q.position}`}
-                  className={`relative flex items-center gap-2 overflow-hidden rounded px-2 py-1 ${
+                  // B6: every queue row is its own card (border like the mobile admin cards)
+                  className={`relative flex items-center gap-2 overflow-hidden rounded-lg border border-neutral-800 px-2 py-1 ${
                     isCurrent ? "font-semibold text-emerald-300" : ""
                   }`}
                 >
@@ -184,6 +185,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                       aria-hidden="true"
                     />
                   )}
+                  {/* B6: position number always vertically centered in front of the cover */}
+                  <span className="relative z-10 shrink-0 self-center text-neutral-400">#{q.position}</span>
                   {q.cover_url && (
                     // MOD-398 (D-088): queue covers on the public page are 48x48 (h-12 w-12);
                     // block 5: relative + z-10 so the cover renders above the progress fill
@@ -192,7 +195,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   {/* D-108: three text lines next to the cover (cover spans all lines);
                       all three lines always render so row heights stay stable */}
                   <span className="relative min-w-0 flex-1">
-                    <div>{q.position}. {q.title}</div>
+                    <div>{q.title}</div>
                     <div>{q.artist}</div>
                     <div>
                       {isCurrent ? (
@@ -203,10 +206,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                       ) : (
                         formatDuration(q.duration_ms)
                       )}
-                      {" - "}
+                      {" · "}
                       {/* B1: add timestamp between duration and user (de-DE locale, e.g. "14.12.2026, 06:39") */}
                       {q.added_at ? new Date(q.added_at).toLocaleString("de-DE") : ""}
-                      {" - "}
+                      {" · "}
                       {q.privileged ? (
                         <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
                           Privileged
