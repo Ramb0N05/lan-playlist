@@ -90,7 +90,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <nav className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2">
+      {/* C9: below md the title/version block is the first row and all nav buttons
+          share a new row underneath; from md on everything stays in one line */}
+      <nav className="flex flex-col gap-2 border-b border-neutral-800 px-4 py-2 md:flex-row md:flex-wrap md:items-center">
         {/* block 1: title and version stacked in two lines */}
         <div className="flex flex-col">
           {/* B10: title at ~1.1rem */}
@@ -100,16 +102,19 @@ export default function App() {
             v{APP_VERSION} · API v{status.data?.server_version ?? "?"}
           </span>
         </div>
-        {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
-        <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
-        {role && <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
-        {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
-        {role ? (
-          // T9: logout pinned to the far right with the soft danger look
-          <Button variant="dangerSoft" onClick={() => logout.mutate()} testId="logout-button" className="ml-auto">Abmelden</Button>
-        ) : (
-          <Button onClick={() => setShowLogin(true)} testId="nav-login" className="ml-auto">Anmelden</Button>
-        )}
+        {/* C9: md:contents dissolves this wrapper into the nav row from md on */}
+        <div className="flex flex-wrap items-center gap-2 md:contents">
+          {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
+          <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
+          {role && <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
+          {canAdmin && <Button variant={effectiveView === "admin" ? "primary" : "ghost"} onClick={() => setView("admin")} testId="nav-admin">Admin</Button>}
+          {role ? (
+            // T9: logout pinned to the far right with the soft danger look
+            <Button variant="dangerSoft" onClick={() => logout.mutate()} testId="logout-button" className="ml-auto">Abmelden</Button>
+          ) : (
+            <Button onClick={() => setShowLogin(true)} testId="nav-login" className="ml-auto">Anmelden</Button>
+          )}
+        </div>
       </nav>
 
       {showLogin && (

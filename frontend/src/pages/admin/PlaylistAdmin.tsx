@@ -129,6 +129,9 @@ export function PlaylistAdmin() {
             value={assignUser[s.id] ?? ""}
             onChange={(e) => setAssignUser({ ...assignUser, [s.id]: e.target.value })}
             data-testid={`assign-select-${s.id}`}
+            // C10: below md the dropdown keeps a narrow, content-based width (capped in
+            // vw) so the action buttons and the dropdown fit on one line
+            className="max-w-[42vw] md:max-w-none"
           >
             <option value="">Nutzer zuordnen…</option>
             {users.data?.users?.map((u) => (
