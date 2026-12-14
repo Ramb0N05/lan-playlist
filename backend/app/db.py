@@ -72,6 +72,10 @@ def _migrate(engine) -> None:
         tc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
         if "cover_url_300" not in tc_cols:
             conn.execute(text("ALTER TABLE track_cache ADD COLUMN cover_url_300 TEXT"))
+        # D-450: persisted quota cooldowns (new table; create_all covers fresh DBs, this
+        # guard covers existing ones - same idempotent pattern as the column adds above)
+        if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='quota_cooldowns'")).scalar():
+            conn.execute(text("CREATE TABLE quota_cooldowns (family TEXT PRIMARY KEY, expires_at REAL NOT NULL)"))
         # block 12: reset modes replace the old sunrise sources; SQLite enforces CHECK
         # constraints on insert, so the constrained tables are rebuilt with data copy
         cfg_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='event_config'")).scalar()

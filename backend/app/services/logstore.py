@@ -252,3 +252,27 @@ def reset() -> None:
             db.commit()
     finally:
         db.close()
+
+
+def clear_backend_logs() -> int:
+    """D-451: delete ALL backend log entries (admin action "Leeren"). Returns the count."""
+    db = _session()
+    try:
+        with _lock:
+            result = db.execute(text("DELETE FROM backend_log_entries"))
+            db.commit()
+            return result.rowcount or 0
+    finally:
+        db.close()
+
+
+def clear_daemon_logs() -> int:
+    """D-451: delete ALL daemon log entries (admin action "Leeren"). Returns the count."""
+    db = _session()
+    try:
+        with _lock:
+            result = db.execute(text("DELETE FROM daemon_log_entries"))
+            db.commit()
+            return result.rowcount or 0
+    finally:
+        db.close()

@@ -4,6 +4,8 @@
 // MOD-379: per tab two export buttons in the filter row (client-side only): the currently
 // loaded entries (active filters respected) as .log or JSON file download.
 import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { LogEntry } from "../../api/types";
 import { Button, Card, Input, Select } from "../../components/ui";
@@ -27,6 +29,12 @@ function levelClass(level: string): string {
 }
 
 export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
+  const queryClient = useQueryClient();
+  // D-451: "Leeren" deletes all entries of this store (confirm first), then refetch
+  const clearLogs = useMutation({
+    mutationFn: () => api.del(`/api/admin/logs/${source}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin-logs"] }),
+  });
   const [level, setLevel] = useState("");
   const [loggerFilter, setLoggerFilter] = useState("");
   const [textFilter, setTextFilter] = useState("");
@@ -80,6 +88,16 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
           </Button>
           <Button variant="ghost" onClick={exportJson} testId={`export-json-${source}`}>
             Als JSON exportieren
+          </Button>
+          {/* D-451: "Leeren" deletes all entries of this log store, with confirmation */}
+          <Button
+            variant="dangerSoft"
+            onClick={() => {
+              if (window.confirm(`${title} wirklich vollständig leeren? Alle Einträge werden gelöscht.`)) clearLogs.mutate();
+            }}
+            testId={`clear-log-${source}`}
+          >
+            Leeren
           </Button>
         </div>
         <ul className="space-y-1 text-sm" data-testid={`log-list-${source}`}>

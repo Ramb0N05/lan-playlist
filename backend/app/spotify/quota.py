@@ -15,7 +15,10 @@ conservative in-app approximation only, not an official mapping.
 
 from __future__ import annotations
 
+import logging
 import time
+
+logger = logging.getLogger(__name__)
 
 FAMILY_SEARCH = "search"
 FAMILY_PLAYLISTS = "playlists"
@@ -45,7 +48,12 @@ def endpoint_family(path: str) -> str:
 
 
 class QuotaCooldownStore:
-    """Process-wide store of per-family cooldown expiry timestamps (epoch seconds)."""
+    """Process-wide store of per-family cooldown expiry timestamps (epoch seconds).
+
+    D-450: mark() additionally persists the cooldown into the app DB (table
+    quota_cooldowns, fire-and-forget); load_persisted() restores them into a
+    store at process start, so a QUOTA_EXCEEDED cooldown survives a container
+    restart and keeps raising QuotaActiveError without any network call."""
 
     def __init__(self) -> None:
         self._expiry: dict[str, float] = {}
@@ -53,7 +61,9 @@ class QuotaCooldownStore:
     def mark(self, family: str, seconds: float, now: float | None = None) -> None:
         """Record a cooldown for `family` that expires `seconds` from `now`."""
         now = time.time() if now is None else now
-        self._expiry[family] = now + max(0.0, float(seconds))
+        expiry = now + max(0.0, float(seconds))
+        self._expiry[family] = expiry
+        persist_mark(family, expiry)  # D-450: fire-and-forget, never affects the request
 
     def remaining(self, family: str, now: float | None = None) -> float | None:
         """Seconds left on the cooldown of `family`, or None when no cooldown is active."""
@@ -69,6 +79,69 @@ class QuotaCooldownStore:
 
     def reset(self) -> None:
         self._expiry.clear()
+
+
+# D-450: injectable session factory for tests (None -> the app's global factory)
+_session_factory = None
+
+
+def _db_session():
+    if _session_factory is not None:
+        return _session_factory()
+    from ..db import get_session_factory
+
+    return get_session_factory()()
+
+
+def persist_mark(family: str, expires_at: float) -> None:
+    """D-450: write one cooldown row into the app DB (upsert by family).
+
+    Fire-and-forget: any error is logged and has no effect on the caller."""
+    try:
+        from ..models import QuotaCooldown
+
+        db = _db_session()
+        try:
+            row = db.get(QuotaCooldown, family)
+            if row is None:
+                db.add(QuotaCooldown(family=family, expires_at=expires_at))
+            else:
+                row.expires_at = expires_at
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        logger.warning("could not persist quota cooldown for family %s", family, exc_info=True)
+
+
+def load_persisted(store: "QuotaCooldownStore | None" = None, now: float | None = None) -> int:
+    """D-450: load all non-expired persisted cooldowns into `store` (default: the
+    process-wide store) and delete expired rows. Returns the number loaded.
+    Called once at process start (main lifespan); never raises."""
+    store = store or cooldowns
+    now = time.time() if now is None else now
+    try:
+        from sqlalchemy import select
+
+        from ..models import QuotaCooldown
+
+        db = _db_session()
+        try:
+            rows = db.execute(select(QuotaCooldown)).scalars().all()
+            loaded = 0
+            for row in rows:
+                if row.expires_at > now:
+                    store._expiry[row.family] = row.expires_at
+                    loaded += 1
+                else:
+                    db.delete(row)  # expired: remove
+            db.commit()
+            return loaded
+        finally:
+            db.close()
+    except Exception:
+        logger.warning("could not load persisted quota cooldowns", exc_info=True)
+        return 0
 
 
 # process-wide store shared by all SpotifyClient instances

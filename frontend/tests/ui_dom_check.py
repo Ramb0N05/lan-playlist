@@ -1710,7 +1710,8 @@ def main() -> int:
             filter_ids = [e.get_attribute("data-testid") for e in has("log-filters-backend").find_elements(By.CSS_SELECTOR, "[data-testid]")]
             assert "export-log-backend" not in filter_ids and "export-json-backend" not in filter_ids, filter_ids
             export_ids = [e.get_attribute("data-testid") for e in has("log-exports-backend").find_elements(By.CSS_SELECTOR, "[data-testid]")]
-            assert export_ids == ["export-log-backend", "export-json-backend"], export_ids
+            # D-451: the "Leeren" button lives in the same row as the exports
+            assert export_ids == ["export-log-backend", "export-json-backend", "clear-log-backend"], export_ids
 
         check("admin-backend-log", c_backend_log)
 
@@ -1733,7 +1734,7 @@ def main() -> int:
             filter_ids = [e.get_attribute("data-testid") for e in has("log-filters-daemon").find_elements(By.CSS_SELECTOR, "[data-testid]")]
             assert "export-log-daemon" not in filter_ids and "export-json-daemon" not in filter_ids, filter_ids
             export_ids = [e.get_attribute("data-testid") for e in has("log-exports-daemon").find_elements(By.CSS_SELECTOR, "[data-testid]")]
-            assert export_ids == ["export-log-daemon", "export-json-daemon"], export_ids
+            assert export_ids == ["export-log-daemon", "export-json-daemon", "clear-log-daemon"], export_ids
 
         check("admin-daemon-log", c_daemon_log)
 
@@ -1968,6 +1969,36 @@ def main() -> int:
             assert has("audit-3") and has("audit-5")  # unfiltered again
 
         check("admin-audit-revertible-filter", c_audit_revertible_filter)
+
+        # --- D-451: "Leeren" clears backend log, daemon log and audit log (with confirm) ---
+        def c_d451_clear_logs():
+            driver.execute_script("window.confirm = () => true;")  # auto-accept the confirmation
+            has("tab-logs-backend").click()
+            time.sleep(1)
+            assert has("clear-log-backend"), "D-451: clear-log-backend button missing"
+            assert "bg-red-900/60" in (has("clear-log-backend").get_attribute("class") or ""), "D-451: Leeren uses dangerSoft"
+            has("clear-log-backend").click()
+            time.sleep(1.5)
+            txt = driver.execute_script("return document.querySelector(\"[data-testid='log-list-backend']\").textContent;")
+            assert "Keine Einträge." in txt or txt.strip() == "", f"D-451: backend log must be cleared: {txt!r}"
+            has("tab-logs-daemon").click()
+            time.sleep(1)
+            assert has("clear-log-daemon"), "D-451: clear-log-daemon button missing"
+            has("clear-log-daemon").click()
+            time.sleep(1.5)
+            txt = driver.execute_script("return document.querySelector(\"[data-testid='log-list-daemon']\").textContent;")
+            assert "Keine Einträge." in txt, f"D-451: daemon log must be cleared (incl. seeded entries): {txt!r}"
+            has("tab-audit").click()
+            time.sleep(1)
+            assert has("clear-audit"), "D-451: clear-audit button missing"
+            has("clear-audit").click()
+            time.sleep(1.5)
+            actions = driver.execute_script(
+                "return Array.from(document.querySelectorAll(\"[data-testid='audit-list'] li\")).map((li) => li.textContent);"
+            )
+            assert actions and all("logs_clear" in a for a in actions), f"D-451: only logs_clear entries may remain: {actions}"
+
+        check("d451-clear-logs", c_d451_clear_logs)
 
         def c_admin_pages_mobile_390():
             # T6/T7/T8: monitoring, audit and event admin pages must not overflow

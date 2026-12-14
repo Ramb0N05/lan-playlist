@@ -125,6 +125,13 @@ def seed_first_admin() -> None:
 async def lifespan(app: FastAPI):
     init_db()
     seed_first_admin()
+    # D-450: restore persisted QUOTA_EXCEEDED cooldowns so they survive a container
+    # restart and keep short-circuiting without a network call
+    from .spotify.quota import load_persisted
+
+    loaded = load_persisted()
+    if loaded:
+        logger.info("Restored %d persisted quota cooldown(s)", loaded)
     settings = get_settings()
     # watchdog interval is configurable via WATCHDOG_INTERVAL_SEC, minimum 1s (NFR-005);
     # coalesce + max_instances keep ticks from piling up when one run is slow (e.g. 429)

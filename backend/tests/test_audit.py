@@ -48,11 +48,14 @@ def test_revert_marks_original_and_links_counter_entry(db, user):
 
 
 def test_no_delete_path_exists():
-    # ANF-134: no code path deletes audit_log rows
+    # ANF-134: no code path deletes audit_log rows - except the explicit D-451 admin
+    # clear endpoint (DELETE /api/admin/audit in routes/admin_audit.py, aendert D-431)
     import pathlib
 
     services = pathlib.Path(__file__).resolve().parent.parent / "app"
     for path in services.rglob("*.py"):
+        if path.name == "admin_audit.py":
+            continue  # D-451: the only allowed delete of audit_log rows
         text = path.read_text(encoding="utf-8")
         assert "AuditLog).delete" not in text
         assert "delete(AuditLog" not in text

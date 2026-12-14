@@ -58,6 +58,26 @@ def _reset_family_rate_limiter():
     family_limiter.reset()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_quota_cooldowns(monkeypatch):
+    """D-450: cooldown persistence must not leak between tests - the process-wide
+    in-memory store is reset and persistence is redirected to a throwaway in-memory
+    DB (tests that exercise D-450 itself install their own factory via monkeypatch)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401  (register all models)
+    from app.db import Base
+    from app.spotify import quota
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(quota, "_session_factory", sessionmaker(bind=engine))
+    quota.cooldowns.reset()
+    yield
+    quota.cooldowns.reset()
+
+
 def seed_roles(session):
     session.add(Role(name="admin", display_name="Admin", permissions=_json.dumps(ALL_PERMISSIONS), is_default=0, is_admin_role=1))
     # T2: playlist_manager keeps every previously allowed action (playlist view/edit/

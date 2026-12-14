@@ -27,6 +27,7 @@ ACTIONS = {
     "event_status_change", "login", "login_failed", "login_disabled_change",
     "lockdown_change", "device_token_rotate", "playback_command", "revert",
     "playlist_shuffle",  # MOD-399 (D-089)
+    "logs_clear",  # D-451: admin cleared a log store (backend/daemon/audit)
 }
 
 # ANF-131: revertible subset (implemented as a constant in the backend)

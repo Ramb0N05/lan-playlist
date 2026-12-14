@@ -515,3 +515,39 @@ def test_permission_matrix_has_23_keys_and_admin_role_unchanged():
     assert "logs.backend.view" in PERMISSIONS and "logs.daemon.view" in PERMISSIONS
     assert "playlist.sync" in PERMISSIONS and ALL_PERMISSIONS["playlist.sync"] is True
     assert ALL_PERMISSIONS["logs.backend.view"] is True and ALL_PERMISSIONS["logs.daemon.view"] is True
+
+
+# --- D-451: clear log stores per tab (DELETE endpoints) ---
+
+
+def test_clear_log_endpoints_forbidden_without_permission(client, seeded):
+    _login(client, "bob", "bob-password-123")  # plain user has no logs.*.view
+    assert client.delete("/api/admin/logs/backend").status_code == 403
+    assert client.delete("/api/admin/logs/daemon").status_code == 403
+    assert client.delete("/api/admin/audit").status_code == 403
+
+
+def test_clear_log_endpoints_delete_all_and_audit_themselves(client, seeded, api_db):
+    from app.services import audit as audit_svc
+
+    logstore.reset()
+    logging.getLogger("lan-playlist.test").warning("Backend-Testwarnung")
+    client.post("/api/device/heartbeat", json=_heartbeat_payload(), headers={"X-Device-Token": "tok"})
+    audit_svc.log_action(api_db, "config_change", {"key": "k", "old_value": None, "new_value": 1}, actor_user_id=seeded["admin"].id)
+    api_db.commit()
+    _login(client, "admin", "admin-password-123")
+
+    r = client.delete("/api/admin/logs/backend")
+    assert r.status_code == 200 and r.json()["ok"] is True and r.json()["deleted"] >= 1
+    remaining = client.get("/api/admin/logs/backend").json()["entries"]
+    assert all("Backend-Testwarnung" not in e["message"] for e in remaining), "D-451: backend log must be cleared"
+
+    r = client.delete("/api/admin/logs/daemon")
+    assert r.status_code == 200 and r.json()["deleted"] >= 1
+    assert client.get("/api/admin/logs/daemon").json()["entries"] == [], "D-451: daemon log must be cleared"
+
+    r = client.delete("/api/admin/audit")
+    assert r.status_code == 200 and r.json()["deleted"] >= 1
+    entries = client.get("/api/admin/audit").json()["entries"]
+    # only the logs_clear audit entries themselves remain (aendert D-431: explicitly clearable now)
+    assert entries and all(e["action"] == "logs_clear" and e["payload"]["target"] == "audit" for e in entries), f"D-451: {entries}"

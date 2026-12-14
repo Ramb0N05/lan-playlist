@@ -280,6 +280,19 @@ class ApiCallCounter(Base):
     count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class QuotaCooldown(Base):
+    """D-450: persisted QUOTA_EXCEEDED cooldowns (family -> epoch expiry).
+
+    Written fire-and-forget by QuotaCooldownStore.mark() and loaded back into
+    the in-memory store at process start, so a cooldown survives a container
+    restart and keeps short-circuiting without a network call."""
+
+    __tablename__ = "quota_cooldowns"
+
+    family: Mapped[str] = mapped_column(String, primary_key=True)
+    expires_at: Mapped[float] = mapped_column(REAL, nullable=False)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
 

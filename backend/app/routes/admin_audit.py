@@ -66,6 +66,18 @@ def list_audit(
     }
 
 
+@router.delete("")
+def clear_audit(db: Session = Depends(get_db), admin: User = Depends(require_permission("logs.audit.view"))):  # D-451 (aendert D-431)
+    """D-451: delete ALL audit entries (admin action "Leeren"); the clearing itself is
+    audit-logged first (aendert D-431: Audit-Einträge sind ab jetzt per Admin-Aktion löschbar)."""
+    from sqlalchemy import delete as sa_delete
+
+    count = db.execute(sa_delete(AuditLog)).rowcount or 0
+    audit.log_action(db, "logs_clear", {"target": "audit", "deleted": count}, actor_user_id=admin.id)
+    db.commit()
+    return {"ok": True, "deleted": count}
+
+
 @router.post("/{entry_id}/revert")
 async def revert_entry(entry_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("logs.audit.view"))):  # B5
     entry = db.get(AuditLog, entry_id)

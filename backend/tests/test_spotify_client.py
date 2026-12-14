@@ -513,3 +513,82 @@ async def test_429_without_reason_keeps_one_retry_behavior(monkeypatch):
     assert result == {"ok": True}
     assert calls["n"] == 2
     assert cooldowns.remaining("search") is None  # no cooldown recorded for plain rate limits
+
+
+# --- D-450: quota cooldowns survive a container restart ---
+
+
+def test_d450_cooldown_persists_across_restart(tmp_path, monkeypatch):
+    """mark() writes the cooldown row into the app DB; a fresh store + load_persisted()
+    (simulated restart) restores it, expired rows are removed, remaining is unchanged."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401  (register all models)
+    import app.spotify.quota as quota
+    from app.db import Base
+    from app.models import QuotaCooldown
+
+    engine = create_engine(f"sqlite:///{tmp_path}/quota.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(quota, "_session_factory", factory)
+
+    quota.cooldowns.reset()
+    quota.cooldowns.mark("search", 3600, now=1000.0)
+    s = factory()
+    row = s.get(QuotaCooldown, "search")
+    assert row is not None and row.expires_at == 1000.0 + 3600
+    s.close()
+
+    # simulated restart: new in-memory store + load from the DB
+    fresh = QuotaCooldownStore()
+    loaded = quota.load_persisted(store=fresh, now=1001.0)
+    assert loaded == 1
+    assert fresh.remaining("search", now=1001.0) == 3599
+    assert fresh.remaining("player", now=1001.0) is None
+
+    # expired rows are removed on load
+    s = factory()
+    s.add(QuotaCooldown(family="old", expires_at=5.0))
+    s.commit()
+    s.close()
+    quota.load_persisted(store=fresh, now=1001.0)
+    s = factory()
+    assert s.get(QuotaCooldown, "old") is None
+    s.close()
+    quota.cooldowns.reset()
+
+
+async def test_d450_client_raises_quota_active_without_network_after_restart(tmp_path, monkeypatch):
+    """D-450: after a restart (memory wiped, reloaded from DB) the client raises
+    QuotaActiveError for the cooled-down family without any network call."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.models  # noqa: F401
+    import app.spotify.quota as quota
+    from app.db import Base
+    from app.spotify.client import QuotaActiveError, SpotifyClient
+
+    engine = create_engine(f"sqlite:///{tmp_path}/quota2.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(quota, "_session_factory", factory)
+
+    quota.cooldowns.reset()
+    quota.cooldowns.mark("tracks", 600)  # real epoch: the client checks with the real clock
+    # restart: wipe the in-memory store, reload from the persisted rows
+    quota.cooldowns.reset()
+    assert quota.cooldowns.remaining("tracks") is None
+    quota.load_persisted(store=quota.cooldowns)
+    left = quota.cooldowns.remaining("tracks")
+    assert left is not None and 0 < left <= 600
+
+    def boom(request):
+        raise AssertionError("network call must not happen during an active cooldown")
+
+    client = SpotifyClient(http=httpx.MockTransport(boom))
+    with pytest.raises(QuotaActiveError):
+        await client.get_track("abc", "tok")
+    quota.cooldowns.reset()

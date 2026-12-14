@@ -128,6 +128,12 @@ export function AuditAdmin() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["audit"] }),
   });
 
+  // D-451: clear the whole audit log (explicit admin action, confirm first)
+  const clearAudit = useMutation({
+    mutationFn: () => api.del("/api/admin/audit"),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["audit"] }),
+  });
+
   return (
     <div data-testid="audit-admin">
       <Card>
@@ -158,6 +164,16 @@ export function AuditAdmin() {
           </Button>
           <Button variant="ghost" onClick={exportJson} testId="export-json-audit">
             Als JSON exportieren
+          </Button>
+          {/* D-451: "Leeren" deletes all audit entries (aendert D-431), with confirmation */}
+          <Button
+            variant="dangerSoft"
+            onClick={() => {
+              if (window.confirm("Audit-Log wirklich vollständig leeren? Alle Einträge werden gelöscht.")) clearAudit.mutate();
+            }}
+            testId="clear-audit"
+          >
+            Leeren
           </Button>
         </div>
         <ul className="space-y-2 text-sm" data-testid="audit-list">
