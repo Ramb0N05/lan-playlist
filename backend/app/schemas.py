@@ -134,6 +134,7 @@ class UserCreateRequest(BaseModel):
     password: str
     password_repeat: str
     role: str | None = None  # None -> default role from roles table
+    display_name: str | None = None  # E4: optional display name at creation time
 
     @field_validator("password")
     @classmethod

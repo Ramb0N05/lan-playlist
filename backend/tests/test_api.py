@@ -293,6 +293,35 @@ def test_display_name_flow(client, seeded):
     assert bob["display_name"] is None  # fallback to username
 
 
+def test_e4_create_user_with_and_without_display_name(client, seeded):
+    # E4: POST /api/admin/users honors display_name; without it -> None
+    _login(client, "admin", "admin-password-123")
+    r = client.post("/api/admin/users", json={"username": "carol", "password": "password-123", "password_repeat": "password-123", "display_name": "Carol C"})
+    assert r.status_code == 201, r.text
+    assert r.json()["display_name"] == "Carol C"
+    users = client.get("/api/admin/users").json()["users"]
+    carol = next(u for u in users if u["username"] == "carol")
+    assert carol["display_name"] == "Carol C"
+    # blank display_name -> None (same rule as update_user)
+    r = client.post("/api/admin/users", json={"username": "dave", "password": "password-123", "password_repeat": "password-123", "display_name": "   "})
+    assert r.status_code == 201 and r.json()["display_name"] is None
+    # no display_name field at all -> None
+    r = client.post("/api/admin/users", json={"username": "erin", "password": "password-123", "password_repeat": "password-123"})
+    assert r.status_code == 201 and r.json()["display_name"] is None
+
+
+def test_e4_create_and_update_role_with_display_name(client, seeded):
+    # E4: role creation/update with display_name works end to end
+    _login(client, "admin", "admin-password-123")
+    r = client.post("/api/admin/roles", json={"name": "dj2", "display_name": "DJ Zwei", "permissions": {}})
+    assert r.status_code == 201 and r.json()["display_name"] == "DJ Zwei", r.text
+    r = client.put("/api/admin/roles/dj2", json={"display_name": "DJ Two"})
+    assert r.status_code == 200 and r.json()["display_name"] == "DJ Two"
+    roles = client.get("/api/admin/roles").json()["roles"]
+    dj2 = next(x for x in roles if x["name"] == "dj2")
+    assert dj2["display_name"] == "DJ Two"
+
+
 def test_event_delete_only_non_active(client, seeded):
     _login(client, "admin", "admin-password-123")
     assert client.delete(f"/api/admin/events/{seeded['event'].id}").status_code == 409  # active

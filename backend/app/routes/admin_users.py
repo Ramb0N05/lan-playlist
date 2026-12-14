@@ -62,11 +62,13 @@ def create_user(payload: UserCreateRequest, db: Session = Depends(get_db), admin
         raise HTTPException(422, {"error": {"code": "bad_role", "message": "Unbekannte Rolle"}})
     if db.execute(select(User).where(User.username == payload.username)).first():
         raise HTTPException(409, {"error": {"code": "exists", "message": "Benutzername bereits vergeben"}})
-    user = User(username=payload.username, role=role_name, password_hash=hash_password(payload.password), login_disabled=0, created_at=utcnow_iso())
+    # E4: display_name is honored at creation time (same rule as update_user: blank -> None)
+    display_name = (payload.display_name or "").strip() or None
+    user = User(username=payload.username, role=role_name, password_hash=hash_password(payload.password), login_disabled=0, display_name=display_name, created_at=utcnow_iso())
     db.add(user)
     audit.log_action(db, "login_disabled_change", {"created_user": payload.username, "role": role_name}, actor_user_id=admin.id)
     db.commit()
-    return {"id": user.id, "username": user.username, "role": user.role}
+    return {"id": user.id, "username": user.username, "role": user.role, "display_name": user.display_name}
 
 
 @router.put("/users/{user_id}")
