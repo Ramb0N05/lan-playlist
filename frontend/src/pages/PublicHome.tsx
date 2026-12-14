@@ -9,14 +9,9 @@ import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
-interface ChartData {
-  per_user: { name: string; songs: number; minutes: number }[];
-  adds_per_day: { day: string; count: number }[];
-  plays_per_song: { title: string; plays: number; position: number }[]; // block 7 + B1: position for the category labels
-  partial_plays_per_song: { title: string; plays: number; position: number }[]; // E2: partially played songs (daemon-confirmed below threshold)
-}
+type ChartData = StatsChartData;
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
@@ -42,11 +37,6 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
 
   const progressPct =
     s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
-
-  // B6: plays chart data (drives the dynamic chart height); B1: category label "#{position} {title}"
-  const playsData = (charts.data?.plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, Abspielungen: p.plays }));
-  // E2: identical representation for partially played songs (own chart below)
-  const partialPlaysData = (charts.data?.partial_plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, "Teilweise": p.plays }));
 
   // block 8 + E6: progress-fill animation state lives in the shared useQueueWipe hook -
   // the unmount copy keeps the old bar visible for 300 ms so it wipes out instead of popping
@@ -188,68 +178,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
           <div>Gesamtzahl Songs: {stats.data?.total_songs ?? 0}</div>
           <div>Hinzugefügte Gesamtlaufzeit: {formatDuration(stats.data?.total_duration_ms ?? 0)}</div>
         </div>
-        {/* block 7: charts stacked vertically, third chart = plays per song */}
-        <div className="mt-3 space-y-4">
-          {/* B1: heading outside the chart wrapper; the chart alone owns a fixed height
-              so ResponsiveContainer always measures a definite size; bar entry animation
-              disabled so resizes/refetches can never freeze bars at width 0 */}
-          <div data-testid="chart-public-users">
-            <h3 className="mb-1 text-sm font-semibold">Songs je Nutzer</h3>
-            <div className="h-32">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={(charts.data?.per_user ?? []).map((u) => ({ name: u.name, Songs: u.songs }))}>
-                  <XAxis dataKey="name" />
-                  <YAxis allowDecimals={false} />
-                  <Tooltip />
-                  <Bar dataKey="Songs" fill="#10b981" isAnimationActive={false} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          <div data-testid="chart-public-days">
-            <h3 className="mb-1 text-sm font-semibold">Zugaben je Tag</h3>
-            <div className="h-32">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={(charts.data?.adds_per_day ?? []).map((d) => ({ Tag: d.day, Zugaben: d.count }))}>
-                  <XAxis dataKey="Tag" />
-                  <YAxis allowDecimals={false} />
-                  <Tooltip />
-                  <Bar dataKey="Zugaben" fill="#6366f1" isAnimationActive={false} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          {/* B6: horizontal bars with a category axis and a height that grows with the
-              entry count, so every song title stays fully readable even at the backend
-              cap of 10 entries (testid unchanged) */}
-          <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid="chart-public-plays">
-            <h3 className="mb-1 text-sm font-semibold">Abspielungen je Song</h3>
-            <div style={{ height: "calc(100% - 1.5rem)" }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart layout="vertical" data={playsData}>
-                  <XAxis type="number" allowDecimals={false} />
-                  <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
-                  <Tooltip />
-                  <Bar dataKey="Abspielungen" fill="#f59e0b" isAnimationActive={false} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          {/* E2: partially played songs (>= 1 daemon-confirmed second below the
-              threshold) - identical representation as "Abspielungen je Song" */}
-          <div style={{ height: Math.max(160, 56 + partialPlaysData.length * 30) }} data-testid="chart-public-partial-plays">
-            <h3 className="mb-1 text-sm font-semibold">Teilweise Abspielungen je Song</h3>
-            <div style={{ height: "calc(100% - 1.5rem)" }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart layout="vertical" data={partialPlaysData}>
-                  <XAxis type="number" allowDecimals={false} />
-                  <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
-                  <Tooltip />
-                  <Bar dataKey="Teilweise" fill="#38bdf8" isAnimationActive={false} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+        {/* block 7 + E7: charts stacked vertically, shared component (same data source
+            and representation as the monitoring page), testids chart-public-* unchanged */}
+        <div className="mt-3">
+          <StatsCharts data={charts.data} prefix="chart-public" />
         </div>
       </Card>
 

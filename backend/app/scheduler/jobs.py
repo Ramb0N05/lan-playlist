@@ -288,7 +288,7 @@ def _lowest_unplayed_position(db: Session, event_id: int) -> int | None:
     return min(s.position_in_playlist for s in pool)
 
 
-async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, admin_token: str, state: dict | None, daemon_playback: dict | None, now: datetime) -> None:
+async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, admin_token: str, state: dict | None, daemon_playback: dict | None, now: datetime) -> list[dict]:
     """D-101: event-driven playlist sync decision for one watchdog tick. First
     match wins, decided purely from DB + the already-fetched playback state:
       1. shuffle_pending marker -> resume_pending_shuffle; afterwards case 2 runs
@@ -302,7 +302,10 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
          (Web API shuffle_state == false and fresh daemon shuffle is not true),
          and the playing track's Song position is not the lowest unplayed position
          -> full reconcile, at most once per hour per event.
-    Otherwise this tick makes zero playlists-family calls."""
+    Otherwise this tick makes zero playlists-family calls.
+    E7: returns warning entries for detected desyncs A and B (codes
+    playlist_desync_a / playlist_desync_b); desync B warns on every tick, also
+    while the auto-sync cooldown is still running."""
     from ..services.playlist import (
         _clear_sync_pending,
         _get_initial_sync_done,
@@ -313,6 +316,7 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
         sync_event_playlist,
     )
 
+    warnings: list[dict] = []
     marker = _get_shuffle_marker(db, event.id)
     if marker is not None:
         await resume_pending_shuffle(db, spotify_client, event, admin_token)
@@ -320,19 +324,19 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
             await sync_event_playlist(db, spotify_client, event, admin_token)
             _clear_sync_pending(db, event.id)
             db.commit()
-        return
+        return warnings
     if _get_sync_pending(db, event.id):
         await sync_event_playlist(db, spotify_client, event, admin_token)
         _clear_sync_pending(db, event.id)
         db.commit()
-        return
+        return warnings
     song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
     if song_count == 0:
         if not _get_initial_sync_done(db, event.id):
             await sync_event_playlist(db, spotify_client, event, admin_token)  # initial sync, once per event
             _set_initial_sync_done(db, event.id)
             db.commit()
-        return
+        return warnings
     state = state or {}
     context = state.get("context") or {}
     context_uri = context.get("uri")
@@ -344,25 +348,30 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
             select(Song.id).where(Song.event_id == event.id, Song.spotify_track_id == track_id)
         ).first() is not None
         if not known:
+            # E7: desync A is always surfaced as a monitoring warning
+            warnings.append({"code": "playlist_desync_a", "message": "Playlist-Desync A: laufender Song nicht in der Veranstaltungs-Playlist – Auto-Sync läuft"})
             await sync_event_playlist(db, spotify_client, event, admin_token)  # desync A
-            return
+            return warnings
         # desync B (order violation)
         if not state.get("is_playing"):
-            return
+            return warnings
         web_shuffle = state.get("shuffle_state")
         daemon_shuffle = (daemon_playback or {}).get("shuffle")
         if web_shuffle is not False or daemon_shuffle is True:
-            return  # shuffle active: order heuristics do not apply
+            return warnings  # shuffle active: order heuristics do not apply
         song = db.execute(
             select(Song).where(Song.event_id == event.id, Song.spotify_track_id == track_id)
         ).scalar_one_or_none()
         lowest = _lowest_unplayed_position(db, event.id)
         if song is not None and lowest is not None and song.position_in_playlist != lowest:
+            # E7: desync B warns on every tick, also during the auto-sync cooldown
+            warnings.append({"code": "playlist_desync_b", "message": f"Playlist-Desync B: Song an Position {song.position_in_playlist} gespielt, erwartet Position {lowest} – Auto-Sync prüft"})
             last = _get_setting(db, f"last_desync_sync_{event.id}")
             if last is None or (now - parse_iso(last)).total_seconds() >= 3600:
                 _set_setting(db, f"last_desync_sync_{event.id}", to_iso(now))
                 db.commit()
                 await sync_event_playlist(db, spotify_client, event, admin_token)  # at most once per hour
+    return warnings
 
 
 async def disable_active_shuffle(db: Session, spotify_client, playback_token: str | None, now: datetime) -> bool:
@@ -626,7 +635,10 @@ async def watchdog_tick(
 
         admin_token = await get_valid_token(db, "admin", spotify_client)
         if admin_token:
-            await _evaluate_playlist_sync(db, spotify_client, event, admin_token, state, _fresh_daemon_playback(db, now), now)
+            # E7: desync A/B warnings from the sync evaluation land on the monitoring page
+            result["warnings"].extend(
+                await _evaluate_playlist_sync(db, spotify_client, event, admin_token, state, _fresh_daemon_playback(db, now), now)
+            )
     except (QuotaActiveError, QuotaExceededError, ThrottleActiveError) as exc:
         # MOD-380: log family + remaining seconds instead of the generic message
         remaining = exc.remaining if isinstance(exc, (QuotaActiveError, ThrottleActiveError)) else exc.retry_after

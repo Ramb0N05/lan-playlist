@@ -7,6 +7,7 @@ import type { MonitoringStatus } from "../../api/types";
 import { Button, Card, Select, formatDuration } from "../../components/ui";
 import { CurrentSongLine, QueueStateHint } from "../../components/CurrentSong";
 import { SquareCover } from "../../components/SquareCover";
+import { StatsCharts, type StatsChartData } from "../../components/StatsCharts";
 import { copyText } from "../../lib/clipboard";
 
 interface DeviceItem {
@@ -23,6 +24,9 @@ export function MonitoringAdmin() {
   // MOD-363: same 5 s poll as the public page (progress itself ticks locally every second)
   const status = usePollingQuery<MonitoringStatus>(["monitoring"], "/api/admin/playback/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
+  // E7: same charts data source as the public home (shared query cache) - the
+  // monitoring card renders exact copies of all four public charts
+  const charts = usePollingQuery<StatsChartData>(["public-charts"], "/api/public/stats/charts");
   type VolumeChannel = "webapi" | "daemon_os" | "daemon_spotify";
   const [volumeChannel, setVolumeChannel] = useState<VolumeChannel>("webapi");
   // MOD-210/MOD-320: exactly one slider, one remembered value per channel; switching the
@@ -262,6 +266,12 @@ export function MonitoringAdmin() {
         </div>
       </Card>
 
+      {/* E7: one shared chart card with exact copies of all public-home charts */}
+      <Card data-testid="monitoring-charts">
+        <h2 className="mb-2 text-lg font-semibold">Diagramme</h2>
+        <StatsCharts data={charts.data} prefix="chart-monitoring" />
+      </Card>
+
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Aktionen</h2>
         {/* MOD-320: the volume block is its own full-width block above both action groups */}
@@ -294,6 +304,18 @@ export function MonitoringAdmin() {
             />
           </div>
         </div>
+        {/* E7: the auto-disable checkbox sits under the volume block, above both
+            action groups, with doubled vertical spacing to the groups */}
+        <label className="mb-8 flex items-center gap-2 text-sm" data-testid="auto-disable-shuffle-box">
+          <input
+            type="checkbox"
+            data-testid="auto-disable-shuffle"
+            checked={!!m?.auto_disable_shuffle}
+            onChange={(e) => toggleAutoDisable.mutate(e.target.checked)}
+            className="h-4 w-4 accent-emerald-500"
+          />
+          Shuffle automatisch deaktivieren
+        </label>
         <div className="grid gap-2 md:grid-cols-2">
           <div data-testid="actions-webapi" className={webApiOnline ? "" : "opacity-40"}>
             <h3 className="mb-1 font-semibold">Web API</h3>
@@ -319,30 +341,20 @@ export function MonitoringAdmin() {
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/pause` })} disabled={!daemonOnline} testId="daemon-pause">Pause</Button>
               {/* MOD-351: no URI from the frontend - the backend resolves the active event's playlist */}
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/open_playlist` })} disabled={!daemonOnline} testId="daemon-open">Playlist starten</Button>
-              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_start` })} disabled={!daemonOnline} testId="daemon-client-start">Client starten</Button>
-              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_restart` })} disabled={!daemonOnline} testId="daemon-client-restart">Client neu starten</Button>
               {/* D-103: daemon-side skip + shuffle/loop equivalents, disabled when offline */}
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/next` })} disabled={!daemonOnline} testId="daemon-skip">Skip</Button>
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/set_shuffle`, body: { args: { state: !shuffleOn } } })} disabled={!daemonOnline} testId="daemon-shuffle-toggle">
                 Shuffle: {shuffleOn ? "An" : "Aus"}
               </Button>
+              {/* E7: the loop button comes before the client start/restart buttons */}
               <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/set_loop`, body: { args: { mode: nextLoopDaemon } } })} disabled={!daemonOnline} testId="daemon-repeat">
                 Loop: {loopLabelTarget(nextLoopDaemon)}
               </Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_start` })} disabled={!daemonOnline} testId="daemon-client-start">Client starten</Button>
+              <Button onClick={() => run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/client_restart` })} disabled={!daemonOnline} testId="daemon-client-restart">Client neu starten</Button>
             </div>
           </div>
         </div>
-        {/* D-103: global watchdog auto-disable flag */}
-        <label className="mt-2 flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            data-testid="auto-disable-shuffle"
-            checked={!!m?.auto_disable_shuffle}
-            onChange={(e) => toggleAutoDisable.mutate(e.target.checked)}
-            className="h-4 w-4 accent-emerald-500"
-          />
-          Shuffle automatisch deaktivieren
-        </label>
         {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
       </Card>
 

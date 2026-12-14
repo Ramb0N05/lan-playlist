@@ -591,3 +591,33 @@ def test_c2_plays_per_song_lists_every_song_with_zero_plays(db, event):
     # E2: the unconfirmed web_api row is neither full nor partial
     partials = charts["partial_plays_per_song"]
     assert all(e["plays"] == 0 for e in partials), partials
+
+
+# --- E7: desync A/B surface as watchdog warnings on the monitoring page ---
+
+
+def test_e7_desync_a_warning_in_watchdog_result(db, event):
+    _accounts(db)
+    _add_song_row(db, event, "t1", 1)
+    client = TickClient(items=[_item("t1")])
+    client.state = _state(event, "unknown-track", playing=True, playlist_context=True)
+    result = _tick(db, event, client)
+    codes = [w["code"] for w in result["warnings"]]
+    assert "playlist_desync_a" in codes, codes
+    assert client.playlist_calls == 1  # auto-sync still runs
+
+
+def test_e7_desync_b_warns_also_during_autosync_cooldown(db, event):
+    _accounts(db)
+    s1 = _add_song_row(db, event, "t1", 1)
+    _add_song_row(db, event, "t2", 2)
+    _seed_played(db, event, s1)  # t1 played -> lowest unplayed is position 2
+    client = TickClient(items=[_item("t1"), _item("t2")])
+    client.state = _state(event, "t1", playing=True, shuffle=False)
+    now = datetime.now(timezone.utc)
+    r1 = _tick(db, event, client, now=now)
+    assert "playlist_desync_b" in [w["code"] for w in r1["warnings"]]
+    assert client.playlist_calls == 1  # first tick syncs
+    r2 = _tick(db, event, client, now=now + timedelta(minutes=30))  # inside the 1 h cooldown
+    assert "playlist_desync_b" in [w["code"] for w in r2["warnings"]]  # warning still present
+    assert client.playlist_calls == 1  # but no second sync during the cooldown
