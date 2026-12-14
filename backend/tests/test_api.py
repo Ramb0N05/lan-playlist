@@ -471,7 +471,7 @@ PERMISSION_CASES = [
     ("gaming.confirm", "POST", "/api/admin/gaming-sessions", {"user_ids": ["{uid}"]}),
     ("monitoring.view", "GET", "/api/admin/playback/status", None),
     ("monitoring.control", "POST", "/api/admin/playback/webapi/pause", {"args": {}}),
-    ("audit.view", "GET", "/api/admin/audit", None),
+    ("logs.audit.view", "GET", "/api/admin/audit", None),  # B5: renamed from audit.view
     ("stats.view", "GET", "/api/admin/stats/live", None),
     ("device.manage", "GET", "/api/admin/devices", None),
     ("spotify.auth", "GET", "/api/admin/spotify/status", None),
@@ -565,7 +565,7 @@ def test_auth_me_returns_effective_permissions(client, seeded):
     perms = client.get("/api/auth/me").json()["permissions"]
     assert perms["playlist.view"] and perms["playlist.edit"] and perms["playlist.shuffle"] and perms["playlist.reorder"]
     assert perms["budget.correct"] and perms["gaming.confirm"]
-    assert not perms["users.view"] and not perms["audit.view"] and not perms["events.view"]
+    assert not perms["users.view"] and not perms["logs.audit.view"] and not perms["events.view"]
 
 
 def test_audit_override_filter_and_is_override_flag(client, api_db, seeded):

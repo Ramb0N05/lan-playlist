@@ -1,5 +1,5 @@
 """MOD-130 tests: log ring buffers, heartbeat log transport (delta + ack +
-dedup), admin log endpoints with audit.view permission."""
+dedup), admin log endpoints with the logs.*.view permissions."""
 
 import json
 import logging
@@ -170,7 +170,7 @@ def test_heartbeat_409_resend_deduplicates(client, seeded):
 
 
 def test_admin_logs_endpoints_forbidden_without_permission(client, seeded):
-    _login(client, "bob", "bob-password-123")  # plain user has no audit.view
+    _login(client, "bob", "bob-password-123")  # plain user has no logs.*.view
     assert client.get("/api/admin/logs/backend").status_code == 403
     assert client.get("/api/admin/logs/daemon").status_code == 403
 
@@ -320,13 +320,13 @@ def _make_role_user(api_db, name, perms):
     api_db.commit()
 
 
-def test_logs_endpoints_403_for_audit_view_only_role(client, seeded, api_db):
-    # D-106: audit.view alone no longer opens the log endpoints
-    _make_role_user(api_db, "auditor", {"audit.view": True})
+def test_logs_endpoints_403_for_logs_audit_view_only_role(client, seeded, api_db):
+    # B5: logs.audit.view opens only the audit endpoints, never the log endpoints
+    _make_role_user(api_db, "auditor", {"logs.audit.view": True})
     assert _login(client, "auditor", "auditor-password-123").status_code == 200
     assert client.get("/api/admin/logs/backend").status_code == 403
     assert client.get("/api/admin/logs/daemon").status_code == 403
-    # audit endpoint itself stays open for audit.view
+    # audit endpoint itself stays open for logs.audit.view
     assert client.get("/api/admin/audit").status_code == 200
 
 
@@ -337,6 +337,51 @@ def test_logs_endpoints_200_with_the_new_keys(client, seeded, api_db):
     assert client.get("/api/admin/logs/daemon").status_code == 200
     # but not the audit log
     assert client.get("/api/admin/audit").status_code == 403
+
+
+def test_b5_audit_endpoints_require_logs_audit_view(client, seeded, api_db):
+    # B5: logs.audit.view guards BOTH audit endpoints (GET list + POST revert);
+    # the old audit.view key no longer opens anything
+    from app.services import audit as audit_svc
+
+    entry = audit_svc.log_action(api_db, "budget_correction", {"event_id": 1, "user_id": seeded["user"].id, "delta_sec": 60, "day_index": 1}, actor_user_id=seeded["admin"].id)
+    api_db.commit()
+    _make_role_user(api_db, "oldkey", {"audit.view": True})
+    assert _login(client, "oldkey", "oldkey-password-123").status_code == 200
+    assert client.get("/api/admin/audit").status_code == 403
+    assert client.post(f"/api/admin/audit/{entry.id}/revert").status_code == 403
+    client.cookies.clear()
+    _make_role_user(api_db, "logauditor", {"logs.audit.view": True})
+    assert _login(client, "logauditor", "logauditor-password-123").status_code == 200
+    assert client.get("/api/admin/audit").status_code == 200
+    assert client.post(f"/api/admin/audit/{entry.id}/revert").status_code == 200
+
+
+def test_b5_migrate_renames_audit_view_in_stored_role_json():
+    # B5: idempotent one-time migration in db._migrate - audit.view=true becomes
+    # logs.audit.view=true unless logs.audit.view is already set in the role JSON
+    import json as _json
+
+    from sqlalchemy import create_engine, text
+
+    from app.db import Base, _migrate
+    from app.models import Role  # noqa: F401  (register tables)
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO roles (name, display_name, permissions, is_default, is_admin_role) VALUES ('r1','R1',:p,0,0)"), {"p": _json.dumps({"audit.view": True})})
+        conn.execute(text("INSERT INTO roles (name, display_name, permissions, is_default, is_admin_role) VALUES ('r2','R2',:p,0,0)"), {"p": _json.dumps({"audit.view": True, "logs.audit.view": False})})
+    _migrate(engine)
+    with engine.connect() as conn:
+        perms = {r[0]: _json.loads(r[1]) for r in conn.execute(text("SELECT name, permissions FROM roles")).all()}
+    assert perms["r1"].get("logs.audit.view") is True, perms["r1"]
+    # already-set key wins: no overwrite (idempotent, never downgrades)
+    assert perms["r2"].get("logs.audit.view") is False, perms["r2"]
+    _migrate(engine)  # second run must be a no-op
+    with engine.connect() as conn:
+        perms2 = {r[0]: _json.loads(r[1]) for r in conn.execute(text("SELECT name, permissions FROM roles")).all()}
+    assert perms2 == perms
 
 
 def test_logs_endpoints_partial_keys(client, seeded, api_db):

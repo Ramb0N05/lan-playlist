@@ -137,9 +137,20 @@ def _migrate(engine) -> None:
             conn.execute(text("DROP TABLE users"))
             conn.execute(text("ALTER TABLE users_new RENAME TO users"))
             conn.execute(text("PRAGMA foreign_keys=ON"))
+        # B5: one-time idempotent migration - audit.view=true in stored role JSONs is
+        # carried over to logs.audit.view=true unless that key is already set there
+        import json as _json
+
+        for rname, rperms in conn.execute(text("SELECT name, permissions FROM roles")).all():
+            try:
+                perms = _json.loads(rperms or "{}")
+            except Exception:
+                continue
+            if isinstance(perms, dict) and perms.get("audit.view") and "logs.audit.view" not in perms:
+                perms["logs.audit.view"] = True
+                conn.execute(text("UPDATE roles SET permissions=:p WHERE name=:n"), {"p": _json.dumps(perms), "n": rname})
         # seed built-in roles
         from .models import ALL_PERMISSIONS
-        import json as _json
 
         builtin = [
             ("admin", "Admin", ALL_PERMISSIONS, 0, 1),

@@ -79,9 +79,10 @@ export default function App() {
     ["roles", "Rollen", "roles.manage"],
     ["playlist", "Playlist", "playlist.view"],
     ["monitoring", "Monitoring", "monitoring.view"],
-    ["audit", "Audit-Log", "audit.view"],
     ["logs-backend", "Backend-Log", "logs.backend.view"],  // D-106
     ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
+    // B5: audit log treated like a log - directly next to the two log tabs, perm renamed
+    ["audit", "Audit-Log", "logs.audit.view"],
     ["stats", "Statistik", "stats.view"],
   ];
   const tabs = allTabs.filter(([, , perm]) => hasPerm(perm));

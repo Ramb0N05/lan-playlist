@@ -16,16 +16,17 @@ interface RoleItem {
 }
 
 // T2: permission checkboxes grouped by prefix with German group headings
+// B5: playlist.sync in "Playlist", stats.view in "System", logs.audit.view in "Logs";
+// the former "Audit/Statistik" group is gone - every key lives in exactly one group
 const PERMISSION_GROUPS: [string, string[]][] = [
-  ["Playlist", ["playlist.view", "playlist.edit", "playlist.shuffle", "playlist.reorder"]],
+  ["Playlist", ["playlist.view", "playlist.edit", "playlist.sync", "playlist.shuffle", "playlist.reorder"]],
   ["Nutzer", ["users.view", "users.edit", "users.lock", "users.manage"]],
   ["Veranstaltung", ["events.view", "events.manage"]],
   ["Budget/Gaming", ["budget.correct", "gaming.confirm"]],
   ["Monitoring", ["monitoring.view", "monitoring.control"]],
-  ["Audit/Statistik", ["audit.view", "stats.view"]],
-  ["Logs", ["logs.backend.view", "logs.daemon.view"]],  // D-106
+  ["Logs", ["logs.audit.view", "logs.backend.view", "logs.daemon.view"]],  // D-106 + B5
   ["Geräte/Spotify", ["device.manage", "spotify.auth"]],
-  ["System", ["roles.manage", "lockdown"]],
+  ["System", ["roles.manage", "lockdown", "stats.view"]],  // B5: stats.view moved here
 ];
 
 function permissionGroups(allPerms: string[]): [string, string[]][] {

@@ -28,7 +28,7 @@ def list_audit(
     override: bool | None = None,
     revertible: bool | None = None,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_permission("audit.view")),
+    admin: User = Depends(require_permission("logs.audit.view")),  # B5: renamed from audit.view
 ):
     stmt = select(AuditLog)
     if user is not None:
@@ -67,7 +67,7 @@ def list_audit(
 
 
 @router.post("/{entry_id}/revert")
-async def revert_entry(entry_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("audit.view"))):
+async def revert_entry(entry_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("logs.audit.view"))):  # B5
     entry = db.get(AuditLog, entry_id)
     if entry is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Eintrag nicht gefunden"}})
