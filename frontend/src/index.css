@@ -16,22 +16,22 @@ body {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-/* D-105: queue progress fill animations - mount fade-in and unmount fade-out,
-   both <= 300 ms and opacity-only so no layout shift can occur */
-@keyframes queue-fill-in {
+/* Block 8: queue progress bar mount/unmount via clip-path wipe (transformation, not
+   opacity fade), 300 ms, no layout shift; the fill width itself advances per rAF tick */
+@keyframes queue-wipe-in {
   from {
-    opacity: 0;
+    clip-path: inset(0 100% 0 0);
   }
   to {
-    opacity: 1;
+    clip-path: inset(0 0 0 0);
   }
 }
 
-@keyframes queue-fill-out {
+@keyframes queue-wipe-out {
   from {
-    opacity: 1;
+    clip-path: inset(0 0 0 0);
   }
   to {
-    opacity: 0;
+    clip-path: inset(0 0 0 100%);
   }
 }

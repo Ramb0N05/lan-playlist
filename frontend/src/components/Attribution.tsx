@@ -7,10 +7,12 @@ export function SpotifyAttribution() {
   );
 }
 
-export function SunriseAttribution() {
+// block 10: source of the reset time = label of the configured reset mode (block 12),
+// rendered as one inline-block span (wraps as a whole) with spacing to the previous text
+export function ResetSourceAttribution({ label }: { label: string }) {
   return (
-    <span className="attribution-sunrise text-xs text-neutral-400" data-testid="attribution-sunrise">
-      Sonnenaufgangszeiten von sunrise-sunset.org
+    <span className="attribution-reset-source ml-2 inline-block text-xs text-neutral-400" data-testid="attribution-reset-source">
+      {label}
     </span>
   );
 }

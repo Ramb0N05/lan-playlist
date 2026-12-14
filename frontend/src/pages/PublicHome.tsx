@@ -1,9 +1,9 @@
 // ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
 // Status polls every 5 s; the progress display interpolates locally with a 1 s tick (no network).
 import { useEffect, useRef, useState } from "react";
-import { STATUS_POLL_INTERVAL_MS, usePlaybackProgress, usePollingQuery } from "../hooks/polling";
+import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
-import { SpotifyAttribution, SunriseAttribution } from "../components/Attribution";
+import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
@@ -12,17 +12,18 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recha
 interface ChartData {
   per_user: { name: string; songs: number; minutes: number }[];
   adds_per_day: { day: string; count: number }[];
+  plays_per_song: { title: string; plays: number }[]; // block 7
 }
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
-  const [showSunrise, setShowSunrise] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const s = status.data;
-  const progressMs = usePlaybackProgress(s);
+  // block 8: frame-accurate local progress (rAF) - polls only correct the base value
+  const progressMs = useSmoothProgress(s?.current ?? null);
 
   // one-shot refetch at the expected song end (or after 30 s at the latest), re-planned after each refetch
   useEffect(() => {
@@ -36,9 +37,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const progressPct =
     s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
 
-  // D-105: progress-fill animation state - width glides via CSS transition (<= 1 s),
-  // mount/unmount via <= 300 ms opacity keyframes; the unmount copy keeps the old bar
-  // visible for 300 ms so the fill fades out instead of popping
+  // block 8: progress-fill animation state - the width itself advances per rAF tick
+  // (no per-poll transition restart); mount/unmount via <= 300 ms clip-path wipe; the
+  // unmount copy keeps the old bar visible for 300 ms so it wipes out instead of popping
   const currentQueuePos =
     s?.queue?.find((q) => !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id)?.position ?? null;
   const [exitingBar, setExitingBar] = useState<{ position: number; widthPct: number } | null>(null);
@@ -51,7 +52,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       const last = lastBarRef.current;
       if (last && last.position === prev) {
         setExitingBar(last);
-        const id = setTimeout(() => setExitingBar(null), 300); // matches queue-fill-out duration
+        const id = setTimeout(() => setExitingBar(null), 300); // matches queue-wipe-out duration
         return () => clearTimeout(id);
       }
     }
@@ -68,7 +69,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4" data-testid="public-home">
       <header className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">LAN-Playlist</h1>
+        {/* block 11: event name next to the headline when an event is active */}
+        <h1 className="text-2xl font-bold">LAN-Playlist{s?.event ? ` · ${s.event.name}` : ""}</h1>
         {!isLoggedIn && (
           <Button onClick={onLogin} testId="login-button">
             Anmelden
@@ -79,50 +81,63 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Aktueller Status</h2>
         {s?.event ? (
-          <div className="space-y-1 text-sm" data-testid="public-status">
-            <div>Veranstaltung: {s.event.name}</div>
-            {s.current ? (
-              <div data-testid="current-song">
-                {/* MOD-365: shared line, identical to the monitoring page */}
-                <CurrentSongLine
-                  title={s.current.title}
-                  artist={s.current.artist}
-                  addedBy={s.current.added_by}
-                  isPlaying={s.current.is_playing}
-                  paused={s.current.paused}
-                  progressMs={progressMs}
-                  durationMs={s.current.duration_ms}
-                  deviceName={s.active_device_name}
-                />
+          // block 6: flex layout, large square cover on the right stretched to the card height
+          <div className="flex items-stretch gap-3">
+            <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="public-status">
+              <div>Veranstaltung: {s.event.name}</div>
+              {s.current ? (
+                <div data-testid="current-song">
+                  {/* MOD-365: shared line, identical to the monitoring page */}
+                  <CurrentSongLine
+                    title={s.current.title}
+                    artist={s.current.artist}
+                    addedBy={s.current.added_by}
+                    isPlaying={s.current.is_playing}
+                    paused={s.current.paused}
+                    progressMs={progressMs}
+                    durationMs={s.current.duration_ms}
+                    deviceName={s.active_device_name}
+                  />
+                </div>
+              ) : (
+                <div data-testid="current-song">
+                  <CurrentSongLine title={null} artist={null} addedBy={null} isPlaying={false} paused={false} progressMs={0} durationMs={0} deviceName={null} />
+                </div>
+              )}
+              {/* MOD-364: same queue-state hint logic as the monitoring page */}
+              <QueueStateHint state={s.current?.queue_state} hasTrack={!!s.current} />
+              <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
+              <div>
+                {/* block 10: plain "Nächster Reset:" + reset-mode label as its own span */}
+                Nächster Reset:{" "}
+                {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
+                <ResetSourceAttribution label={s.reset_mode_label || "Sonnenaufgang"} />
               </div>
-            ) : (
-              <div data-testid="current-song">
-                <CurrentSongLine title={null} artist={null} addedBy={null} isPlaying={false} paused={false} progressMs={0} durationMs={0} deviceName={null} />
-              </div>
-            )}
-            {/* MOD-364: same queue-state hint logic as the monitoring page */}
-            <QueueStateHint state={s.current?.queue_state} hasTrack={!!s.current} />
-            <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
-            <div>
-              Nächster Reset (Sonnenaufgang):{" "}
-              {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
-              {showSunrise && s.sunrise_source === "api" && <SunriseAttribution />}
+              {s.playlist_url && (
+                <div className="flex flex-wrap items-center gap-2" data-testid="playlist-link-box">
+                  <a
+                    href={s.playlist_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-emerald-400 underline"
+                    data-testid="playlist-link"
+                  >
+                    Playlist auf Spotify öffnen
+                  </a>
+                  <Button variant="ghost" onClick={copyPlaylistLink} testId="copy-playlist-link">
+                    {copied ? "Link kopiert!" : "Link kopieren"}
+                  </Button>
+                </div>
+              )}
             </div>
-            {s.playlist_url && (
-              <div className="flex flex-wrap items-center gap-2" data-testid="playlist-link-box">
-                <a
-                  href={s.playlist_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-emerald-400 underline"
-                  data-testid="playlist-link"
-                >
-                  Playlist auf Spotify öffnen
-                </a>
-                <Button variant="ghost" onClick={copyPlaylistLink} testId="copy-playlist-link">
-                  {copied ? "Link kopiert!" : "Link kopieren"}
-                </Button>
-              </div>
+            {s.current && (s.current.cover_url_300 || s.current.cover_url) && (
+              // block 6: square cover, self-stretch to the card height, no layout bloat without a song
+              <img
+                src={s.current.cover_url_300 || s.current.cover_url || ""}
+                alt=""
+                className="aspect-square self-stretch rounded object-cover"
+                data-testid="current-cover-large"
+              />
             )}
           </div>
         ) : (
@@ -152,22 +167,23 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 >
                   {isCurrent && (
                     <span
-                      className="absolute inset-y-0 left-0 bg-emerald-800/40 transition-[width] duration-1000 ease-linear animate-[queue-fill-in_300ms_ease-out]"
+                      className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-in_300ms_ease-out]"
                       style={{ width: `${qProgress}%` }}
                       data-testid="progress-bar"
                     />
                   )}
-                  {/* D-105: fade-out copy of the previous current row's fill for 300 ms after a song change */}
+                  {/* block 8: wipe-out copy of the previous current row's fill for 300 ms after a song change */}
                   {exitingBar && exitingBar.position === q.position && !isCurrent && (
                     <span
-                      className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-fill-out_300ms_ease-in]"
+                      className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-out_300ms_ease-in]"
                       style={{ width: `${exitingBar.widthPct}%` }}
                       aria-hidden="true"
                     />
                   )}
                   {q.cover_url && (
-                    // MOD-398 (D-088): queue covers on the public page are 48x48 (h-12 w-12)
-                    <img src={q.cover_url} alt="" className="h-12 w-12 rounded object-cover" data-testid={`cover-${q.position}`} />
+                    // MOD-398 (D-088): queue covers on the public page are 48x48 (h-12 w-12);
+                    // block 5: relative + z-10 so the cover renders above the progress fill
+                    <img src={q.cover_url} alt="" className="relative z-10 h-12 w-12 rounded object-cover" data-testid={`cover-${q.position}`} />
                   )}
                   {/* D-108: three text lines next to the cover (cover spans all lines);
                       all three lines always render so row heights stay stable */}
@@ -216,11 +232,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
         <div className="space-y-1 text-sm" data-testid="public-stats">
           <div>Gesamtzahl Songs: {stats.data?.total_songs ?? 0}</div>
           <div>Hinzugefügte Gesamtlaufzeit: {formatDuration(stats.data?.total_duration_ms ?? 0)}</div>
-          {stats.data?.top_songs?.length ? (
-            <div>Top-Songs: {stats.data.top_songs.map((t) => `${t.title} (${t.count}×)`).join(", ")}</div>
-          ) : null}
         </div>
-        <div className="mt-3 grid gap-4 md:grid-cols-2">
+        {/* block 7: charts stacked vertically, third chart = plays per song */}
+        <div className="mt-3 space-y-4">
           <div className="h-40" data-testid="chart-public-users">
             <h3 className="mb-1 text-sm font-semibold">Songs je Nutzer</h3>
             <ResponsiveContainer>
@@ -240,6 +254,17 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 <YAxis allowDecimals={false} />
                 <Tooltip />
                 <Bar dataKey="Zugaben" fill="#6366f1" />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="h-40" data-testid="chart-public-plays">
+            <h3 className="mb-1 text-sm font-semibold">Abspielungen je Song</h3>
+            <ResponsiveContainer>
+              <BarChart data={(charts.data?.plays_per_song ?? []).map((p) => ({ name: p.title, Abspielungen: p.plays }))}>
+                <XAxis dataKey="name" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Bar dataKey="Abspielungen" fill="#f59e0b" />
               </BarChart>
             </ResponsiveContainer>
           </div>

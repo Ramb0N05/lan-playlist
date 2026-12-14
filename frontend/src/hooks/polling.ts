@@ -64,3 +64,31 @@ export function useTrackProgress(track: ProgressSource | null | undefined): numb
 export function usePlaybackProgress(status: PublicStatus | undefined): number {
   return useTrackProgress(status?.current ?? null);
 }
+
+// block 8: frame-accurate local progress via requestAnimationFrame - the fill advances
+// continuously (start value + elapsed time), so status polls only correct the base and
+// the movement is linear and independent of the poll tick (no breathing/ticking)
+export function useSmoothProgress(track: ProgressSource | null | undefined): number {
+  const [receivedAt, setReceivedAt] = useState<number | null>(null);
+  const [displayedMs, setDisplayedMs] = useState(0);
+
+  useEffect(() => {
+    if (track) setReceivedAt(Date.now());
+  }, [track]);
+
+  useEffect(() => {
+    if (!track) {
+      setDisplayedMs(0);
+      return;
+    }
+    let raf = 0;
+    const tick = () => {
+      setDisplayedMs(computeDisplayedMs(track, receivedAt ?? Date.now(), Date.now()));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [track, receivedAt]);
+
+  return displayedMs;
+}
