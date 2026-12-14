@@ -32,7 +32,7 @@ export function CurrentSongLine({
   }
   return (
     <>
-      {isPlaying ? "Läuft gerade" : "Pausiert"}: {title} – {artist}
+      {isPlaying ? "Läuft gerade" : "Pausiert"}: {title} · {artist}
       {addedBy ? ` (von ${addedBy})` : ""}
       {paused && (
         <span data-testid="paused-marker" className="ml-1 rounded bg-amber-800 px-1 text-xs">

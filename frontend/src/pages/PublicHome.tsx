@@ -110,8 +110,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       <header className="flex items-center justify-between">
         {/* block 11: event name next to the headline when an event is active */}
         <h1 className="text-2xl font-bold">LAN-Playlist{s?.event ? ` · ${s.event.name}` : ""}</h1>
+        {/* D-455: the header login button is desktop-only (md+); on mobile only the
+            nav button (nav-login) stays visible */}
         {!isLoggedIn && (
-          <Button onClick={onLogin} testId="login-button">
+          <Button onClick={onLogin} testId="login-button" className="hidden md:inline-flex">
             Anmelden
           </Button>
         )}
@@ -149,7 +151,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               {/* D-447: own line for the most recently added queue song (no line when empty) */}
               {lastAdded && (
                 <div data-testid="last-added-song">
-                  Zuletzt hinzugefügt: {lastAdded.title} – {lastAdded.artist} · {formatDuration(lastAdded.duration_ms)}
+                  Zuletzt hinzugefügt: {lastAdded.title} · {lastAdded.artist} · {formatDuration(lastAdded.duration_ms)}
                   {!lastAdded.privileged && lastAdded.added_by ? ` · von ${lastAdded.added_by}` : ""}
                 </div>
               )}

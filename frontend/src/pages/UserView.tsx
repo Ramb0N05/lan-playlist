@@ -148,7 +148,7 @@ export function UserView() {
                       <img src={t.cover_url} alt="" className="h-8 w-8 shrink-0 rounded object-cover" data-testid={`search-cover-${t.id}`} />
                     )}
                     <span>
-                      {t.title} – {t.artist} ({formatDuration(t.duration_ms)})
+                      {t.title} · {t.artist} ({formatDuration(t.duration_ms)})
                     </span>
                   </span>
                   {/* MOD-397 (D-087): already contained -> disabled "In Playlist" */}

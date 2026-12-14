@@ -386,7 +386,7 @@ export function MonitoringAdmin() {
             {devices.data?.devices?.map((d) => (
               <li key={d.id} className="flex items-center justify-between gap-2">
                 <span>
-                  {d.name} (ID {d.id}) – {d.last_seen ? `zuletzt gesehen ${new Date(d.last_seen).toLocaleString("de-DE")}` : "noch kein Heartbeat"}
+                  {d.name} (ID {d.id}) · {d.last_seen ? `zuletzt gesehen ${new Date(d.last_seen).toLocaleString("de-DE")}` : "noch kein Heartbeat"}
                 </span>
                 <Button variant="ghost" onClick={() => rotateToken.mutate(d.id)} testId={`rotate-token-${d.id}`}>
                   Token rotieren

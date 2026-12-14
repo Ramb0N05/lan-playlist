@@ -273,6 +273,9 @@ def main() -> int:
             assert "auf „" not in cs_txt, f"D-448: public page must not show the device: {cs_txt!r}"
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-status'] [data-testid='current-device']"), "D-448: no current-device element on public home"
             assert "(von bob)" in cs_txt, f"D-448: user suffix must stay: {cs_txt!r}"
+            # D-455: field separators use "·", not "–" (the en dash is only a placeholder elsewhere)
+            assert " – " not in cs_txt, f"D-455: current-song line must use '·' separators: {cs_txt!r}"
+            assert " · " in la_txt and " – " not in la_txt, f"D-455: last-added line must use '·' separators: {la_txt!r}"
             # block 11: event name next to the headline
             h1 = driver.find_element(By.CSS_SELECTOR, "h1")
             assert h1.text == "LAN-Playlist · Probelauf", f"h1: {h1.text!r}"
@@ -475,6 +478,10 @@ def main() -> int:
                     assert not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{tid}']"), f"E5: {tid} must not render while logged out"
                 # B7: login/logout sits in the FIRST nav row, right of the title/version block
                 login_btn = has("nav-login")
+                # D-455: below md the header login-button is hidden, only nav-login stays visible
+                header_btn = driver.find_element(By.CSS_SELECTOR, "[data-testid='login-button']")
+                assert not header_btn.is_displayed(), "D-455: login-button must be hidden below md"
+                assert login_btn.is_displayed(), "D-455: nav-login must stay visible below md"
                 assert login_btn.rect["y"] <= ver.rect["y"] + ver.rect["height"] + 1, f"B7: nav-login must be in the first nav row: {login_btn.rect} vs {ver.rect}"
                 assert abs(login_btn.rect["y"] + login_btn.rect["height"] / 2 - (title.rect["y"] + ver.rect["y"] + ver.rect["height"]) / 2) < 12, f"B7: nav-login must be vertically centered between the two text lines: {login_btn.rect}"
                 assert "ml-auto" in (login_btn.get_attribute("class") or ""), "B7: nav-login pinned right (ml-auto)"
@@ -795,9 +802,27 @@ def main() -> int:
                     "return {stacked: qr.top >= pr.bottom - 2};"
                 )
                 assert geo_m["stacked"], f"D-445: stacked below md at 375px: {geo_m}"
+                # D-455: below md the partial-plays category labels show "#{position} {title}"
+                q_ticks_m = driver.execute_script(
+                    "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
+                    "return Array.from(q.querySelectorAll('text')).map((t) => t.textContent).filter(Boolean);"
+                )
+                assert any(t.startswith("#1 ") and len(t) > 3 for t in q_ticks_m), f"D-455: mobile partial labels must include the title: {q_ticks_m}"
+                # D-455: desktop reserved label width <= 48px - the first bar starts right of
+                # the category labels, and labels are "#{position}" only (checked above at 1280)
             finally:
                 driver.set_window_size(1280, 2000)
                 time.sleep(0.6)
+            # D-455: at 1280px the reserved category-label width of the partial chart is <= 48px
+            yaxis_w = driver.execute_script(
+                "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
+                "const h3 = q.querySelector('h3');"
+                "const bars = q.querySelectorAll('.recharts-bar-rectangle path');"
+                "if (!bars.length) return null;"
+                "const hr = h3.getBoundingClientRect(); const br = bars[0].getBoundingClientRect();"
+                "return {labelArea: br.x - hr.x};"
+            )
+            assert yaxis_w and yaxis_w["labelArea"] <= 48 + 2, f"D-455: desktop reserved label width <= 48px: {yaxis_w}"
 
         check("d445-chart-layout", c_d445_chart_layout)
 

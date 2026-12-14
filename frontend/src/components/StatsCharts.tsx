@@ -2,7 +2,21 @@
 // monitoring page (prefix "chart-monitoring") - both read the same data source
 // (/api/public/stats/charts) and render exact copies: users, days, plays per song
 // (vertical bars, dynamic height), partial plays per song.
+import { useEffect, useState } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
+// D-455: viewport query for the partial-plays label decision tree (below md = mobile)
+function useIsBelowMd(): boolean {
+  const [below, setBelow] = useState(() => window.matchMedia("(max-width: 767px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setBelow(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return below;
+}
 
 export interface StatsChartData {
   per_user: { name: string; songs: number; minutes: number }[];
@@ -12,13 +26,16 @@ export interface StatsChartData {
 }
 
 export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined; prefix: string }) {
+  // D-455: below md the partial-plays labels show the title like the plays chart;
+  // from md only "#{position}" with a reserved label width of at most 48px
+  const belowMd = useIsBelowMd();
   // B6: plays chart data (drives the dynamic chart height); B1: category label "#{position} {title}"
   const playsData = (data?.plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, Abspielungen: p.plays }));
   // D-445: the plays chart row order defines the order of both song charts; the partial
-  // chart is sorted to match (via position) and hides the song titles (label "#{position}" only)
+  // chart is sorted to match (via position); D-455: the title is part of the label only below md
   const playsOrder = (data?.plays_per_song ?? []).map((p) => p.position);
   const partialPlaysData = (data?.partial_plays_per_song ?? [])
-    .map((p) => ({ name: `#${p.position}`, Teilweise: p.plays, position: p.position }))
+    .map((p) => ({ name: belowMd ? `#${p.position} ${p.title}` : `#${p.position}`, Teilweise: p.plays, position: p.position }))
     .sort((a, b) => playsOrder.indexOf(a.position) - playsOrder.indexOf(b.position));
   return (
     <div className="space-y-4">
@@ -70,15 +87,16 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
             </ResponsiveContainer>
           </div>
         </div>
-        {/* E2 + D-445: partially played songs - same representation, but category labels
-            show only "#{position}" (no title), rows in the plays chart's order */}
+        {/* E2 + D-445 + D-455: partially played songs - same representation; category labels
+            show the title only below md, from md only "#{position}" with width <= 48px;
+            rows in the plays chart's order */}
         <div style={{ height: Math.max(160, 56 + partialPlaysData.length * 30) }} data-testid={`${prefix}-partial-plays`}>
           <h3 className="mb-1 text-sm font-semibold">Partial-Plays je Song</h3>
           <div style={{ height: "calc(100% - 1.5rem)" }}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart layout="vertical" data={partialPlaysData}>
                 <XAxis type="number" allowDecimals={false} stroke="var(--chart-axis)" tick={{ fill: "var(--chart-tick)" }} />
-                <YAxis type="category" dataKey="name" width={150} interval={0} stroke="var(--chart-axis)" tick={{ fontSize: 12, fill: "var(--chart-tick)" }} />
+                <YAxis type="category" dataKey="name" width={belowMd ? 150 : 48} interval={0} stroke="var(--chart-axis)" tick={{ fontSize: 12, fill: "var(--chart-tick)" }} />
                 <Tooltip />
                 <Bar dataKey="Teilweise" fill="#38bdf8" isAnimationActive={false} />
               </BarChart>

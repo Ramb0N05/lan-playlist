@@ -198,7 +198,7 @@ export function PlaylistAdmin() {
         <h2 className="mb-2 text-lg font-semibold">Playlist direkt bearbeiten</h2>
         {p?.playlist?.name && (
           <div className="mb-2 text-sm" data-testid="playlist-info">
-            Aktive Playlist: {p.playlist.name} · {p.playlist.public ? "öffentlich" : "PRIVAT – Warnung: Playlist muss öffentlich sein (ANF-007)"} ·{" "}
+            Aktive Playlist: {p.playlist.name} · {p.playlist.public ? "öffentlich" : "PRIVAT · Warnung: Playlist muss öffentlich sein (ANF-007)"} ·{" "}
             {p.playlist.total_tracks ?? 0} Songs
           </div>
         )}
