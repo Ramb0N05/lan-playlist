@@ -346,9 +346,10 @@ def test_logs_endpoints_partial_keys(client, seeded, api_db):
     assert client.get("/api/admin/logs/daemon").status_code == 403
 
 
-def test_permission_matrix_has_22_keys_and_admin_role_unchanged():
+def test_permission_matrix_has_23_keys_and_admin_role_unchanged():
     from app.models import ALL_PERMISSIONS, PERMISSIONS
 
-    assert len(PERMISSIONS) == 22
+    assert len(PERMISSIONS) == 23  # block 4 added playlist.sync
     assert "logs.backend.view" in PERMISSIONS and "logs.daemon.view" in PERMISSIONS
+    assert "playlist.sync" in PERMISSIONS and ALL_PERMISSIONS["playlist.sync"] is True
     assert ALL_PERMISSIONS["logs.backend.view"] is True and ALL_PERMISSIONS["logs.daemon.view"] is True

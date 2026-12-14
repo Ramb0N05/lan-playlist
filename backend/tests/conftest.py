@@ -38,6 +38,17 @@ def _stub_metrics_record_call(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_sync_rate_limiter():
+    """Block 4: the process-wide sliding window of POST /api/admin/playlist/sync
+    must not leak between tests."""
+    from app.routes import admin_playlist
+
+    admin_playlist._reset_sync_rate_state()
+    yield
+    admin_playlist._reset_sync_rate_state()
+
+
+@pytest.fixture(autouse=True)
 def _reset_family_rate_limiter():
     """WP-3: the process-wide family rate limiter must not leak between tests."""
     from app.spotify.throttle import family_limiter

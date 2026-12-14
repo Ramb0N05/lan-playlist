@@ -482,8 +482,9 @@ def test_admin_playlist_get_makes_no_spotify_call_and_serves_cached_meta(api_cli
     assert mock.call_count == 0
 
 
-def test_manual_sync_endpoint_requires_playlist_edit(api_client, api_db, monkeypatch):
-    # a role with only playlist.view may read but not sync
+def test_manual_sync_endpoint_requires_playlist_sync(api_client, api_db, monkeypatch):
+    """Block 4: POST /api/admin/playlist/sync needs the dedicated playlist.sync permission
+    (a role with only playlist.view gets 403)."""  # a role with only playlist.view may read but not sync
     import json as _json2
 
     from app.models import Role, User
@@ -495,3 +496,32 @@ def test_manual_sync_endpoint_requires_playlist_edit(api_client, api_db, monkeyp
     assert r.status_code == 200
     assert api_client.get("/api/admin/playlist").status_code == 200
     assert api_client.post("/api/admin/playlist/sync", json={}).status_code == 403
+
+
+def test_manual_sync_endpoint_rate_limited_after_10_calls_per_hour(api_client, api_db, monkeypatch):
+    """Block 4: sliding window 10 calls/hour/user - the 11th call inside the hour gets
+    HTTP 429 with code sync_rate_limited and the remaining wait in seconds."""
+    from tests.spotify_mock import SpotifyApiMock, playlist_item
+
+    import app.routes.admin_playlist as admin_playlist_mod
+
+    mock = SpotifyApiMock(playlist_id="playlist123", playlist_items=[playlist_item("t1")])
+    monkeypatch.setattr(admin_playlist_mod, "SpotifyClient", lambda: mock.make_client())
+
+    async def fake_token(db, account, client=None):
+        return "tok-admin"
+
+    monkeypatch.setattr(admin_playlist_mod, "get_valid_token", fake_token)
+    admin_playlist_mod._reset_sync_rate_state()
+    from app.spotify.throttle import family_limiter
+
+    _login_admin(api_client)
+    for i in range(10):
+        family_limiter.reset()  # keep the mocked client usable across the 10 calls
+        r = api_client.post("/api/admin/playlist/sync", json={})
+        assert r.status_code == 200, f"call {i + 1}: {r.status_code} {r.text[:200]}"
+    r = api_client.post("/api/admin/playlist/sync", json={})
+    assert r.status_code == 429
+    err = r.json()["error"]
+    assert err["code"] == "sync_rate_limited"
+    assert err["details"]["retry_after_sec"] >= 1  # remaining wait in seconds

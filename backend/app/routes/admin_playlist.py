@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from collections import deque
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,6 +18,27 @@ from ..services.playlist import PlaylistError, add_song, assign_song, remove_son
 from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api/admin/playlist", tags=["admin-playlist"])
+
+# block 4: sliding-window rate limit for the manual sync, 10 calls per hour per user
+SYNC_RATE_WINDOW_SEC = 3600.0
+SYNC_RATE_LIMIT = 10
+_sync_windows: dict[int, deque[float]] = {}
+
+
+def _reset_sync_rate_state() -> None:
+    _sync_windows.clear()
+
+
+def _check_sync_rate_limit(user_id: int, now: float) -> None:
+    """Raise HTTP 429 when the user already made SYNC_RATE_LIMIT syncs within the window."""
+    window = _sync_windows.setdefault(user_id, deque())
+    cutoff = now - SYNC_RATE_WINDOW_SEC
+    while window and window[0] <= cutoff:
+        window.popleft()
+    if len(window) >= SYNC_RATE_LIMIT:
+        wait = max(1, int(window[0] + SYNC_RATE_WINDOW_SEC - now) + 1)
+        raise HTTPException(429, {"error": {"code": "sync_rate_limited", "message": f"Zu viele Synchronisierungen - bitte in {wait} Sekunden erneut versuchen", "details": {"retry_after_sec": wait}}})
+    window.append(now)
 
 
 def _active_event(db: Session) -> Event | None:
@@ -71,9 +95,11 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
 
 
 @router.post("/sync")
-async def sync_playlist_now(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
-    """D-101: manual full reconcile immediately (no waiting for a tick); stores
-    the new snapshot + playlist meta; audit stays the playlist_sync pattern."""
+async def sync_playlist_now(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.sync"))):
+    """D-101 + block 4: manual full reconcile immediately (no waiting for a tick), own
+    permission playlist.sync, rate-limited to 10 calls/hour/user (sliding window);
+    stores the new snapshot + playlist meta; audit stays the playlist_sync pattern."""
+    _check_sync_rate_limit(actor.id, time.time())
     event = _active_event(db)
     if event is None:
         raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})

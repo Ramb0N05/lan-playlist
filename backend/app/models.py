@@ -66,6 +66,7 @@ PERMISSIONS = [
     "users.manage",
     "playlist.view",
     "playlist.edit",
+    "playlist.sync",  # block 4: dedicated permission for POST /api/admin/playlist/sync
     "playlist.shuffle",
     "playlist.reorder",
     "budget.correct",

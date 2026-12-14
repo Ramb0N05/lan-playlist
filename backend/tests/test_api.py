@@ -422,6 +422,7 @@ PERMISSION_CASES = [
     ("users.manage", "POST", "/api/admin/users", {"username": "{cname}", "password": "password-123", "password_repeat": "password-123"}),
     ("playlist.view", "GET", "/api/admin/playlist", None),
     ("playlist.edit", "PUT", "/api/admin/playlist/songs/{sid}/unassign", None),
+    ("playlist.sync", "POST", "/api/admin/playlist/sync", {}),  # block 4
     ("playlist.shuffle", "POST", "/api/admin/playlist/shuffle", {}),
     ("playlist.reorder", "PUT", "/api/admin/playlist/reorder", {"song_id": "{sid}", "new_position": 1}),
     ("budget.correct", "PUT", "/api/admin/users/{uid}/budget-correction", {"delta_sec": 60, "comment": "t2-test"}),
@@ -453,6 +454,9 @@ def test_permission_matrix_403_without_200_with(client, api_db, seeded, monkeypa
     class FakeSpotify:
         async def get_playlist(self, playlist_id, token):
             return {"snapshot_id": "snap-1"}
+
+        async def get_playlist_items(self, playlist_id, token, offset=0, limit=100):
+            return {"items": [], "total": 0, "limit": limit, "offset": offset, "next": None}
 
         async def reorder_items(self, *a, **k):
             return {"snapshot_id": "snap-2"}
