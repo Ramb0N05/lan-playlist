@@ -14,8 +14,12 @@ export interface StatsChartData {
 export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined; prefix: string }) {
   // B6: plays chart data (drives the dynamic chart height); B1: category label "#{position} {title}"
   const playsData = (data?.plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, Abspielungen: p.plays }));
-  // E2: identical representation for partially played songs
-  const partialPlaysData = (data?.partial_plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, Teilweise: p.plays }));
+  // D-445: the plays chart row order defines the order of both song charts; the partial
+  // chart is sorted to match (via position) and hides the song titles (label "#{position}" only)
+  const playsOrder = (data?.plays_per_song ?? []).map((p) => p.position);
+  const partialPlaysData = (data?.partial_plays_per_song ?? [])
+    .map((p) => ({ name: `#${p.position}`, Teilweise: p.plays, position: p.position }))
+    .sort((a, b) => playsOrder.indexOf(a.position) - playsOrder.indexOf(b.position));
   return (
     <div className="space-y-4">
       {/* B1: heading outside the chart wrapper; the chart alone owns a fixed height
@@ -47,33 +51,39 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
           </ResponsiveContainer>
         </div>
       </div>
-      {/* B6: horizontal bars with a category axis and a height that grows with the
-          entry count, so every song title stays fully readable */}
-      <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid={`${prefix}-plays`}>
-        <h3 className="mb-1 text-sm font-semibold">Abspielungen je Song</h3>
-        <div style={{ height: "calc(100% - 1.5rem)" }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart layout="vertical" data={playsData}>
-              <XAxis type="number" allowDecimals={false} />
-              <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
-              <Tooltip />
-              <Bar dataKey="Abspielungen" fill="#f59e0b" isAnimationActive={false} />
-            </BarChart>
-          </ResponsiveContainer>
+      {/* D-445: from md the two song charts sit side by side in two equal-width columns
+          (same chart content width), below md stacked as before; identical row order in
+          both charts (the plays order, matched via position) */}
+      <div className="grid gap-4 md:grid-cols-2">
+        {/* B6: horizontal bars with a category axis and a height that grows with the
+            entry count, so every song title stays fully readable */}
+        <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid={`${prefix}-plays`}>
+          <h3 className="mb-1 text-sm font-semibold">Plays je Song</h3>
+          <div style={{ height: "calc(100% - 1.5rem)" }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart layout="vertical" data={playsData}>
+                <XAxis type="number" allowDecimals={false} />
+                <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
+                <Tooltip />
+                <Bar dataKey="Abspielungen" fill="#f59e0b" isAnimationActive={false} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </div>
-      </div>
-      {/* E2: partially played songs - identical representation as "Abspielungen je Song" */}
-      <div style={{ height: Math.max(160, 56 + partialPlaysData.length * 30) }} data-testid={`${prefix}-partial-plays`}>
-        <h3 className="mb-1 text-sm font-semibold">Teilweise Abspielungen je Song</h3>
-        <div style={{ height: "calc(100% - 1.5rem)" }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart layout="vertical" data={partialPlaysData}>
-              <XAxis type="number" allowDecimals={false} />
-              <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
-              <Tooltip />
-              <Bar dataKey="Teilweise" fill="#38bdf8" isAnimationActive={false} />
-            </BarChart>
-          </ResponsiveContainer>
+        {/* E2 + D-445: partially played songs - same representation, but category labels
+            show only "#{position}" (no title), rows in the plays chart's order */}
+        <div style={{ height: Math.max(160, 56 + partialPlaysData.length * 30) }} data-testid={`${prefix}-partial-plays`}>
+          <h3 className="mb-1 text-sm font-semibold">Partial-Plays je Song</h3>
+          <div style={{ height: "calc(100% - 1.5rem)" }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart layout="vertical" data={partialPlaysData}>
+                <XAxis type="number" allowDecimals={false} />
+                <YAxis type="category" dataKey="name" width={150} interval={0} tick={{ fontSize: 12 }} />
+                <Tooltip />
+                <Bar dataKey="Teilweise" fill="#38bdf8" isAnimationActive={false} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </div>
       </div>
     </div>

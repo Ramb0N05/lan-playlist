@@ -735,10 +735,56 @@ def main() -> int:
                 " h: c.getBoundingClientRect().height};"
             )
             assert pdata, "chart-public-partial-plays not rendered"
-            assert "#1 Testlied" in pdata["ticks"] and "#2 Adminsong" in pdata["ticks"], f"E2: partial chart labels: {pdata['ticks']}"
+            # D-445: the partial chart hides song titles - category labels are "#{position}" only
+            assert "#1" in pdata["ticks"] and "#2" in pdata["ticks"], f"D-445: partial chart labels: {pdata['ticks']}"
+            assert "#1 Testlied" not in pdata["ticks"] and "#2 Adminsong" not in pdata["ticks"], f"D-445: partial chart must not show titles: {pdata['ticks']}"
             assert pdata["h"] >= 160, f"E2: partial chart height: {pdata['h']}"
 
         check("chart-plays-readable", c_chart_plays_readable)
+
+        # --- D-445: plays/partial-plays side by side from md, stacked below md, identical row order ---
+        def c_d445_chart_layout():
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"):
+                time.sleep(0.25)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"), "chart-public-plays not found"
+            time.sleep(0.6)
+            # desktop 1280px: two equal columns side by side, renamed headings
+            geo = driver.execute_script(
+                "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
+                "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
+                "const pr = p.getBoundingClientRect(); const qr = q.getBoundingClientRect();"
+                "const ph = p.querySelector('h3').textContent; const qh = q.querySelector('h3').textContent;"
+                "const pTicks = Array.from(p.querySelectorAll('text')).map((t) => t.textContent).filter(Boolean);"
+                "const qTicks = Array.from(q.querySelectorAll('text')).map((t) => t.textContent).filter(Boolean);"
+                "return {pTop: pr.top, qTop: qr.top, pLeft: pr.left, qLeft: qr.left, pW: pr.width, qW: qr.width,"
+                " ph, qh, pTicks, qTicks};"
+            )
+            assert geo["ph"] == "Plays je Song" and geo["qh"] == "Partial-Plays je Song", f"D-445 headings: {geo['ph']!r} / {geo['qh']!r}"
+            assert abs(geo["pTop"] - geo["qTop"]) < 3 and geo["qLeft"] > geo["pLeft"] + 50, f"D-445: side by side at 1280px: {geo}"
+            assert abs(geo["pW"] - geo["qW"]) < 4, f"D-445: equal column widths: {geo}"
+            # identical row order: plays tick labels "#n title" vs partial "#n" in the same order
+            p_pos = [t.split(" ")[0] for t in geo["pTicks"] if t.startswith("#")]
+            q_pos = [t for t in geo["qTicks"] if t.startswith("#")]
+            assert p_pos and p_pos == q_pos, f"D-445: identical row order: plays {p_pos} vs partial {q_pos}"
+            # mobile 375px: stacked vertically
+            driver.set_window_size(375, 900)
+            time.sleep(0.8)
+            try:
+                geo_m = driver.execute_script(
+                    "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
+                    "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
+                    "const pr = p.getBoundingClientRect(); const qr = q.getBoundingClientRect();"
+                    "return {stacked: qr.top >= pr.bottom - 2};"
+                )
+                assert geo_m["stacked"], f"D-445: stacked below md at 375px: {geo_m}"
+            finally:
+                driver.set_window_size(1280, 2000)
+                time.sleep(0.6)
+
+        check("d445-chart-layout", c_d445_chart_layout)
 
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()
