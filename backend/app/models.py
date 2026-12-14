@@ -246,8 +246,27 @@ class PlayHistory(Base):
     spotify_track_id: Mapped[str] = mapped_column(String, nullable=False)
     started_at: Mapped[str] = mapped_column(String, nullable=False)
     observed_via: Mapped[str] = mapped_column(String, nullable=False)
+    # D-457: persisted rating state of this row (NULL=unrated, "partial", "full") so
+    # counter transitions apply exactly once, even across restarts
+    rating: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (CheckConstraint("observed_via IN ('web_api','daemon')", name="ck_play_history_via"),)
+
+
+class SongPlayCounter(Base):
+    """D-457: persistent per-track play counters (survive play_history cleanup of
+    removed songs). PK (event_id, spotify_track_id); last_* hold the last known
+    display values so removed tracks still list with title/position."""
+
+    __tablename__ = "song_play_counters"
+
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), primary_key=True)
+    spotify_track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    plays: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    partial_plays: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_title: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_artist: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class PlayConfirmedSecond(Base):

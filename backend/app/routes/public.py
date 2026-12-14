@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -203,32 +203,92 @@ def public_stats_charts(db: Session = Depends(get_db)):
     # sorted by plays descending then playlist position ascending (no cap).
     # E2: only daemon-confirmed full plays count in plays_per_song; plays with at
     # least one confirmed second below the threshold land in partial_plays_per_song
-    from ..scheduler.jobs import play_confirmation
     from ..services.playlist import song_display_fields
 
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
-    duration_by_song = {s.id: s.duration_ms for s in songs}
-    plays = Counter()
-    partials = Counter()
-    for ph in db.execute(select(PlayHistory).where(PlayHistory.event_id == event.id)).scalars().all():
-        _, is_full, is_partial = play_confirmation(db, ph.id, duration_by_song.get(ph.song_id, 0))
-        if is_full:
-            plays[ph.song_id] += 1
-        elif is_partial:
-            partials[ph.song_id] += 1
-    def _chart_rows(counter: Counter) -> list[dict]:
+    # D-457: plays/partial-plays come from the persistent counters - they list every
+    # track of the event with a counter (including tracks no longer in the queue, with
+    # their last known title/position) plus all current queue songs, 0 included
+    from ..models import SongPlayCounter
+
+    counters = {
+        c.spotify_track_id: c
+        for c in db.execute(select(SongPlayCounter).where(SongPlayCounter.event_id == event.id)).scalars().all()
+    }
+    entries: dict[str, dict] = {}
+    for s in songs:
+        title, _, _ = song_display_fields(s, caches.get(s.spotify_track_id))
+        entries[s.spotify_track_id] = {"title": title, "position": s.position_in_playlist, "plays": 0, "partial": 0}
+    for tid, c in counters.items():
+        entry = entries.get(tid)
+        if entry is None:
+            # track no longer in the queue: last known values from the counter
+            entry = {"title": c.last_title or tid, "position": c.last_position or 0, "plays": 0, "partial": 0}
+            entries[tid] = entry
+        entry["plays"] = c.plays
+        entry["partial"] = c.partial_plays
+
+    def _chart_rows(value_key: str) -> list[dict]:
         # sorted by count descending then playlist position ascending (no cap)
-        ordered = sorted(songs, key=lambda s: (-counter.get(s.id, 0), s.position_in_playlist, s.id))
-        rows = []
-        for song in ordered:
-            title, _, _ = song_display_fields(song, caches.get(song.spotify_track_id))
-            # B1: position included so the frontend can label the category axis "#{position} {title}"
-            rows.append({"title": title, "plays": counter.get(song.id, 0), "position": song.position_in_playlist})
-        return rows
+        ordered = sorted(entries.values(), key=lambda e: (-e[value_key], e["position"]))
+        return [{"title": e["title"], "plays": e[value_key], "position": e["position"]} for e in ordered]
 
     return {
         "per_user": [{"name": n, "songs": c, "minutes": minutes.get(n, 0)} for n, c in per_user.most_common()],
         "adds_per_day": [{"day": d, "count": c} for d, c in sorted(adds.items())],
-        "plays_per_song": _chart_rows(plays),
-        "partial_plays_per_song": _chart_rows(partials),
+        "plays_per_song": _chart_rows("plays"),
+        "partial_plays_per_song": _chart_rows("partial"),
+    }
+
+
+@router.get("/songs/{song_id}/play-info")
+def public_song_play_info(song_id: int, db: Session = Depends(get_db)):
+    """D-457: DB-only play info for one song - never calls the Spotify API.
+    Returns {plays, partial_plays, last_plays (up to 3 started_at, descending), eta_ms}.
+    eta_ms decision tree: song is the currently playing one -> 0; song not in the
+    active event's queue -> null; otherwise the remaining runtime of the current song
+    (build_current_playback_state, DB-only) plus the summed duration_ms of all queue
+    songs with a position strictly between the current and the target position."""
+    from fastapi import HTTPException
+
+    from ..models import PlayHistory, SongPlayCounter
+    from ..services.playback import build_current_playback_state
+
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=404, detail={"code": "unknown_song", "message": "Unbekannter Song"})
+    counter = db.get(SongPlayCounter, (song.event_id, song.spotify_track_id))
+    last_plays = list(db.execute(
+        select(PlayHistory.started_at)
+        .where(PlayHistory.song_id == song.id)
+        .order_by(PlayHistory.started_at.desc(), PlayHistory.id.desc())
+        .limit(3)
+    ).scalars().all())
+    event = _active_event(db)
+    eta_ms = None
+    if event is not None and song.event_id == event.id:
+        state = build_current_playback_state(db)
+        if state.get("song_id") == song.id:
+            eta_ms = 0  # the song is the currently playing one
+        else:
+            remaining_ms = 0
+            current_position = 0
+            if state.get("title"):
+                duration_ms = state.get("duration_ms") or 0
+                position_ms = state.get("position_ms") or 0
+                remaining_ms = max(0, duration_ms - position_ms)
+                current_position = state.get("position") or 0
+            between_ms = db.execute(
+                select(func.sum(Song.duration_ms)).where(
+                    Song.event_id == event.id,
+                    Song.position_in_playlist > current_position,
+                    Song.position_in_playlist < song.position_in_playlist,
+                )
+            ).scalar_one() or 0
+            eta_ms = remaining_ms + between_ms
+    return {
+        "plays": counter.plays if counter else 0,
+        "partial_plays": counter.partial_plays if counter else 0,
+        "last_plays": last_plays,
+        "eta_ms": eta_ms,
     }

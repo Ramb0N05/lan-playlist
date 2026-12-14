@@ -553,6 +553,11 @@ def test_plays_per_song_counts_each_playback_start(db, event):
     for ph in db.execute(select(PlayHistory)).scalars().all():
         db.add(PlayConfirmedSecond(play_history_id=ph.id, second=0))
     db.commit()
+    # D-457: charts read the persistent counters - rate the seeded rows via the
+    # idempotent backfill (same rating logic as the record_daemon_play_seconds hook)
+    from app.services.play_counters import backfill_play_counters
+
+    backfill_play_counters(db)
     charts = public_stats_charts(db)
     plays = {p["title"]: p["plays"] for p in charts["plays_per_song"]}
     assert plays == {"Song tA": 2, "Song tB": 1}, plays
@@ -582,6 +587,10 @@ def test_c2_plays_per_song_lists_every_song_with_zero_plays(db, event):
     db.add(PlayConfirmedSecond(play_history_id=ph_b.id, second=0))
     db.add(PlayConfirmedSecond(play_history_id=ph_d.id, second=0))
     db.commit()
+    # D-457: rate the seeded rows via the idempotent backfill (counters are the chart source)
+    from app.services.play_counters import backfill_play_counters
+
+    backfill_play_counters(db)
     charts = public_stats_charts(db)
     entries = charts["plays_per_song"]
     assert [e["title"] for e in entries] == ["Song tB", "Song tD", "Song tA", "Song tC"], entries

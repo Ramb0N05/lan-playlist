@@ -86,6 +86,18 @@ def _migrate(engine) -> None:
                 "spotify_track_id TEXT PRIMARY KEY, buckets TEXT NOT NULL, "
                 "status TEXT NOT NULL, last_attempt_at TEXT, created_at TEXT NOT NULL)"
             ))
+        # D-457: persisted rating state per play_history row + persistent play counters
+        ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
+        if "rating" not in ph_cols:
+            conn.execute(text("ALTER TABLE play_history ADD COLUMN rating TEXT"))
+        if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='song_play_counters'")).scalar():
+            conn.execute(text(
+                "CREATE TABLE song_play_counters ("
+                "event_id INTEGER NOT NULL REFERENCES events(id), spotify_track_id TEXT NOT NULL, "
+                "plays INTEGER NOT NULL DEFAULT 0, partial_plays INTEGER NOT NULL DEFAULT 0, "
+                "last_title TEXT, last_artist TEXT, last_position INTEGER, "
+                "PRIMARY KEY (event_id, spotify_track_id))"
+            ))
         # block 12: reset modes replace the old sunrise sources; SQLite enforces CHECK
         # constraints on insert, so the constrained tables are rebuilt with data copy
         cfg_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='event_config'")).scalar()

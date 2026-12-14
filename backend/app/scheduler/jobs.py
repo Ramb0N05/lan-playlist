@@ -557,6 +557,11 @@ def record_daemon_play_seconds(
         result = db.execute(stmt)
         credited += result.rowcount or 0
     db.flush()
+    # D-457: natural hook - after the credit, evaluate the current PlayHistory row and
+    # apply its rating-state transition to the persistent counters exactly once
+    from ..services.play_counters import evaluate_play_history_row, song_duration_ms
+
+    evaluate_play_history_row(db, ph, song_duration_ms(db, event_id, spotify_track_id))
     return credited
 
 

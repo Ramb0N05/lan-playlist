@@ -124,6 +124,15 @@ def seed_first_admin() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # D-457: backfill the persistent play counters from existing play_history rows
+    # (idempotent via the persisted rating state on each row)
+    from .services.play_counters import backfill_play_counters
+
+    _db = get_session_factory()()
+    try:
+        backfill_play_counters(_db)
+    finally:
+        _db.close()
     seed_first_admin()
     # D-450: restore persisted QUOTA_EXCEEDED cooldowns so they survive a container
     # restart and keep short-circuiting without a network call
