@@ -566,7 +566,7 @@ def main() -> int:
                 "const c = document.querySelector(\"[data-testid='chart-public-plays']\");"
                 "if (!c) return null;"
                 "const cr = c.getBoundingClientRect();"
-                "const ticks = Array.from(c.querySelectorAll('.recharts-cartesian-axis-tick text')).map((t) => {"
+                "const ticks = Array.from(c.querySelectorAll('text')).map((t) => {"
                 "  const r = t.getBoundingClientRect();"
                 "  return {txt: t.textContent, x: r.x, w: r.width};"
                 "}).filter((t) => t.txt);"
