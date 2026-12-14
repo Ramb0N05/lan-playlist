@@ -560,16 +560,27 @@ def main() -> int:
         driver.get(BACKEND_URL)
         time.sleep(1.5)
 
+        def _chart_ticks():
+            # B6: read the category-axis tick labels of the plays chart via JS (SVG <text>)
+            return driver.execute_script(
+                "const c = document.querySelector(\"[data-testid='chart-public-plays']\");"
+                "if (!c) return null;"
+                "const cr = c.getBoundingClientRect();"
+                "const ticks = Array.from(c.querySelectorAll('.recharts-cartesian-axis-tick text')).map((t) => {"
+                "  const r = t.getBoundingClientRect();"
+                "  return {txt: t.textContent, x: r.x, w: r.width};"
+                "}).filter((t) => t.txt);"
+                "return {chartX: cr.x, chartW: cr.width, chartH: cr.height, ticks};"
+            )
+
         def c_chart_plays_readable():
             # B6: horizontal layout; every song title renders as a full, in-bounds tick label
-            chart = has("chart-public-plays")
-            ticks = [t for t in chart.find_elements(By.CSS_SELECTOR, ".recharts-yAxis .recharts-cartesian-axis-tick text") if t.text]
-            tick_texts = [t.text for t in ticks]
+            data = _chart_ticks()
+            assert data, "chart-public-plays not rendered"
+            tick_texts = [t["txt"] for t in data["ticks"]]
             assert "Testlied" in tick_texts and "Adminsong" in tick_texts, f"plays chart tick labels: {tick_texts}"
-            rect = chart.rect
-            for t in ticks:
-                tr = driver.execute_script("const r = arguments[0].getBoundingClientRect(); return {x: r.x, w: r.width};", t)
-                assert tr["x"] >= rect["x"] - 1 and tr["x"] + tr["w"] <= rect["x"] + rect["width"] + 1, f"tick clipped: {tr} vs chart {rect}"
+            for t in data["ticks"]:
+                assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped: {t} vs chart x={data['chartX']} w={data['chartW']}"
             # backend cap scenario: 10 entries -> all ten titles fully readable
             titles = ["Lied %02d" % i for i in range(1, 11)]
             driver.execute_cdp_cmd(
@@ -578,15 +589,12 @@ def main() -> int:
             )
             driver.get(BACKEND_URL)
             time.sleep(1.5)
-            chart = has("chart-public-plays")
-            ticks = [t for t in chart.find_elements(By.CSS_SELECTOR, ".recharts-yAxis .recharts-cartesian-axis-tick text") if t.text]
-            tick_texts = [t.text for t in ticks]
+            data = _chart_ticks()
+            tick_texts = [t["txt"] for t in data["ticks"]]
             assert set(titles) <= set(tick_texts), f"10-entry chart missing titles: {tick_texts}"
-            rect = chart.rect
-            assert rect["height"] >= 250, f"chart must grow with 10 entries: {rect}"
-            for t in ticks:
-                tr = driver.execute_script("const r = arguments[0].getBoundingClientRect(); return {x: r.x, w: r.width};", t)
-                assert tr["x"] >= rect["x"] - 1 and tr["x"] + tr["w"] <= rect["x"] + rect["width"] + 1, f"tick clipped at 10 entries: {tr} vs {rect}"
+            assert data["chartH"] >= 250, f"chart must grow with 10 entries: h={data['chartH']}"
+            for t in data["ticks"]:
+                assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped at 10 entries: {t}"
             driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playsOverride = undefined;"})
             driver.get(BACKEND_URL)
             time.sleep(1.5)
@@ -753,7 +761,15 @@ def main() -> int:
                 "Sonnenaufgang",
             ], f"reset mode options: {labels}"
             mars_opt = next(o for o in opts if o.get_attribute("value") == "mars")
-            assert mars_opt.get_attribute("disabled"), "mars must be disabled without the ephemeris"
+            # the rule: mars is disabled iff the ephemeris is unavailable (the backend may
+            # download de421.bsp into the data dir mid-run, then the option enables)
+            eph = driver.execute_script("return fetch('/api/admin/events').then(r => r.json()).then(b => !!b.ephemeris_available)")
+            for _ in range(12):
+                mars_disabled = next(o for o in has("sunrise-source").find_elements(By.TAG_NAME, "option") if o.get_attribute("value") == "mars").get_attribute("disabled") == "true"
+                if mars_disabled == (not eph):
+                    break
+                time.sleep(1)
+            assert mars_disabled == (not eph), f"mars disabled must follow ephemeris_available={eph}"
             rft = has("reset-fixed-time")
             assert rft.get_attribute("type") == "time"
             assert rft.get_attribute("disabled"), "hh:mm field must be disabled unless fixed mode is selected"
