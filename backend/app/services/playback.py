@@ -337,6 +337,13 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             duration_ms = cache.duration_ms
         else:
             duration_ms = daemon_playback.get("duration_ms")
+        # D-449: the watchdog payload covers fill only when the DB has no cover for this
+        # track (existing DB values win); only when it is the same track as the snapshot's
+        cover_url = cache.cover_url if cache else None
+        cover_url_300 = cache.cover_url_300 if cache else None
+        if track_id and watchdog.get("current_track") == track_id:
+            cover_url = cover_url or watchdog.get("current_cover_url")
+            cover_url_300 = cover_url_300 or watchdog.get("current_cover_url_300")
         return {
             "track_id": track_id,
             "title": daemon_playback.get("title"),
@@ -344,8 +351,8 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             "duration_ms": duration_ms,
             "position": song.position_in_playlist if song else 0,
             "added_by_user_id": song.added_by_user_id if song else None,
-            "cover_url": cache.cover_url if cache else None,
-            "cover_url_300": cache.cover_url_300 if cache else None,  # block 6
+            "cover_url": cover_url,
+            "cover_url_300": cover_url_300,  # block 6 + D-449 fallback
             "song_id": song.id if song else None,  # MOD-385: matched Song row for the queue highlight
             "position_ms": daemon_playback.get("position_ms"),
             "is_playing": bool(daemon_playback.get("playing")),
@@ -356,6 +363,11 @@ def build_current_playback_state(db: Session, now=None) -> dict:
         }
     track_id = watchdog.get("current_track")
     resolved = resolve_track_db(db, track_id)
+    # D-449: web_api source - the watchdog payload covers fill only when neither the
+    # resolved row nor the TrackCache has a cover for this track (existing DB values win)
+    cache = db.get(TrackCache, track_id) if track_id else None
+    cover_url = (resolved["cover_url"] if resolved else None) or (cache.cover_url if cache else None) or watchdog.get("current_cover_url")
+    cover_url_300 = (resolved.get("cover_url_300") if resolved else None) or (cache.cover_url_300 if cache else None) or watchdog.get("current_cover_url_300")
     return {
         "track_id": track_id if resolved else None,
         "title": resolved["title"] if resolved else None,
@@ -363,8 +375,8 @@ def build_current_playback_state(db: Session, now=None) -> dict:
         "duration_ms": resolved["duration_ms"] if resolved else None,
         "position": resolved["position"] if resolved else 0,
         "added_by_user_id": resolved["added_by_user_id"] if resolved else None,
-        "cover_url": resolved["cover_url"] if resolved else None,
-        "cover_url_300": resolved.get("cover_url_300") if resolved else None,  # block 6
+        "cover_url": cover_url,
+        "cover_url_300": cover_url_300,  # block 6 + D-449 fallback
         "song_id": resolved["song_id"] if resolved else None,  # MOD-385: from resolve_track_db
         "position_ms": watchdog.get("progress_ms", 0),
         "is_playing": bool(watchdog.get("playing")),

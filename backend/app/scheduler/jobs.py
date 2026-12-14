@@ -620,6 +620,15 @@ async def watchdog_tick(
         result["context_uri"] = context.get("uri") if state else None
         result["foreign_context"] = bool(state) and context.get("uri") != f"spotify:playlist:{event.active_playlist_id}"
     if currently:
+        # D-449: carry the cover URLs from the playback payload (64px variant + 300px via
+        # pick_cover_300) into the watchdog snapshot, so build_current_playback_state can
+        # use them as a fallback when the DB has no cover for the track
+        from ..services.playlist import pick_cover_300
+
+        images = ((currently.get("album") or {}).get("images")) or []
+        result["current_cover_url"] = images[-1]["url"] if images and images[-1].get("url") else None
+        result["current_cover_url_300"] = pick_cover_300(images)
+    if currently:
         # pause fix: keep current_track/progress even while paused (paused = true);
         # play history is still only recorded when actually playing (ANF-042)
         result["playing"] = bool(state.get("is_playing"))

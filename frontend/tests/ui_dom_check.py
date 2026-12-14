@@ -107,7 +107,7 @@ def seed() -> None:
     db.add(SpotifyAccount(account="admin", access_token=None, refresh_token="rt", expires_at=None, authorized_at=to_iso(now), scopes="playlist-modify-public playlist-modify-private"))
     db.add(SpotifyAccount(account="playback", access_token="at", refresh_token="rt", expires_at=to_iso(now + timedelta(hours=1)), authorized_at=to_iso(now), scopes="user-read-playback-state user-modify-playback-state"))
     db.add(PlaybackDevice(name="Wiedergabe-PC", device_token_hash=hash_token("tok"), last_seen=to_iso(now), spotify_process_status="running", last_report_json=_json.dumps({"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000}, "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}], "default_device": "d1"}, ensure_ascii=False), restart_on_exit=1, listener_address="192.168.1.50:9753", created_at=to_iso(now)))
-    db.add(AppSetting(key="watchdog_last", value='{"ts":"%s","warnings":[],"playing":true,"paused":false,"current_track":"t1","progress_ms":1000}' % to_iso(now)))
+    db.add(AppSetting(key="watchdog_last", value='{"ts":"%s","warnings":[],"playing":true,"paused":false,"current_track":"t1","progress_ms":1000,"active_device_name":"Wiedergabe-PC"}' % to_iso(now)))
     from app.services import audit
 
     audit.log_action(db, "song_add", {"event_id": event.id, "song_id": 1, "spotify_track_id": "t1", "title": "Testlied", "artist": "Künstler", "added_by_user_id": user.id, "added_by": "bob"}, actor_user_id=user.id, spotify_snapshot_id="snap1")
@@ -259,6 +259,17 @@ def main() -> int:
             assert "ml-2" in (attr.get_attribute("class") or "") and "inline-block" in (attr.get_attribute("class") or "")
             assert "Nächster Reset:" in text_of("public-status")
             assert "(Sonnenaufgang)" not in text_of("public-status")
+            # D-447: own line for the most recently added queue song under the current-song line
+            last_added = driver.find_element(By.CSS_SELECTOR, "[data-testid='last-added-song']")
+            la_txt = last_added.text
+            assert la_txt.startswith("Zuletzt hinzugefügt: "), f"D-447: last-added line: {la_txt!r}"
+            assert ("Adminsong" in la_txt or "Testlied" in la_txt) and " · " in la_txt, f"D-447: title/artist/duration: {la_txt!r}"
+            # D-448: the public current-song line no longer shows the playback device,
+            # but keeps the user suffix
+            cs_txt = text_of("current-song")
+            assert "auf „" not in cs_txt, f"D-448: public page must not show the device: {cs_txt!r}"
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-status'] [data-testid='current-device']"), "D-448: no current-device element on public home"
+            assert "(von bob)" in cs_txt, f"D-448: user suffix must stay: {cs_txt!r}"
             # block 11: event name next to the headline
             h1 = driver.find_element(By.CSS_SELECTOR, "h1")
             assert h1.text == "LAN-Playlist · Probelauf", f"h1: {h1.text!r}"
@@ -2237,6 +2248,11 @@ def main() -> int:
             assert mon_attr == dropdown_label, f"D-443: monitoring label {mon_attr!r} must equal dropdown label {dropdown_label!r}"
             mon_txt = driver.execute_script("return document.querySelector(\"[data-testid='monitoring-status']\").textContent;")
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
+            # D-448: monitoring keeps the playback device (testid monitoring-device-name)
+            dev = driver.execute_script(
+                "const el = document.querySelector(\"[data-testid='monitoring-device-name']\"); return el ? el.textContent : null;"
+            )
+            assert dev and "Wiedergabe-PC" in dev, f"D-448: monitoring must keep the device name: {dev!r}"
 
         check("d443-reset-label-matches-dropdown", c_d443_reset_label_matches_dropdown)
 

@@ -99,6 +99,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     if (ok) setTimeout(() => setCopied(false), 2000);
   };
 
+  // D-447: the queue entry with the latest added_at (empty queue -> no line)
+  const lastAdded = s?.queue?.length ? s.queue.reduce((a, b) => ((b.added_at ?? "") >= (a.added_at ?? "") ? b : a)) : null;
+
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-4" data-testid="public-home">
       <header className="flex items-center justify-between">
@@ -122,7 +125,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               <div>Veranstaltung: {s.event.name}</div>
               {s.current ? (
                 <div data-testid="current-song">
-                  {/* MOD-365: shared line, identical to the monitoring page */}
+                  {/* MOD-365: shared line, identical to the monitoring page; D-448: the
+                      public page no longer shows the playback device (monitoring keeps it) */}
                   <CurrentSongLine
                     title={s.current.title}
                     artist={s.current.artist}
@@ -131,12 +135,19 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     paused={s.current.paused}
                     progressMs={progressMs}
                     durationMs={s.current.duration_ms}
-                    deviceName={s.active_device_name}
+                    deviceName={null}
                   />
                 </div>
               ) : (
                 <div data-testid="current-song">
                   <CurrentSongLine title={null} artist={null} addedBy={null} isPlaying={false} paused={false} progressMs={0} durationMs={0} deviceName={null} />
+                </div>
+              )}
+              {/* D-447: own line for the most recently added queue song (no line when empty) */}
+              {lastAdded && (
+                <div data-testid="last-added-song">
+                  Zuletzt hinzugefügt: {lastAdded.title} – {lastAdded.artist} · {formatDuration(lastAdded.duration_ms)}
+                  {!lastAdded.privileged && lastAdded.added_by ? ` · von ${lastAdded.added_by}` : ""}
                 </div>
               )}
               {/* MOD-364: same queue-state hint logic as the monitoring page */}

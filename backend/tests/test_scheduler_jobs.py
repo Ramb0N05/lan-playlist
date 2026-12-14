@@ -379,3 +379,39 @@ def test_watchdog_tick_without_valid_token_keeps_warning_and_skips_api(db, event
     assert calls["n"] == 0
     db.expire_all()
     assert db.execute(select(SpotifyAccount).where(SpotifyAccount.account == "playback")).scalar_one().access_token is None  # re-auth required
+
+
+def test_watchdog_snapshot_carries_cover_urls(db, event):
+    """D-449: watchdog_tick writes the cover URLs from the playback payload (64px variant
+    + 300px via pick_cover_300) into the watchdog_last snapshot."""
+    import json as _json
+
+    from app.models import AppSetting, SpotifyAccount
+
+    acc = SpotifyAccount(account="playback", access_token="tok", refresh_token="rt", expires_at=to_iso(datetime.now(timezone.utc) + timedelta(hours=1)),
+                         authorized_at=to_iso(datetime.now(timezone.utc)), scopes="x")
+    db.add(acc)
+    db.commit()
+
+    class FakeClient:
+        async def get_playback_state(self, token):
+            return {
+                "is_playing": True,
+                "device": {"id": "dev1", "name": "PC"},
+                "context": {"uri": f"spotify:playlist:{event.active_playlist_id}"},
+                "item": {"id": "trk1", "album": {"images": [
+                    {"url": "http://img/640", "width": 640},
+                    {"url": "http://img/300", "width": 300},
+                    {"url": "http://img/64", "width": 64},
+                ]}},
+                "progress_ms": 1000,
+            }
+
+    import asyncio
+
+    result = asyncio.run(jobs.watchdog_tick(db, FakeClient(), now=datetime.now(timezone.utc)))
+    assert result["current_cover_url"] == "http://img/64"
+    assert result["current_cover_url_300"] == "http://img/300"
+    snap = _json.loads(db.get(AppSetting, "watchdog_last").value)
+    assert snap["current_cover_url"] == "http://img/64"
+    assert snap["current_cover_url_300"] == "http://img/300"

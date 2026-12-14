@@ -486,3 +486,46 @@ def test_c1_no_double_count_when_both_channels_see_same_start(client, mdb):
     rows = _play_rows(mdb)
     assert len(rows) == 1, f"double count: {[(r.spotify_track_id, r.observed_via) for r in rows]}"
     assert rows[0].observed_via == "daemon"
+
+
+# --- D-449: cover fallback from the watchdog playback payload ---
+
+
+def test_d449_webapi_cover_fallback_from_watchdog_payload(mdb):
+    # no TrackCache row for t3 -> covers come from the watchdog snapshot (D-449)
+    _watchdog(mdb, current_track="t3", playing=True, current_cover_url="http://img/wd64", current_cover_url_300="http://img/wd300")
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "web_api"
+    assert state["track_id"] == "t3"
+    assert state["cover_url"] == "http://img/wd64"
+    assert state["cover_url_300"] == "http://img/wd300"
+
+
+def test_d449_db_cover_wins_over_watchdog_payload(mdb):
+    # t1 has a TrackCache cover -> the DB value wins, the watchdog payload only fills gaps
+    _watchdog(mdb, current_track="t1", playing=True, current_cover_url="http://img/wd64", current_cover_url_300="http://img/wd300")
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["cover_url"] == "http://img/1"  # from TrackCache, not the watchdog payload
+    assert state["cover_url_300"] == "http://img/wd300"  # cache has no 300px -> filled from the payload
+
+
+def test_d449_daemon_source_cover_fallback_same_track(mdb):
+    # fresh daemon report for t3 (no cache row); the watchdog snapshot covers the same track
+    _watchdog(mdb, current_track="t3", current_cover_url="http://img/wd64", current_cover_url_300="http://img/wd300")
+    _add_device(mdb, {"playback": {"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 5}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["track_id"] == "t3"
+    assert state["cover_url"] == "http://img/wd64"
+    assert state["cover_url_300"] == "http://img/wd300"
+
+
+def test_d449_daemon_source_ignores_watchdog_cover_of_other_track(mdb):
+    # daemon plays t3 while the watchdog snapshot is about t1 -> no fallback (different track)
+    _watchdog(mdb, current_track="t1", current_cover_url="http://img/wd64", current_cover_url_300="http://img/wd300")
+    _add_device(mdb, {"playback": {"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 5}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["track_id"] == "t3"
+    assert state["cover_url"] is None
+    assert state["cover_url_300"] is None
