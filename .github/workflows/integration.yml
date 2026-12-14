@@ -1,0 +1,39 @@
+name: integration
+
+# Block 12e: the ONLY job allowed to reach open-meteo and the JPL ephemeris for real
+# (S-03). Spotify is still never called. de421.bsp (~17 MB) is cached across runs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  reset-time-integration:
+    name: Reset-time integration (real open-meteo + JPL ephemeris)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cache de421.bsp across runs
+        uses: actions/cache@v4
+        with:
+          path: /tmp/reset-integration-data
+          key: de421-bsp-${{ runner.os }}
+          restore-keys: de421-bsp-
+      - name: Install backend test deps
+        working-directory: backend
+        run: |
+          pip install --root-user-action=ignore -e ".[test]"
+      - name: Run reset-time integration tests (real network, retried)
+        working-directory: backend
+        env:
+          RESET_TIME_INTEGRATION: "1"
+          ADMIN_USERNAME: admin
+          ADMIN_PASSWORD: admin-password-123
+          # data dir for the ephemeris = parent of the SQLite path -> cached location
+          DATABASE_URL: sqlite:////tmp/reset-integration-data/app.db
+        run: python -m pytest tests/test_reset_time_integration.py -q

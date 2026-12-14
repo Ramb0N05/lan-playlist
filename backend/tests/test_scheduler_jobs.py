@@ -7,21 +7,49 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app.models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount
+from app.models import AppSetting, Event, PlaybackDevice, Song, SpotifyAccount, SunriseTime
 from app.scheduler import jobs
-from app.services.sunrise import compute_sunrise_local
+from app.services import reset_time
 from app.timeutil import to_iso
 
 
-async def test_ensure_sunrise_times_stores_rows_with_source(db, event):
+async def test_ensure_sunrise_times_stores_current_and_next_day(db, event, monkeypatch):
+    """Block 12: day-current reset rows (current + next event day) with the mode as source;
+    a second run inside the 6 h recalc window adds nothing (mocked reset computation)."""
     now = datetime.now(timezone.utc)
+    calls = {"n": 0}
+
+    async def fake_compute(ev, cfg, local_day, db=None):
+        calls["n"] += 1
+        return (now + timedelta(days=calls["n"]), "sunrise")
+
+    monkeypatch.setattr(reset_time, "compute_reset_utc", fake_compute)
     rows = await jobs.ensure_sunrise_times(db, event, now=now)
-    assert len(rows) >= 1
-    day1 = next(r for r in rows if r.day_index == 1)
-    assert day1.source in ("local", "api", "local_fallback")
-    # idempotent: second run adds nothing new
+    assert [r.day_index for r in rows] == [1, 2]
+    assert all(r.source == "sunrise" for r in rows)
+    assert calls["n"] == 2
+    # idempotent within the 6 h recalculation window
     again = await jobs.ensure_sunrise_times(db, event, now=now)
-    assert again == []
+    assert again == [] and calls["n"] == 2
+    # after the window the rows are recomputed (updated in place, no duplicates)
+    rows3 = await jobs.ensure_sunrise_times(db, event, now=now + timedelta(hours=7))
+    assert rows3 == [] and calls["n"] == 4
+    all_rows = db.execute(select(SunriseTime).where(SunriseTime.event_id == event.id)).scalars().all()
+    assert sorted(r.day_index for r in all_rows) == [1, 2]
+
+
+async def test_ensure_sunrise_times_time_frozen_writes_no_row(db, event, monkeypatch):
+    """Block 12: when the reset cannot be computed (TIME FROZEN), no row is written and
+    apply_due_resets leaves the day running."""
+    now = datetime.now(timezone.utc)
+
+    async def frozen(ev, cfg, local_day, db=None):
+        return None
+
+    monkeypatch.setattr(reset_time, "compute_reset_utc", frozen)
+    rows = await jobs.ensure_sunrise_times(db, event, now=now)
+    assert rows == []
+    assert db.execute(select(SunriseTime)).scalars().all() == []
 
 
 def test_apply_due_resets_with_mocked_clock(db, event, user):
@@ -33,7 +61,7 @@ def test_apply_due_resets_with_mocked_clock(db, event, user):
     day1 = budget.ensure_state(db, event, cfg, user.id, 1)
     day1.budget_remaining_sec = 42
     db.commit()
-    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="local"))
+    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="sunrise"))
     db.commit()
     import asyncio
 
@@ -42,7 +70,7 @@ def test_apply_due_resets_with_mocked_clock(db, event, user):
     day2 = db.execute(select(UserEventState).where(UserEventState.day_index == 2, UserEventState.user_id == user.id)).scalar_one()
     assert day2.budget_remaining_sec == 42 + 5 * 60  # additive mode
     # a second reset for day 3 in the past applies as well
-    db.add(SunriseTime(event_id=event.id, day_index=3, sunrise_ts=to_iso(past), source="local"))
+    db.add(SunriseTime(event_id=event.id, day_index=3, sunrise_ts=to_iso(past), source="sunrise"))
     db.commit()
     applied = asyncio.run(jobs.apply_due_resets(db, now=datetime.now(timezone.utc)))
     assert applied == [3]
@@ -52,7 +80,7 @@ def test_apply_due_resets_skips_future(db, event):
     from app.models import SunriseTime
 
     future = datetime.now(timezone.utc) + timedelta(days=1)
-    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(future), source="local"))
+    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(future), source="sunrise"))
     db.commit()
     import asyncio
 

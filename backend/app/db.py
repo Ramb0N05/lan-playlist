@@ -68,6 +68,59 @@ def _migrate(engine) -> None:
         cfg_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(event_config)"))]
         if "auto_shuffle" not in cfg_cols:
             conn.execute(text("ALTER TABLE event_config ADD COLUMN auto_shuffle INTEGER NOT NULL DEFAULT 0"))
+        # block 6: ~300px cover variant on track_cache
+        tc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
+        if "cover_url_300" not in tc_cols:
+            conn.execute(text("ALTER TABLE track_cache ADD COLUMN cover_url_300 TEXT"))
+        # block 12: reset modes replace the old sunrise sources; SQLite enforces CHECK
+        # constraints on insert, so the constrained tables are rebuilt with data copy
+        cfg_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='event_config'")).scalar()
+        if cfg_sql and "'kad_sun'" not in cfg_sql and ("ck_event_config_source" in cfg_sql or "'api'" in cfg_sql):
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+            conn.execute(text(
+                "CREATE TABLE event_config_new ("
+                "event_id INTEGER PRIMARY KEY REFERENCES events(id), "
+                "budget_day1_min INTEGER NOT NULL, budget_following_days_min INTEGER NOT NULL, "
+                "max_song_min INTEGER NOT NULL, bonus_min_min INTEGER NOT NULL, bonus_max_min INTEGER NOT NULL, "
+                "bonus_per_day INTEGER NOT NULL DEFAULT 1, add_after_sunrise INTEGER NOT NULL DEFAULT 1, "
+                "gaming_required INTEGER NOT NULL DEFAULT 1, budget_reset_mode TEXT NOT NULL DEFAULT 'additive', "
+                "sunrise_source TEXT NOT NULL DEFAULT 'sunrise', reset_fixed_time TEXT, "
+                "auto_shuffle INTEGER NOT NULL DEFAULT 0, "
+                "CONSTRAINT ck_event_config_mode CHECK (budget_reset_mode IN ('additive','hard_bonus_lost','hard_bonus_kept')), "
+                "CONSTRAINT ck_event_config_source CHECK (sunrise_source IN ('sunrise','fixed','mars','kad_sun','kad_mars')))"
+            ))
+            conn.execute(text(
+                "INSERT INTO event_config_new (event_id, budget_day1_min, budget_following_days_min, max_song_min, "
+                "bonus_min_min, bonus_max_min, bonus_per_day, add_after_sunrise, gaming_required, budget_reset_mode, "
+                "sunrise_source, reset_fixed_time, auto_shuffle) "
+                "SELECT event_id, budget_day1_min, budget_following_days_min, max_song_min, "
+                "bonus_min_min, bonus_max_min, bonus_per_day, add_after_sunrise, gaming_required, budget_reset_mode, "
+                # old sources api/local map to sunrise
+                "CASE WHEN sunrise_source IN ('api','local','local_fallback') THEN 'sunrise' ELSE sunrise_source END, "
+                "NULL, auto_shuffle FROM event_config"
+            ))
+            conn.execute(text("DROP TABLE event_config"))
+            conn.execute(text("ALTER TABLE event_config_new RENAME TO event_config"))
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+        sun_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='sunrise_times'")).scalar()
+        if sun_sql and "'kad_sun'" not in sun_sql and ("ck_sunrise_source" in sun_sql or "'local_fallback'" in sun_sql):
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+            conn.execute(text(
+                "CREATE TABLE sunrise_times_new ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL REFERENCES events(id), "
+                "day_index INTEGER NOT NULL, sunrise_ts TEXT NOT NULL, source TEXT NOT NULL, "
+                "CONSTRAINT ck_sunrise_source CHECK (source IN ('sunrise','fixed','mars','kad_sun','kad_mars')), "
+                "CONSTRAINT uq_sunrise_event_day UNIQUE (event_id, day_index))"
+            ))
+            conn.execute(text(
+                "INSERT INTO sunrise_times_new (id, event_id, day_index, sunrise_ts, source) "
+                "SELECT id, event_id, day_index, sunrise_ts, "
+                "CASE WHEN source IN ('api','local','local_fallback') THEN 'sunrise' ELSE source END "
+                "FROM sunrise_times"
+            ))
+            conn.execute(text("DROP TABLE sunrise_times"))
+            conn.execute(text("ALTER TABLE sunrise_times_new RENAME TO sunrise_times"))
+            conn.execute(text("PRAGMA foreign_keys=ON"))
         sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'")).scalar()
         if sql and "ck_users_role" in sql:
             # rebuild users table without the role CHECK constraint

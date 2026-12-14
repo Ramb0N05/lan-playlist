@@ -74,9 +74,13 @@ async def list_events(db: Session = Depends(get_db), admin: User = Depends(requi
                 "bonus_per_day": cfg.bonus_per_day, "add_after_sunrise": bool(cfg.add_after_sunrise),
                 "gaming_required": bool(cfg.gaming_required), "budget_reset_mode": cfg.budget_reset_mode,
                 "sunrise_source": cfg.sunrise_source,
+                "reset_fixed_time": cfg.reset_fixed_time,  # block 12
             } if cfg else None,
         })
-    return {"events": out}
+    from ..services import reset_time
+
+    # block 12: the frontend disables the Mars option while the JPL ephemeris is missing
+    return {"events": out, "ephemeris_available": reset_time.ephemeris_available()}
 
 
 @router.post("/events", status_code=201)
@@ -121,6 +125,7 @@ async def create_event(payload: EventCreateRequest, db: Session = Depends(get_db
         gaming_required=1 if payload.gaming_required else 0,
         budget_reset_mode=payload.budget_reset_mode,
         sunrise_source=payload.sunrise_source,
+        reset_fixed_time=payload.reset_fixed_time,
     )
     db.add(config)
     audit.log_action(db, "config_change", {"event_id": event.id, "created": True}, actor_user_id=admin.id)
@@ -171,6 +176,13 @@ def update_event(event_id: int, payload: EventUpdateRequest, db: Session = Depen
         change_payload.update({"key": key, "old_value": old_values.get(key), "new_value": changes[key]})
     else:
         change_payload["keys"] = sorted(changes)
+    # block 12: the event form also carries the reset mode + fixed time -> persist on the config
+    config = db.get(EventConfig, event_id)
+    if config is not None:
+        if payload.sunrise_source is not None:
+            config.sunrise_source = payload.sunrise_source
+        if payload.reset_fixed_time is not None:
+            config.reset_fixed_time = payload.reset_fixed_time
     audit.log_action(db, "config_change", change_payload, actor_user_id=admin.id)
     db.commit()
     return {"ok": True}

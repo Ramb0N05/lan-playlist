@@ -24,14 +24,15 @@ from ..models import (
     SpotifyAccount,
     SunriseTime,
 )
-from ..services import audit, budget
-from ..services.sunrise import sunrise_for_day
+from ..services import audit, budget, reset_time
 from ..spotify.client import QuotaActiveError, QuotaExceededError, ThrottleActiveError
 from ..timeutil import parse_iso, to_iso, utcnow_iso
 
 logger = logging.getLogger(__name__)
 
-SUNRISE_HORIZON_DAYS = 14
+SUNRISE_HORIZON_DAYS = 14  # legacy constant, kept for compatibility; unused since block 12
+# block 12: reset times are computed day-current and recalculated at most every 6 h
+RESET_RECALC_INTERVAL_SEC = 6 * 3600
 
 # MOD-357: in-flight guard for heartbeat-triggered immediate watchdog ticks
 # (analog to the scheduler's max_instances/coalesce: no tick piles up)
@@ -90,25 +91,41 @@ def _set_setting(db: Session, key: str, value: str) -> None:
 
 
 async def ensure_sunrise_times(db: Session, event: Event, now: datetime | None = None) -> list[SunriseTime]:
-    """Compute and store upcoming sunrises for the active event (ANF-012)."""
+    """Compute and store the reset times of the current and the next event day (ANF-012,
+    block 12: day-current instead of a 14-day horizon, recalculated at most every 6 h).
+
+    The reset mode comes from EventConfig.sunrise_source (sunrise/mars/kad_sun/kad_mars/
+    fixed); the computation itself lives in services.reset_time (Skyfield + open-meteo,
+    mocked in tests). A day whose reset cannot be computed (TIME FROZEN) gets no row, so
+    apply_due_resets leaves that day running."""
+    from zoneinfo import ZoneInfo
+
     now = now or datetime.now(timezone.utc)
+    last_calc = _get_setting(db, f"reset_times_computed_at_{event.id}")
+    if last_calc is not None and (now - parse_iso(last_calc)).total_seconds() < RESET_RECALC_INTERVAL_SEC:
+        return []
     config = db.get(EventConfig, event.id)
+    tz = ZoneInfo(event.timezone)
+    start_local = parse_iso(event.start_ts).astimezone(tz)
+    applied = int(_get_setting(db, f"sunrise_applied_{event.id}") or 0)
     created: list[SunriseTime] = []
-    start = parse_iso(event.start_ts)
-    for day_index in range(1, SUNRISE_HORIZON_DAYS + 1):
+    for day_index in (max(1, applied + 1), applied + 2):
+        local_day = (start_local + timedelta(days=day_index - 1)).date()
+        result = await reset_time.compute_reset_utc(event, config, local_day, db)
+        if result is None:
+            continue  # TIME FROZEN: no row for this day
+        reset_ts, source_used = result
         existing = db.execute(
             select(SunriseTime).where(SunriseTime.event_id == event.id, SunriseTime.day_index == day_index)
         ).scalar_one_or_none()
-        if existing is not None:
-            continue
-        date = start + timedelta(days=day_index - 1)
-        if date.date() > (now + timedelta(days=SUNRISE_HORIZON_DAYS)).date():
-            break
-        source = config.sunrise_source if config else "api"
-        sunrise_ts, source_used = await sunrise_for_day(event.location_lat, event.location_lng, date, source)
-        row = SunriseTime(event_id=event.id, day_index=day_index, sunrise_ts=to_iso(sunrise_ts), source=source_used)
-        db.add(row)
-        created.append(row)
+        if existing is None:
+            row = SunriseTime(event_id=event.id, day_index=day_index, sunrise_ts=to_iso(reset_ts), source=source_used)
+            db.add(row)
+            created.append(row)
+        else:
+            existing.sunrise_ts = to_iso(reset_ts)
+            existing.source = source_used
+    _set_setting(db, f"reset_times_computed_at_{event.id}", to_iso(now))
     db.flush()
     return created
 

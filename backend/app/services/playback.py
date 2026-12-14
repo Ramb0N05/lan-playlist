@@ -278,6 +278,7 @@ def resolve_track_db(db: Session, track_id: str | None) -> dict | None:
             "position": song.position_in_playlist,
             "added_by_user_id": song.added_by_user_id,
             "cover_url": None,
+            "cover_url_300": None,
             "song_id": song.id,  # MOD-385: internal Song id for the queue highlight
         }
     cache = db.get(TrackCache, track_id)
@@ -291,6 +292,7 @@ def resolve_track_db(db: Session, track_id: str | None) -> dict | None:
         "position": 0,
         "added_by_user_id": None,
         "cover_url": cache.cover_url,
+        "cover_url_300": cache.cover_url_300,
         "song_id": None,  # MOD-385: no Song row -> no queue highlight possible
     }
 
@@ -343,6 +345,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             "position": song.position_in_playlist if song else 0,
             "added_by_user_id": song.added_by_user_id if song else None,
             "cover_url": cache.cover_url if cache else None,
+            "cover_url_300": cache.cover_url_300 if cache else None,  # block 6
             "song_id": song.id if song else None,  # MOD-385: matched Song row for the queue highlight
             "position_ms": daemon_playback.get("position_ms"),
             "is_playing": bool(daemon_playback.get("playing")),
@@ -361,6 +364,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
         "position": resolved["position"] if resolved else 0,
         "added_by_user_id": resolved["added_by_user_id"] if resolved else None,
         "cover_url": resolved["cover_url"] if resolved else None,
+        "cover_url_300": resolved.get("cover_url_300") if resolved else None,  # block 6
         "song_id": resolved["song_id"] if resolved else None,  # MOD-385: from resolve_track_db
         "position_ms": watchdog.get("progress_ms", 0),
         "is_playing": bool(watchdog.get("playing")),
@@ -400,12 +404,15 @@ async def resolve_current_track(db: Session, track_id: str | None) -> dict | Non
 
                 data = await SpotifyClient().get_track(track_id, token)
                 images = (data.get("album") or {}).get("images") or []
+                from .playlist import pick_cover_300
+
                 cache = TrackCache(
                     spotify_track_id=track_id,
                     title=data["name"],
                     artist=", ".join(a["name"] for a in data.get("artists", [])),
                     duration_ms=data.get("duration_ms", 0),
                     cover_url=images[-1]["url"] if images else None,
+                    cover_url_300=pick_cover_300(images),
                     fetched_at=utcnow_iso(),
                 )
                 db.add(cache)
@@ -570,6 +577,8 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             "in_queue": queue_state == "ok",  # MOD-355: manual queue detection (kept, derived from MOD-364)
             "queue_state": queue_state,  # MOD-364: ok | foreign_playlist | manual_queue | unknown
             "added_by": users.get(state["added_by_user_id"]) if state["added_by_user_id"] else None,  # MOD-365: display name like the public page
+            "cover_url": state["cover_url"],  # block 6: large cover on the monitoring card
+            "cover_url_300": state.get("cover_url_300"),  # block 6
         },
         "devices": device_info,
         "spotify_accounts": accounts,

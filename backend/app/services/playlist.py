@@ -30,6 +30,22 @@ class PlaylistError(Exception):
         self.details = details or {}
 
 
+def pick_cover_300(images: list) -> str | None:
+    """Block 6: pick the image closest to 300x300 px (Spotify sends several sizes)."""
+    best_url = None
+    best_dist = None
+    for img in images or []:
+        url = img.get("url")
+        width = img.get("width") or 0
+        if not url:
+            continue
+        dist = abs(width - 300)
+        if best_dist is None or dist < best_dist:
+            best_dist = dist
+            best_url = url
+    return best_url
+
+
 async def get_track_metadata(db: Session, spotify_client, track_id: str, admin_token: str) -> TrackCache:
     """Return cached track metadata or fetch it once via GET /v1/tracks/{id} (ANF-032)."""
     cached = db.get(TrackCache, track_id)
@@ -37,16 +53,15 @@ async def get_track_metadata(db: Session, spotify_client, track_id: str, admin_t
         return cached
     data = await spotify_client.get_track(track_id, admin_token)
     artists = ", ".join(a["name"] for a in data.get("artists", []))
-    cover = None
     images = data.get("album", {}).get("images", [])
-    if images:
-        cover = images[-1]["url"]
+    cover = images[-1]["url"] if images else None
     entry = TrackCache(
         spotify_track_id=track_id,
         title=data["name"],
         artist=artists,
         duration_ms=data["duration_ms"],
         cover_url=cover,
+        cover_url_300=pick_cover_300(images),
         fetched_at=utcnow_iso(),
     )
     db.add(entry)
@@ -491,6 +506,7 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
                     artist=artists,
                     duration_ms=track.get("duration_ms", 0),
                     cover_url=images[-1]["url"] if images else None,
+                    cover_url_300=pick_cover_300(images),
                     fetched_at=utcnow_iso(),
                 ))
                 # MOD-383: flush so the Song-creation loop below sees the new cache row

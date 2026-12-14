@@ -4,8 +4,22 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .services.reset_time import RESET_MODES, parse_fixed_time
+
 PASSWORD_MIN_LENGTH = 8
 PASSWORD_RULE_TEXT = f"Mindestens {PASSWORD_MIN_LENGTH} Zeichen"
+
+
+def validate_reset_mode(value: str) -> str:
+    if value not in RESET_MODES:
+        raise ValueError(f"Unbekannter Reset-Termin-Modus: {value}")
+    return value
+
+
+def validate_fixed_time(value: str | None) -> str | None:
+    if value is not None and parse_fixed_time(value) is None:
+        raise ValueError("Feste Uhrzeit muss das Format hh:mm haben (00:00-23:59)")
+    return value
 
 
 def validate_password_strength(value: str) -> str:
@@ -54,7 +68,18 @@ class EventCreateRequest(BaseModel):
     add_after_sunrise: bool = True
     gaming_required: bool = True
     budget_reset_mode: str = "additive"
-    sunrise_source: str = "api"
+    sunrise_source: str = "sunrise"  # block 12: reset mode, default sunrise
+    reset_fixed_time: str | None = None  # block 12: hh:mm for the "fixed" mode
+
+    @field_validator("sunrise_source")
+    @classmethod
+    def _reset_mode(cls, v: str) -> str:
+        return validate_reset_mode(v)
+
+    @field_validator("reset_fixed_time")
+    @classmethod
+    def _fixed_time(cls, v: str | None) -> str | None:
+        return validate_fixed_time(v)
 
 
 class EventUpdateRequest(BaseModel):
@@ -66,6 +91,18 @@ class EventUpdateRequest(BaseModel):
     location_lat: float | None = None
     location_lng: float | None = None
     timezone: str | None = None
+    sunrise_source: str | None = None  # block 12: reset mode change via the event form
+    reset_fixed_time: str | None = None  # block 12: hh:mm for the "fixed" mode
+
+    @field_validator("sunrise_source")
+    @classmethod
+    def _reset_mode(cls, v: str | None) -> str | None:
+        return validate_reset_mode(v) if v is not None else v
+
+    @field_validator("reset_fixed_time")
+    @classmethod
+    def _fixed_time(cls, v: str | None) -> str | None:
+        return validate_fixed_time(v)
 
 
 class EventConfigUpdateRequest(BaseModel):
@@ -78,7 +115,18 @@ class EventConfigUpdateRequest(BaseModel):
     add_after_sunrise: bool | None = None
     gaming_required: bool | None = None
     budget_reset_mode: str | None = None
-    sunrise_source: str | None = None
+    sunrise_source: str | None = None  # block 12: reset mode
+    reset_fixed_time: str | None = None  # block 12: hh:mm for the "fixed" mode
+
+    @field_validator("sunrise_source")
+    @classmethod
+    def _reset_mode(cls, v: str | None) -> str | None:
+        return validate_reset_mode(v) if v is not None else v
+
+    @field_validator("reset_fixed_time")
+    @classmethod
+    def _fixed_time(cls, v: str | None) -> str | None:
+        return validate_fixed_time(v)
 
 
 class UserCreateRequest(BaseModel):

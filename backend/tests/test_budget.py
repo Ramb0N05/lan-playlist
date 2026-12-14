@@ -37,7 +37,7 @@ def test_reset_additive_keeps_remainder(db, event, user):
     day1.budget_remaining_sec = 120  # 2 min left
     day1.bonus_sec = 60
     db.commit()
-    sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
+    sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="sunrise")
     db.add(sunrise)
     db.commit()
     budget.apply_reset(db, event, cfg, sunrise)
@@ -55,7 +55,7 @@ def test_reset_hard_bonus_lost(db, event, user):
     day1.budget_remaining_sec = 120
     day1.bonus_sec = 60
     db.commit()
-    sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
+    sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="sunrise")
     db.add(sunrise)
     db.commit()
     budget.apply_reset(db, event, cfg, sunrise)
@@ -73,7 +73,7 @@ def test_reset_hard_bonus_kept(db, event, user):
     day1.budget_remaining_sec = 120
     day1.bonus_sec = 60
     db.commit()
-    sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
+    sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="sunrise")
     db.add(sunrise)
     db.commit()
     budget.apply_reset(db, event, cfg, sunrise)
@@ -149,7 +149,7 @@ def test_reset_with_gaming_required_carries_per_mode(db, event, user):
         else:
             flag.value = "1"
         db.commit()
-        sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
+        sunrise = SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="sunrise")
         db.add(sunrise)
         db.commit()
         budget.apply_reset(db, event, cfg, sunrise)
@@ -207,7 +207,7 @@ def _set_day(db, event, day: int) -> None:
 
 
 def _reset_to_day(db, event, cfg, day: int) -> None:
-    sunrise = SunriseTime(event_id=event.id, day_index=day, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="local")
+    sunrise = SunriseTime(event_id=event.id, day_index=day, sunrise_ts=to_iso(datetime.now(timezone.utc)), source="sunrise")
     db.add(sunrise)
     db.commit()
     budget.apply_reset(db, event, cfg, sunrise)

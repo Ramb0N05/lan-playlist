@@ -162,7 +162,10 @@ class EventConfig(Base):
     add_after_sunrise: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     gaming_required: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     budget_reset_mode: Mapped[str] = mapped_column(String, nullable=False, default="additive")
-    sunrise_source: Mapped[str] = mapped_column(String, nullable=False, default="api")
+    # block 12: sunrise_source now holds the reset mode (default sunrise); reset_fixed_time
+    # is the hh:mm time of the "fixed" mode in the event timezone
+    sunrise_source: Mapped[str] = mapped_column(String, nullable=False, default="sunrise")
+    reset_fixed_time: Mapped[str | None] = mapped_column(String, nullable=True)
     auto_shuffle: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # MOD-399 (D-089)
 
     __table_args__ = (
@@ -170,7 +173,10 @@ class EventConfig(Base):
             "budget_reset_mode IN ('additive','hard_bonus_lost','hard_bonus_kept')",
             name="ck_event_config_mode",
         ),
-        CheckConstraint("sunrise_source IN ('api','local')", name="ck_event_config_source"),
+        CheckConstraint(
+            "sunrise_source IN ('sunrise','fixed','mars','kad_sun','kad_mars')",
+            name="ck_event_config_source",
+        ),
     )
 
 
@@ -184,7 +190,7 @@ class SunriseTime(Base):
     source: Mapped[str] = mapped_column(String, nullable=False)
 
     __table_args__ = (
-        CheckConstraint("source IN ('api','local','local_fallback')", name="ck_sunrise_source"),
+        CheckConstraint("source IN ('sunrise','fixed','mars','kad_sun','kad_mars')", name="ck_sunrise_source"),
         UniqueConstraint("event_id", "day_index", name="uq_sunrise_event_day"),
     )
 
@@ -212,6 +218,7 @@ class TrackCache(Base):
     artist: Mapped[str] = mapped_column(String, nullable=False)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     cover_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    cover_url_300: Mapped[str | None] = mapped_column(String, nullable=True)  # block 6: ~300px variant for the large covers
     fetched_at: Mapped[str] = mapped_column(String, nullable=False)
 
 

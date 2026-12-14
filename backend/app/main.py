@@ -38,7 +38,7 @@ from .routes import (
     user,
 )
 from .scheduler import jobs
-from .services.sunrise import sunrise_for_day  # noqa: F401  (used by scheduler)
+from .services import reset_time  # noqa: F401  (reset-time modes, used by the scheduler)
 from .timeutil import utcnow_iso
 
 logger = logging.getLogger("lan-playlist")

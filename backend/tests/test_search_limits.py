@@ -76,7 +76,7 @@ def sdb():
     session.commit()
     session.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8,
                             bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=0, gaming_required=0,
-                            budget_reset_mode="additive", sunrise_source="local"))
+                            budget_reset_mode="additive", sunrise_source="sunrise"))
     session.commit()
     yield session
     session.close()

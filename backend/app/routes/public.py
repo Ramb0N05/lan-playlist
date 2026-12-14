@@ -20,6 +20,13 @@ def _active_event(db: Session) -> Event | None:
     return db.execute(select(Event).where(Event.status == "active")).scalars().first()
 
 
+def _reset_mode_label(cfg) -> str:
+    from ..services.reset_time import DEFAULT_RESET_MODE, RESET_MODE_LABELS
+
+    mode = cfg.sunrise_source if cfg else DEFAULT_RESET_MODE
+    return RESET_MODE_LABELS.get(mode, RESET_MODE_LABELS[DEFAULT_RESET_MODE])
+
+
 @router.get("/status")
 async def public_status(db: Session = Depends(get_db)):
     event = _active_event(db)
@@ -46,6 +53,7 @@ async def public_status(db: Session = Depends(get_db)):
     # MOD-383: full cache map for covers and the DB-only display fallback
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
     covers = {tid: c.cover_url for tid, c in caches.items()}
+    covers_300 = {tid: c.cover_url_300 for tid, c in caches.items()}
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
     # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
@@ -84,6 +92,7 @@ async def public_status(db: Session = Depends(get_db)):
             "source": playback_state["source"],
             "track_id": track_id,
             "cover_url": (covers.get(track_id) if track_id else None) or playback_state["cover_url"],
+            "cover_url_300": (covers_300.get(track_id) if track_id else None) or playback_state.get("cover_url_300"),  # block 6
             "queue_state": compute_queue_state(db, playback_state, watchdog),  # MOD-364: identical classification as monitoring
         }
     from ..services.playlist import song_display_fields
@@ -123,7 +132,8 @@ async def public_status(db: Session = Depends(get_db)):
         "volume_percent": watchdog.get("volume_percent"),
         "active_device_name": watchdog.get("active_device_name"),
         "foreign_context": bool(watchdog.get("foreign_context")),
-        "sunrise_source": cfg.sunrise_source if cfg else "api",
+        "sunrise_source": cfg.sunrise_source if cfg else "sunrise",  # block 12: reset mode key kept
+        "reset_mode_label": _reset_mode_label(cfg),  # block 10: label of the configured reset mode
         "server_version": get_version(),
     }
 

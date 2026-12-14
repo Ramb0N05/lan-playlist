@@ -120,7 +120,7 @@ def event(db):
         add_after_sunrise=0,
         gaming_required=0,
         budget_reset_mode="additive",
-        sunrise_source="local",
+        sunrise_source="sunrise",
     )
     db.add(cfg)
     db.commit()

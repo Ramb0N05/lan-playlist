@@ -208,7 +208,7 @@ def api_db():
     session.commit()
     session.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8,
                             bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=0, gaming_required=0,
-                            budget_reset_mode="additive", sunrise_source="local"))
+                            budget_reset_mode="additive", sunrise_source="sunrise"))
     _seed_accounts(session)
     session.commit()
     yield session
@@ -288,7 +288,7 @@ def test_auto_shuffle_runs_once_per_due_reset_day(db, event, user):
     songs = _add_songs(db, event, 10)
     _seed_accounts(db)
     past = datetime.now(timezone.utc) - timedelta(minutes=5)
-    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="local"))
+    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="sunrise"))
     db.commit()
 
     mock = SpotifyApiMock()
@@ -315,7 +315,7 @@ def test_no_auto_shuffle_when_disabled(db, event, user):
     _add_songs(db, event, 5)
     _seed_accounts(db)
     past = datetime.now(timezone.utc) - timedelta(minutes=5)
-    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="local"))
+    db.add(SunriseTime(event_id=event.id, day_index=2, sunrise_ts=to_iso(past), source="sunrise"))
     db.commit()
     mock = SpotifyApiMock()
     asyncio.run(jobs.apply_due_resets(db, mock.make_client(), now=datetime.now(timezone.utc)))

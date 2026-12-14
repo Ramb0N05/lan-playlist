@@ -8,7 +8,7 @@ L-01: Code identifiers, comments, README, and terminal output are English (NFR-0
 ## Spec (S-01..S-03)
 S-01: The original specification is versioned at `spec/v0.0.1.md`; the current delta spec is `spec/new.md`. On conflicts, the spec wins for domain questions.
 S-02: Git workflow: commit directly to `main`, granular commits per change, commit messages name the implemented ANF-/NFR-IDs.
-S-03: Tests never call the real Spotify API; every Spotify/sunrise call in tests and CI is mocked.
+S-03: Tests never call the real Spotify API; every Spotify call in tests and CI is mocked. Exception (block 12): open-meteo and the JPL ephemeris (de421.bsp) may be called for real ONLY in the dedicated CI integration job (.github/workflows/integration.yml); all local unit tests mock them.
 
 ## Versioning (V-01..V-05)
 V-01: Each component (backend, daemon, frontend) has exactly one `VERSION` file in its directory; all version info is read only from there.

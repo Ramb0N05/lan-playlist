@@ -65,7 +65,7 @@ def test_add_after_sunrise_blocks(db, event, user):
     cfg.add_after_sunrise = 1
     db.commit()
     future = datetime.now(timezone.utc) + timedelta(hours=1)
-    db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(future), source="local"))
+    db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(future), source="sunrise"))
     db.commit()
     ctx = _ctx(db, event, user)
     with pytest.raises(ChainViolation) as exc:

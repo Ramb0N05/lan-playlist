@@ -18,7 +18,7 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
     "argon2-cffi>=25.1" \
     "pydantic>=2.14" \
     "pydantic-settings>=2.16" \
-    "astral>=3.2"
+    "skyfield>=1.55"
 COPY backend/app ./app
 COPY backend/VERSION ./VERSION
 COPY --from=frontend-build /frontend/dist ./frontend/dist
