@@ -1,7 +1,6 @@
-// block 6: large square cover that dynamically matches the height of its card.
-// A stretched flex item has no definite height during width resolution, so
-// aspect-ratio alone cannot derive the width; the row height is measured via
-// ResizeObserver and applied as an explicit square size instead.
+// C3: large square cover as its own column next to the content. The square side is
+// measured from the LEFT CONTENT COLUMN (previousElementSibling), never from the row
+// that contains the cover itself, so the cover can never grow the card (no feedback).
 import { useEffect, useRef, useState } from "react";
 
 export function SquareCover({ src, testId, className = "" }: { src: string; testId: string; className?: string }) {
@@ -9,19 +8,19 @@ export function SquareCover({ src, testId, className = "" }: { src: string; test
   const [size, setSize] = useState(0);
 
   useEffect(() => {
-    const row = wrapperRef.current?.parentElement;
-    if (!row) return;
-    const update = () => setSize(row.clientHeight);
+    const content = wrapperRef.current?.previousElementSibling;
+    if (!content) return;
+    const update = () => setSize(content.clientHeight);
     update();
     const observer = new ResizeObserver(update);
-    observer.observe(row);
+    observer.observe(content);
     return () => observer.disconnect();
   }, []);
 
   return (
     <div
       ref={wrapperRef}
-      className={`shrink-0 self-stretch ${className}`}
+      className={`shrink-0 self-start ${className}`}
       style={size > 0 ? { width: size, height: size } : undefined}
     >
       <img src={src} alt="" className="h-full w-full rounded object-cover" data-testid={testId} />

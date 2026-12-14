@@ -202,10 +202,11 @@ export function MonitoringAdmin() {
   return (
     <div className="space-y-4" data-testid="monitoring-admin">
       <Card>
-        <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
-        {/* block 6: flex layout, large square cover on the right stretched to the card height */}
-        <div className="flex items-stretch gap-2">
+        {/* C3: heading lives in the left content column; the large square cover is the
+            right column and spans the full inner height without growing the card */}
+        <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="monitoring-status">
+          <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
           <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
           <div data-testid="monitoring-current-track">
             {/* MOD-365: shared line, identical to the public page (MOD-200: never a raw track id) */}
@@ -254,7 +255,7 @@ export function MonitoringAdmin() {
           )}
         </div>
         {m?.current_track?.title && (m.current_track.cover_url_300 || m.current_track.cover_url) && (
-          // block 6: large square cover matching the card height; no placeholder without a song
+          // C3/C11: large square cover (300x300 source preferred); no placeholder without a song
           <SquareCover src={m.current_track.cover_url_300 || m.current_track.cover_url || ""} testId="monitoring-cover-large" />
         )}
         </div>

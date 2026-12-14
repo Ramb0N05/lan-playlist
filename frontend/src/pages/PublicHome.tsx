@@ -86,11 +86,13 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       </header>
 
       <Card>
-        <h2 className="mb-2 text-lg font-semibold">Aktueller Status</h2>
         {s?.event ? (
-          // block 6: flex layout, large square cover on the right stretched to the card height
-          <div className="flex items-stretch gap-3">
+          // C3: heading lives in the left content column; the large square cover is the
+          // right column and spans the full inner height of the card without ever
+          // influencing the card size (measured from the content column, not the row)
+          <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="public-status">
+              <h2 className="mb-2 text-lg font-semibold">Aktueller Status</h2>
               <div>Veranstaltung: {s.event.name}</div>
               {s.current ? (
                 <div data-testid="current-song">
@@ -138,7 +140,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               )}
             </div>
             {s.current && (s.current.cover_url_300 || s.current.cover_url) && (
-              // block 6: large square cover matching the card height; no placeholder without a song
+              // C3/C11: large square cover (300x300 source preferred); no placeholder without a song
               <SquareCover src={s.current.cover_url_300 || s.current.cover_url || ""} testId="current-cover-large" />
             )}
           </div>
