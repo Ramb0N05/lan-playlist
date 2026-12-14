@@ -54,7 +54,7 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
       {/* D-445: from md the two song charts sit side by side in two equal-width columns
           (same chart content width), below md stacked as before; identical row order in
           both charts (the plays order, matched via position) */}
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-2 md:grid-cols-2">
         {/* B6: horizontal bars with a category axis and a height that grows with the
             entry count, so every song title stays fully readable */}
         <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid={`${prefix}-plays`}>

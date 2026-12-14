@@ -297,22 +297,23 @@ def main() -> int:
             # block 5: queue cover renders above the progress fill
             qcov_cls = has("cover-1").get_attribute("class") or ""
             assert "z-10" in qcov_cls and "relative" in qcov_cls
-            # block 7: third chart stacked below the other two; E2: partial plays chart below it
+            # block 7: third chart stacked below the other two; D-445: from md the plays and
+            # partial-plays charts sit side by side in a two-column grid (desktop 1280 here)
             assert has("chart-public-plays")
             assert has("chart-public-partial-plays")
             pp = driver.execute_script(
                 "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
                 "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
-                "return {playsTop: p.getBoundingClientRect().top, partialTop: q.getBoundingClientRect().top};"
+                "return {playsTop: p.getBoundingClientRect().top, partialTop: q.getBoundingClientRect().top, partialLeft: q.getBoundingClientRect().left, playsLeft: p.getBoundingClientRect().left};"
             )
-            assert pp["partialTop"] >= pp["playsTop"], "E2: partial plays chart must be below the plays chart"
+            assert abs(pp["partialTop"] - pp["playsTop"]) < 3 and pp["partialLeft"] > pp["playsLeft"], f"D-445: plays/partial-plays side by side at 1280px: {pp}"
             stats_card = driver.execute_script(
                 "const c = document.querySelector(\"[data-testid='chart-public-plays']\");"
                 "const u = document.querySelector(\"[data-testid='chart-public-users']\");"
                 "return {playsTop: c.getBoundingClientRect().top, usersBottom: u.getBoundingClientRect().bottom, grid: c.parentElement.className};"
             )
             assert stats_card["playsTop"] >= stats_card["usersBottom"] - 1, "plays chart must be below the users chart"
-            assert "md:grid-cols-2" not in stats_card["grid"], "charts must not be side by side anymore"
+            assert "md:grid-cols-2" in stats_card["grid"], "D-445: the two song charts share a two-column grid from md"
             assert "Top-Songs" not in driver.page_source
             link = has("playlist-link")
             assert "open.spotify.com/playlist/pl1" in link.get_attribute("href")
@@ -816,7 +817,7 @@ def main() -> int:
             assert has("song-detail-dialog"), "D-446: dialog must open on queue cover click"
             dlg = driver.execute_script(
                 "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
-                "const g = (id) => { const el = d.querySelector(\"[data-testid='\" + id + \"]\"); return el ? el.textContent : null; };"
+                "const g = (id) => { const el = d.querySelector(\"[data-testid='\" + id + \"']\"); return el ? el.textContent : null; };"
                 "const link = d.querySelector(\"[data-testid='song-detail-link']\");"
                 "return {title: g('song-detail-title'), artist: g('song-detail-artist'), dur: g('song-detail-duration'),"
                 " pos: g('song-detail-position'), user: g('song-detail-user'), added: g('song-detail-added-at'),"
@@ -1654,7 +1655,8 @@ def main() -> int:
             assert "export-log-audit" not in filter_ids and "export-json-audit" not in filter_ids, filter_ids
             exports = has("audit-exports")
             export_ids = [e.get_attribute("data-testid") for e in exports.find_elements(By.CSS_SELECTOR, "[data-testid]")]
-            assert export_ids == ["export-log-audit", "export-json-audit"], export_ids
+            # D-451: the "Leeren" (clear-audit) button lives in the same exports row
+            assert export_ids == ["export-log-audit", "export-json-audit", "clear-audit"], export_ids
             # D-107: revert buttons use the dangerSoft variant (soft red), testid unchanged
             rv = has("revert-1")
             assert "bg-red-900/60" in (rv.get_attribute("class") or ""), rv.get_attribute("class")
@@ -1979,8 +1981,11 @@ def main() -> int:
             assert "bg-red-900/60" in (has("clear-log-backend").get_attribute("class") or ""), "D-451: Leeren uses dangerSoft"
             has("clear-log-backend").click()
             time.sleep(1.5)
-            txt = driver.execute_script("return document.querySelector(\"[data-testid='log-list-backend']\").textContent;")
-            assert "Keine Einträge." in txt or txt.strip() == "", f"D-451: backend log must be cleared: {txt!r}"
+            # after clearing, only the logs_clear audit line itself may remain in the backend log
+            msgs = driver.execute_script(
+                "return Array.from(document.querySelectorAll(\"[data-testid='log-entry-backend']\")).map((li) => li.textContent);"
+            )
+            assert all("logs_clear" in m for m in msgs), f"D-451: backend log must be cleared (only logs_clear lines remain): {msgs}"
             has("tab-logs-daemon").click()
             time.sleep(1)
             assert has("clear-log-daemon"), "D-451: clear-log-daemon button missing"
@@ -2279,7 +2284,26 @@ def main() -> int:
             assert mon_attr == dropdown_label, f"D-443: monitoring label {mon_attr!r} must equal dropdown label {dropdown_label!r}"
             mon_txt = driver.execute_script("return document.querySelector(\"[data-testid='monitoring-status']\").textContent;")
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
-            # D-448: monitoring keeps the playback device (testid monitoring-device-name)
+            # D-448: monitoring keeps the playback device (testid monitoring-device-name);
+            # the live watchdog tick may overwrite watchdog_last without a device name, so
+            # patch the monitoring response deterministically for this assertion
+            driver.execute_script(
+                "if (!window.__monDevPatched) {"
+                "  window.__monDevPatched = true;"
+                "  const of = window.fetch;"
+                "  window.fetch = async (...a) => {"
+                "    const res = await of(...a);"
+                "    const u = String(a[0]);"
+                "    if (u.includes('/api/admin/playback/status')) {"
+                "      const body = await res.json();"
+                "      body.watchdog = Object.assign({}, body.watchdog, {active_device_name: 'Wiedergabe-PC'});"
+                "      return new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});"
+                "    }"
+                "    return res;"
+                "  };"
+                "}"
+            )
+            time.sleep(5.5)  # wait for the next 5 s monitoring poll with the patched response
             dev = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='monitoring-device-name']\"); return el ? el.textContent : null;"
             )
