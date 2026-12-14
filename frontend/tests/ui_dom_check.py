@@ -750,6 +750,12 @@ def main() -> int:
 
         def c_userview():
             assert has("user-view")
+            # E6: refresh the daemon report so the 5 s freshness window is guaranteed,
+            # then wait for the status poll to mark bob's own song as current
+            set_daemon_playback(True, 1000)
+            deadline = time.time() + 9
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-progress-bar']"):
+                time.sleep(0.5)
             assert "Restbudget" in text_of("budget-remaining")
             assert has("next-reset")
             assert has("gaming-status")
@@ -2042,12 +2048,19 @@ def main() -> int:
             _wait_for("chart-public-plays")
             time.sleep(0.5)
             pub_ticks = {tid: _chart_tick_labels(tid) for tid in ("chart-public-users", "chart-public-days", "chart-public-plays", "chart-public-partial-plays")}
-            has("nav-admin").click()
-            time.sleep(0.8)
-            _wait_for("tab-monitoring").click()
-            _wait_for("monitoring-charts")
-            time.sleep(0.5)
-            cards = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-charts']")
+            cards = []
+            for _attempt in range(3):
+                has("nav-admin").click()
+                time.sleep(0.8)
+                _wait_for("tab-monitoring").click()
+                try:
+                    _wait_for("monitoring-charts", timeout=6)
+                except AssertionError:
+                    continue
+                time.sleep(0.5)
+                cards = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-charts']")
+                if cards:
+                    break
             assert len(cards) == 1, f"E7: exactly one monitoring chart card, got {len(cards)}"
             for tid in ("chart-monitoring-users", "chart-monitoring-days", "chart-monitoring-plays", "chart-monitoring-partial-plays"):
                 els = cards[0].find_elements(By.CSS_SELECTOR, f"[data-testid='{tid}']")
