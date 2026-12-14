@@ -8,6 +8,7 @@ import { Button, Card, Select, formatDuration } from "../../components/ui";
 import { CurrentSongLine, QueueStateHint } from "../../components/CurrentSong";
 import { ResetSourceAttribution } from "../../components/Attribution";
 import { SquareCover } from "../../components/SquareCover";
+import { SongDetailDialog, type SongDetail } from "../../components/SongDetailDialog";
 import { StatsCharts, type StatsChartData } from "../../components/StatsCharts";
 import { copyText } from "../../lib/clipboard";
 import { resetModeLabel } from "../../lib/resetModes";
@@ -36,6 +37,28 @@ export function MonitoringAdmin() {
   const [volumeValues, setVolumeValues] = useState<Record<VolumeChannel, number>>({ webapi: 50, daemon_os: 50, daemon_spotify: 50 });
   const [selectedDevice, setSelectedDevice] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  // D-458: song detail dialog from the large monitoring cover (monitoring-cover-large);
+  // without a song_id (DB-foreign current song) the dialog shows the base fields only
+  const [detail, setDetail] = useState<SongDetail | null>(null);
+  const openCurrentDetail = () => {
+    const t = m?.current_track;
+    if (!t?.title) return;
+    setDetail({
+      song_id: t.song_id ?? null,
+      position: t.position ?? 0,
+      title: t.title,
+      artist: t.artist ?? "",
+      duration_ms: t.duration_ms ?? 0,
+      added_by: t.added_by ?? null,
+      added_by_role: t.added_by_role ?? null,
+      added_by_role_display_name: t.added_by_role_display_name ?? null,
+      default_role: t.default_role ?? null,
+      privileged: !!t.privileged,
+      added_at: null,
+      spotify_track_id: t.id,
+      cover_url: t.cover_url_300 || t.cover_url,
+    });
+  };
   const [newDeviceName, setNewDeviceName] = useState("");
   const [newToken, setNewToken] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
@@ -270,7 +293,8 @@ export function MonitoringAdmin() {
         </div>
         {m?.current_track?.title && (m.current_track.cover_url_300 || m.current_track.cover_url) && (
           // C3/C11: large square cover (300x300 source preferred); no placeholder without a song
-          <SquareCover src={m.current_track.cover_url_300 || m.current_track.cover_url || ""} testId="monitoring-cover-large" />
+          // D-458: clicking it opens the song detail dialog
+          <SquareCover src={m.current_track.cover_url_300 || m.current_track.cover_url || ""} testId="monitoring-cover-large" onClick={openCurrentDetail} />
         )}
         </div>
       </Card>
@@ -449,6 +473,9 @@ export function MonitoringAdmin() {
         </div>
         <div className="mt-1 text-xs text-neutral-500">Das Wiedergabegerät wird nie automatisch gesetzt (ANF-079). Gesamtlaufzeit: {formatDuration(0)}</div>
       </Card>
+
+      {/* D-458: song detail dialog from the large monitoring cover */}
+      {detail && <SongDetailDialog song={detail} onClose={() => setDetail(null)} />}
     </div>
   );
 }

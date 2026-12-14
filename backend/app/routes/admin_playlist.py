@@ -92,6 +92,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
             "added_by_role_display_name": role_display_names.get(user_roles[s.added_by_user_id]) if s.added_by_user_id and s.added_by_user_id in user_roles else None,  # B3
             "default_role": default_role_name,
             "privileged": s.added_by_user_id is None,
+            "spotify_track_id": s.spotify_track_id,  # D-458: Spotify link in the detail dialog
             "cover_url": cache.cover_url if cache else None,
             "cover_url_300": cache.cover_url_300 if cache else None,  # B4: ~300px variant, frontend falls back to cover_url
         })

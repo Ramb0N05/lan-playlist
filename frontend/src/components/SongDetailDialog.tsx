@@ -1,27 +1,57 @@
-// D-446: song detail dialog on the public home - opened by clicking a queue cover
-// (cover-{position}) or the large current cover (current-cover-large). Shows all song
-// details untruncated, a Spotify track link with copy button (same pattern as the
-// playlist link box) and the song's plays/partial-plays from the loaded charts data.
+// D-446: song detail dialog - opened by clicking a cover (public queue cover-{position},
+// large current cover current-cover-large, UserView my-song-cover-{id}, admin playlist
+// cover-{id} mobile+table, admin monitoring monitoring-cover-large). D-458: cover 64x64,
+// position as "#{position} " prefix before the title, "Letzte Plays"/"Läuft voraussichtlich
+// in" lines, user line with the queue badge logic; plays/partial-plays/last_plays/eta are
+// fetched from the DB-only endpoint /api/public/songs/{song_id}/play-info when the song
+// has an internal id (without song_id the play infos stay "-").
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../api/client";
 import { Button, Card, formatDuration } from "./ui";
 import { copyText } from "../lib/clipboard";
 
 export interface SongDetail {
+  song_id: number | null;
   position: number;
   title: string;
   artist: string;
   duration_ms: number;
   added_by: string | null;
+  added_by_role?: string | null;
+  added_by_role_display_name?: string | null;
+  default_role?: string | null;
   privileged: boolean;
   added_at: string | null;
   spotify_track_id: string | null;
-  plays: number | null;
-  partial_plays: number | null;
+  cover_url?: string | null;
+  cover_url_300?: string | null;
+}
+
+interface PlayInfo {
+  plays: number;
+  partial_plays: number;
+  last_plays: string[];
+  eta_ms: number | null;
 }
 
 export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const trackUrl = song.spotify_track_id ? `https://open.spotify.com/track/${song.spotify_track_id}` : null;
+  const cover = song.cover_url_300 || song.cover_url || null;
+  // D-458: play stats come from the DB-only play-info endpoint (replaces the charts
+  // position match of D-446); without a song_id the query stays disabled and the
+  // play infos render as "-"
+  const playInfo = useQuery<PlayInfo>({
+    queryKey: ["song-play-info", song.song_id],
+    queryFn: () => api.get<PlayInfo>(`/api/public/songs/${song.song_id}/play-info`),
+    enabled: song.song_id != null,
+    refetchOnWindowFocus: false,
+  });
+  const plays = playInfo.data?.plays ?? null;
+  const partialPlays = playInfo.data?.partial_plays ?? null;
+  const lastPlays = (playInfo.data?.last_plays ?? []).map((t) => new Date(t).toLocaleString("de-DE"));
+  const etaMs = playInfo.data?.eta_ms ?? null;
 
   const copyLink = async () => {
     if (!trackUrl) return;
@@ -38,16 +68,36 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     >
       <Card className="w-96 max-w-[92vw] space-y-1 text-sm" >
         <div onClick={(e) => e.stopPropagation()}>
-          <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">{song.title}</h2>
+          {/* D-458: position as "#{position} " prefix directly before the title */}
+          <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">#{song.position} {song.title}</h2>
+          {cover && <img src={cover} alt="" className="h-16 w-16 rounded object-cover" data-testid="song-detail-cover" />}
           <div data-testid="song-detail-artist">{song.artist}</div>
           <div data-testid="song-detail-duration">Dauer: {formatDuration(song.duration_ms)}</div>
-          <div data-testid="song-detail-position">Position: #{song.position}</div>
-          <div data-testid="song-detail-user">{song.privileged ? "Privileged (kein Nutzer)" : `Von: ${song.added_by ?? "–"}`}</div>
+          <div data-testid="song-detail-user">
+            {song.privileged ? (
+              <span className="whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid="privileged-badge-song-detail">
+                Privileged (kein Nutzer)
+              </span>
+            ) : (
+              <>
+                Von: {song.added_by ?? "–"}
+                {song.added_by_role && song.added_by_role !== song.default_role && (
+                  <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid="role-badge-song-detail">
+                    {song.added_by_role_display_name ?? song.added_by_role}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
           <div data-testid="song-detail-added-at">
             Zugabe-Zeitpunkt: {song.added_at ? new Date(song.added_at).toLocaleString("de-DE") : "–"}
           </div>
-          <div data-testid="song-detail-plays">Plays: {song.plays ?? "–"}</div>
-          <div data-testid="song-detail-partial-plays">Partial-Plays: {song.partial_plays ?? "–"}</div>
+          <div data-testid="song-detail-plays">Plays: {plays ?? "–"}</div>
+          <div data-testid="song-detail-partial-plays">Partial-Plays: {partialPlays ?? "–"}</div>
+          {/* D-458: up to 3 play timestamps, de-DE formatted */}
+          <div data-testid="song-detail-last-plays">Letzte Plays: {lastPlays.length ? lastPlays.join(", ") : "–"}</div>
+          {/* D-458: "-" when eta_ms is null */}
+          <div data-testid="song-detail-eta">Läuft voraussichtlich in: {etaMs != null ? formatDuration(etaMs) : "–"}</div>
           {trackUrl && (
             <div className="flex flex-wrap items-center gap-2 pt-1" data-testid="song-detail-link-box">
               <a href={trackUrl} target="_blank" rel="noreferrer" className="text-emerald-400 underline" data-testid="song-detail-link">

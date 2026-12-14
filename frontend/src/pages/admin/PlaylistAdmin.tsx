@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AdminSong, AdminUser, Me, PlaylistView } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
+import { SongDetailDialog, type SongDetail } from "../../components/SongDetailDialog";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
@@ -37,6 +38,25 @@ export function PlaylistAdmin() {
   const [message, setMessage] = useState<string | null>(null);
   const [lastError, setLastError] = useState<{ code: string; message: string } | null>(null);
   const [overrideComment, setOverrideComment] = useState("");
+  // D-458: song detail dialog from the playlist covers (cover-{id}, mobile card + table)
+  const [detail, setDetail] = useState<SongDetail | null>(null);
+  const openDetail = (s: AdminSong) => {
+    setDetail({
+      song_id: s.id,
+      position: s.position,
+      title: s.title,
+      artist: s.artist,
+      duration_ms: s.duration_ms,
+      added_by: s.added_by,
+      added_by_role: s.added_by_role,
+      added_by_role_display_name: s.added_by_role_display_name,
+      default_role: s.default_role,
+      privileged: s.privileged,
+      added_at: s.added_at,
+      spotify_track_id: s.spotify_track_id,
+      cover_url: s.cover_url_300 || s.cover_url,
+    });
+  };
 
   // steps the admin/playlist_manager may override individually (ANF-034/036)
   const OVERRIDABLE = new Set(["add_after_sunrise", "latest_add_time", "gaming_required", "duplicate", "max_song_min", "budget"]);
@@ -187,9 +207,16 @@ export function PlaylistAdmin() {
 
   // C8/C11: cover is always exactly 48x48 (h-12 w-12) from the 64x64 source (cover_url),
   // identical in table rows and mobile cards; no dynamic sizing on this page
+  // D-458: the cover opens the song detail dialog (mobile card and table share this)
   const cover = (s: AdminSong) =>
     s.cover_url ? (
-      <img src={s.cover_url} alt="" className="h-12 w-12 rounded object-cover" data-testid={`cover-${s.id}`} />
+      <img
+        src={s.cover_url}
+        alt=""
+        className="h-12 w-12 cursor-pointer rounded object-cover"
+        data-testid={`cover-${s.id}`}
+        onClick={() => openDetail(s)}
+      />
     ) : null;
 
   return (
@@ -355,6 +382,9 @@ export function PlaylistAdmin() {
           </table>
         )}
       </Card>
+
+      {/* D-458: song detail dialog from the playlist covers */}
+      {detail && <SongDetailDialog song={detail} onClose={() => setDetail(null)} />}
     </div>
   );
 }

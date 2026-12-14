@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..auth.dependencies import require_any_user
 from ..db import get_db
-from ..models import Event, EventConfig, Song, User
+from ..models import Event, EventConfig, Song, User, display_name_of
 from ..services import budget
 from ..services.playlist import PlaylistError, add_song, remove_song_async, resolve_track_id
 from ..spotify.client import SpotifyClient, SpotifyError
@@ -43,9 +43,13 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
     from ..services.playlist import song_played
 
     # block 2: covers from the TrackCache (same pattern as the admin playlist view)
-    from ..models import TrackCache
+    from ..models import Role, TrackCache
 
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
+    # D-458: role fields for the song detail dialog opened from "Meine Songs" (DB-only)
+    role_display_names = {r.name: r.display_name for r in db.execute(select(Role)).scalars().all()}
+    default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
+    default_role_name = default_role.name if default_role else "user"
     return {
         "event": {"id": event.id, "name": event.name, "timezone": event.timezone},
         "day_index": day_index,
@@ -62,8 +66,14 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
                 "position": s.position_in_playlist,
                 "removable": not song_played(db, s),
                 "cover_url": caches[s.spotify_track_id].cover_url if s.spotify_track_id in caches else None,
+                "cover_url_300": caches[s.spotify_track_id].cover_url_300 if s.spotify_track_id in caches else None,  # D-458
                 "added_at": s.added_at,  # E6: timestamp shown on the queue-style cards
                 "spotify_track_id": s.spotify_track_id,  # D-453: waveform lookup key
+                # D-458: user/role fields for the detail dialog badge logic
+                "added_by": display_name_of(user),
+                "added_by_role": user.role,
+                "added_by_role_display_name": role_display_names.get(user.role),
+                "default_role": default_role_name,
             }
             for s in songs
         ],

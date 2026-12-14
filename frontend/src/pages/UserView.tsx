@@ -10,6 +10,7 @@ import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attrib
 import { resetModeLabel } from "../lib/resetModes";
 import { THEMES, THEME_LABELS, applyTheme, type Theme } from "../lib/theme";
 import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
+import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialog";
 import { Button, Card, Input, formatDuration, formatSec } from "../components/ui";
 
 // MOD-381/D-076: search debounce 400 ms, minimum 3 trimmed chars, 5 min identical-query cache
@@ -39,6 +40,25 @@ export function UserView() {
   const [newPwRepeat, setNewPwRepeat] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  // D-458: song detail dialog from "Meine Songs" covers (my-song-cover-{id})
+  const [detail, setDetail] = useState<SongDetail | null>(null);
+  const openDetail = (s: NonNullable<MeOverview["songs"]>[number]) => {
+    setDetail({
+      song_id: s.id,
+      position: s.position,
+      title: s.title,
+      artist: s.artist,
+      duration_ms: s.duration_ms,
+      added_by: s.added_by ?? null,
+      added_by_role: s.added_by_role ?? null,
+      added_by_role_display_name: s.added_by_role_display_name ?? null,
+      default_role: s.default_role ?? null,
+      privileged: false,
+      added_at: s.added_at ?? null,
+      spotify_track_id: s.spotify_track_id,
+      cover_url: s.cover_url_300 || s.cover_url,
+    });
+  };
 
   const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
   const search = usePollingQuery<SearchResult>(
@@ -202,6 +222,7 @@ export function UserView() {
                   progressMs={isCurrent ? progressMs : 0}
                   wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
                   waveform={waveforms.data?.[s.spotify_track_id]}
+                  onCoverClick={() => openDetail(s)}
                   actions={
                     s.removable ? (
                       <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`remove-${s.id}`}>
@@ -271,6 +292,9 @@ export function UserView() {
       <footer>
         <SpotifyAttribution />
       </footer>
+
+      {/* D-458: song detail dialog from "Meine Songs" covers */}
+      {detail && <SongDetailDialog song={detail} onClose={() => setDetail(null)} />}
     </div>
   );
 }

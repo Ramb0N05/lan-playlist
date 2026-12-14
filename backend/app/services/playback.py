@@ -583,7 +583,15 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
     # web_api fallback), not from the watchdog snapshot alone (DB-only, no Spotify API)
     state = build_current_playback_state(db, now)
     queue_state = compute_queue_state(db, state, watchdog)  # MOD-364: tri-state queue classification
-    users = {u.id: display_name_of(u) for u in db.execute(select(User)).scalars().all()}
+    all_users = db.execute(select(User)).scalars().all()
+    users = {u.id: display_name_of(u) for u in all_users}
+    # D-458: role fields for the song detail dialog opened from the large monitoring cover
+    from ..models import Role
+
+    roles_map = {u.id: u.role for u in all_users}
+    role_display_names = {r.name: r.display_name for r in db.execute(select(Role)).scalars().all()}
+    default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
+    default_role_name = default_role.name if default_role else "user"
     auto_disable = db.get(AppSetting, "auto_disable_shuffle")  # D-103: global watchdog flag
     # D-102: client shuffle/loop from both sources, DB-only. Web API repeat_state
     # ("off"|"track"|"context") is mapped to the loop vocabulary ("off"|"track"|"playlist");
@@ -637,6 +645,13 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             "added_by": users.get(state["added_by_user_id"]) if state["added_by_user_id"] else None,  # MOD-365: display name like the public page
             "cover_url": state["cover_url"],  # block 6: large cover on the monitoring card
             "cover_url_300": state.get("cover_url_300"),  # block 6
+            # D-458: fields for the song detail dialog (DB-only, additive)
+            "song_id": state["song_id"],
+            "position": state["position"],
+            "privileged": state["song_id"] is not None and state["added_by_user_id"] is None,
+            "added_by_role": roles_map.get(state["added_by_user_id"]) if state["added_by_user_id"] else None,
+            "added_by_role_display_name": role_display_names.get(roles_map.get(state["added_by_user_id"])) if state["added_by_user_id"] else None,
+            "default_role": default_role_name,
         },
         "devices": device_info,
         "spotify_accounts": accounts,

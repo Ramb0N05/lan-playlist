@@ -850,7 +850,23 @@ def main() -> int:
 
         check("d445-chart-layout", c_d445_chart_layout)
 
-        # --- D-446: song detail dialog via queue cover and large current cover ---
+        # --- D-446 + D-458: song detail dialog via queue cover and large current cover ---
+        def _dialog_text(tid):
+            return driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                "const g = (id) => { const el = d.querySelector(\"[data-testid='\" + id + \"']\"); return el ? el.textContent : null; };"
+                "return g(arguments[0]);", tid,
+            )
+
+        def _wait_play_info():
+            # D-458: plays/partial come from /api/public/songs/{id}/play-info (async fetch)
+            deadline = time.time() + 6
+            while time.time() < deadline:
+                txt = _dialog_text("song-detail-plays")
+                if txt and txt != "Plays: –":
+                    return
+                time.sleep(0.25)
+
         def c_d446_song_detail_dialog():
             driver.get(BACKEND_URL)
             time.sleep(1.5)
@@ -872,17 +888,28 @@ def main() -> int:
                 "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
                 "const g = (id) => { const el = d.querySelector(\"[data-testid='\" + id + \"']\"); return el ? el.textContent : null; };"
                 "const link = d.querySelector(\"[data-testid='song-detail-link']\");"
+                "const cov = d.querySelector(\"[data-testid='song-detail-cover']\");"
                 "return {title: g('song-detail-title'), artist: g('song-detail-artist'), dur: g('song-detail-duration'),"
-                " pos: g('song-detail-position'), user: g('song-detail-user'), added: g('song-detail-added-at'),"
-                " plays: g('song-detail-plays'), partial: g('song-detail-partial-plays'),"
+                " user: g('song-detail-user'), added: g('song-detail-added-at'),"
+                " coverCls: cov ? cov.getAttribute('class') : null, coverSrc: cov ? cov.getAttribute('src') : null,"
                 " href: link ? link.getAttribute('href') : null};"
             )
-            assert dlg["title"] == "Testlied" and dlg["artist"] == "Künstler", f"D-446: dialog title/artist: {dlg}"
+            # D-458: position is the "#{position} " prefix directly before the title
+            assert dlg["title"] == "#1 Testlied" and dlg["artist"] == "Künstler", f"D-458: dialog title/artist: {dlg}"
             assert "3:20" in dlg["dur"], f"D-446: duration 200000ms = 3:20: {dlg['dur']!r}"
-            assert "#1" in dlg["pos"], f"D-446: position: {dlg['pos']!r}"
             assert "bob" in dlg["user"], f"D-446: user line: {dlg['user']!r}"
             assert dlg["href"] == "https://open.spotify.com/track/t1", f"D-446: spotify link: {dlg['href']!r}"
-            assert "3" in dlg["plays"] and "0" in dlg["partial"], f"D-446: chart values (3 full plays, 0 partial): {dlg}"
+            # D-458: 64x64 cover directly after the heading
+            assert dlg["coverCls"] and "h-16 w-16" in dlg["coverCls"] and dlg["coverSrc"] == "http://img/t1-300", f"D-458: cover: {dlg}"
+            _wait_play_info()
+            plays = _dialog_text("song-detail-plays")
+            partial = _dialog_text("song-detail-partial-plays")
+            assert "3" in plays and "0" in partial, f"D-458: play-info values (3 full plays, 0 partial): {plays!r} {partial!r}"
+            # D-458: last plays (3 rows of t1, de-DE) and eta of the currently playing song = 0:00
+            last_plays = _dialog_text("song-detail-last-plays")
+            assert last_plays.startswith("Letzte Plays: ") and last_plays.count(",") == 2, f"D-458: last plays (3 timestamps): {last_plays!r}"
+            eta = _dialog_text("song-detail-eta")
+            assert eta == "Läuft voraussichtlich in: 0:00", f"D-458: eta of the current song: {eta!r}"
             # copy feedback
             has("copy-song-link").click()
             time.sleep(0.6)
@@ -891,11 +918,20 @@ def main() -> int:
             has("song-detail-close").click()
             time.sleep(0.4)
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-446: dialog must close"
-            # 2) privileged song (position 2) shows no user
+            # 2) privileged song (position 2): Privileged badge, no user; partial play + eta
             has("cover-2").click()
             time.sleep(0.6)
             user2 = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-user']\"); return el ? el.textContent : null;")
             assert user2 and "bob" not in user2 and "Privileged" in user2, f"D-446: privileged song without user: {user2!r}"
+            assert has("privileged-badge-song-detail"), "D-458: privileged badge in dialog"
+            t2 = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
+            assert t2 == "#2 Adminsong", f"D-458: title prefix for position 2: {t2!r}"
+            _wait_play_info()
+            partial2 = _dialog_text("song-detail-partial-plays")
+            assert "1" in partial2, f"D-458: t2 partial play from play-info: {partial2!r}"
+            # current song t1 at 1000 ms of 200000 -> eta for position 2 = 199000 ms = 3:19
+            eta2 = _dialog_text("song-detail-eta")
+            assert eta2 == "Läuft voraussichtlich in: 3:19", f"D-458: eta for position 2: {eta2!r}"
             has("song-detail-close").click()
             time.sleep(0.4)
             # 3) the large current cover opens the dialog too (refresh the daemon report first)
@@ -908,7 +944,7 @@ def main() -> int:
             time.sleep(0.6)
             assert has("song-detail-dialog"), "D-446: dialog must open on current-cover-large click"
             t = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
-            assert t == "Testlied", f"D-446: current cover dialog title: {t!r}"
+            assert t == "#1 Testlied", f"D-458: current cover dialog title: {t!r}"
             has("song-detail-close").click()
             time.sleep(0.3)
 
@@ -991,6 +1027,16 @@ def main() -> int:
             )
             assert wcls and "waveform-active" in wcls, f"D-453: my-song waveform must be active for seeded t1: {wcls!r}"
             assert "bob" not in lines[2].text, f"E6: no user line on my-songs: {lines[2].text!r}"
+            # D-458: "Meine Songs" cover opens the song detail dialog (my-song-cover-{id})
+            cov.click()
+            time.sleep(0.8)
+            assert has("song-detail-dialog"), "D-458: dialog must open from my-song-cover-1"
+            mt = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
+            assert mt == "#1 Testlied", f"D-458: my-songs dialog title: {mt!r}"
+            assert has("song-detail-cover"), "D-458: dialog cover present"
+            has("song-detail-close").click()
+            time.sleep(0.4)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-458: dialog must close"
             # E6: seeded daemon playback is t1 (bob's own song) -> highlighted like the public queue
             assert has("my-song-progress-bar"), "E6: current own song must show the progress fill"
             bar_cls = has("my-song-progress-bar").get_attribute("class") or ""
@@ -1283,6 +1329,14 @@ def main() -> int:
             assert abs(crect["width"] - 48) < 0.6 and abs(crect["height"] - 48) < 0.6, f"row cover must be 48x48: {crect}"
             assert has("cover-2")
             assert has("cover-2").get_attribute("src") == "http://img/t2"
+            # D-458: admin playlist cover (table row) opens the song detail dialog
+            cov.click()
+            time.sleep(0.8)
+            assert has("song-detail-dialog"), "D-458: dialog must open from the playlist cover"
+            pt = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
+            assert pt == "#1 Testlied", f"D-458: playlist dialog title: {pt!r}"
+            has("song-detail-close").click()
+            time.sleep(0.4)
             # B2: no "Interpret" column anymore; the Titel cell stacks title + artist in one cell
             heads = [th.text for th in driver.find_elements(By.CSS_SELECTOR, "[data-testid='playlist-table'] thead th")]
             assert heads == ["Pos", "Cover", "Titel", "Länge", "Hinzugefügt von", "Aktionen"], f"table header: {heads}"
@@ -1528,6 +1582,15 @@ def main() -> int:
             assert abs(mbox["h"] - (mbox["cardH"] - 32)) < 2, f"cover height must equal card inner height (cardH-32): {mbox}"
             assert abs(mbox["rowH"] - mbox["contentH"]) < 2, f"cover must not grow the row beyond the content: {mbox}"
             assert mcov.get_attribute("src") == "http://img/t1-300", f"monitoring large cover must use cover_url_300: {mcov.get_attribute('src')}"
+            # D-458: the large monitoring cover opens the song detail dialog
+            mcov.click()
+            time.sleep(0.8)
+            assert has("song-detail-dialog"), "D-458: dialog must open from monitoring-cover-large"
+            dt = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
+            assert dt and dt.endswith("Testlied"), f"D-458: monitoring dialog title: {dt!r}"
+            has("song-detail-close").click()
+            time.sleep(0.4)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-458: dialog must close"
 
         check("admin-monitoring", c_monitoring)
 

@@ -59,7 +59,7 @@ export interface MeOverview {
   gaming_done: boolean;
   bonus_claimed: boolean;
   next_reset_ts: string | null;
-  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null; added_at: string | null; spotify_track_id: string }[]; // E6: added_at for the queue-style cards; D-453: waveform key
+  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null; cover_url_300?: string | null; added_at: string | null; spotify_track_id: string; added_by?: string | null; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }[]; // E6: added_at for the queue-style cards; D-453: waveform key; D-458: detail-dialog fields
 }
 
 export interface Me {
@@ -93,6 +93,7 @@ export interface AdminSong {
   added_by_role_display_name: string | null; // B3: Role.display_name for the badge
   default_role: string;
   privileged: boolean;
+  spotify_track_id: string; // D-458: Spotify link in the detail dialog
 }
 
 export interface PlaylistView {
@@ -134,7 +135,7 @@ export interface MonitoringStatus {
     web_api: { shuffle: boolean | null; loop: "off" | "track" | "playlist" | null };
     daemon: { shuffle: boolean | null; loop: "off" | "track" | "playlist" | null };
   };
-  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean; queue_state?: "ok" | "foreign_playlist" | "manual_queue" | "unknown"; added_by?: string | null; cover_url?: string | null; cover_url_300?: string | null };
+  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean; queue_state?: "ok" | "foreign_playlist" | "manual_queue" | "unknown"; added_by?: string | null; cover_url?: string | null; cover_url_300?: string | null; song_id?: number | null; position?: number; privileged?: boolean; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }; // D-458: detail-dialog fields
   devices: {
     id: number;
     name: string;

@@ -67,7 +67,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // D-453: one batched waveform request for all queue tracks (long staleTime)
   const waveforms = useWaveforms(status.data?.queue?.map((q) => q.spotify_track_id) ?? []);
   const [copied, setCopied] = useState(false);
-  // D-446: song detail dialog (queue covers + large current cover open it)
+  // D-446/D-458: song detail dialog (queue covers + large current cover open it)
   const [detail, setDetail] = useState<SongDetail | null>(null);
 
   const s = status.data;
@@ -78,29 +78,35 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     artist: string;
     duration_ms: number;
     added_by?: string | null;
+    added_by_role?: string | null;
+    added_by_role_display_name?: string | null;
     privileged?: boolean;
     added_at?: string | null;
     spotify_track_id?: string | null;
+    song_id?: number | null;
+    cover_url?: string | null;
   }) => {
-    // song-specific chart values from the already loaded charts data (match via position)
-    const playsRow = charts.data?.plays_per_song?.find((p) => p.position === q.position);
-    const partialRow = charts.data?.partial_plays_per_song?.find((p) => p.position === q.position);
+    // D-458: plays/partial-plays/last_plays/eta are fetched by the dialog itself from
+    // /api/public/songs/{song_id}/play-info (no more charts position match)
     setDetail({
+      song_id: q.song_id ?? null,
       position: q.position,
       title: q.title,
       artist: q.artist,
       duration_ms: q.duration_ms,
       added_by: q.added_by ?? null,
+      added_by_role: q.added_by_role ?? null,
+      added_by_role_display_name: q.added_by_role_display_name ?? null,
+      default_role: s?.default_role ?? null,
       privileged: !!q.privileged,
       added_at: q.added_at ?? null,
       spotify_track_id: q.spotify_track_id ?? null,
-      plays: playsRow ? playsRow.plays : null,
-      partial_plays: partialRow ? partialRow.plays : null,
+      cover_url: q.cover_url ?? null,
     });
   };
 
-  // D-446: the large current cover opens the dialog for the current song (queue entry
-  // preferred for user/privileged/added_at, else the current playback fields)
+  // D-446/D-458: the large current cover opens the dialog for the current song (queue
+  // entry preferred for user/role/privileged/added_at, else the current playback fields)
   const openCurrentDetail = () => {
     if (!s?.current) return;
     const q = s.queue?.find((e) => s.current?.song_id != null && e.song_id === s.current.song_id);
@@ -111,9 +117,13 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
         artist: s.current.artist,
         duration_ms: s.current.duration_ms,
         added_by: s.current.added_by,
+        added_by_role: null,
+        added_by_role_display_name: null,
         privileged: false,
         added_at: null,
         spotify_track_id: s.current.spotify_track_id,
+        song_id: s.current.song_id,
+        cover_url: s.current.cover_url_300 || s.current.cover_url,
       }
     );
   };

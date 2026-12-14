@@ -270,3 +270,42 @@ def test_play_info_fields_and_eta_tree(client, db, event):
     r = client.get(f"/api/public/songs/{s_other.id}/play-info")
     assert r.status_code == 200
     assert r.json()["eta_ms"] is None
+
+
+# --- D-458: additive detail-dialog fields in the affected endpoints (DB-only) ---
+
+
+async def test_monitoring_current_track_detail_fields(db, event):
+    from app.services.playback import get_monitoring_status
+
+    s = _song(db, event, "tM", 1, duration_ms=60_000, title="Mon Song")
+    db.add(AppSetting(key="watchdog_last", value='{"ts":"%s","warnings":[],"playing":true,"current_track":"tM","progress_ms":1000}' % to_iso(datetime.now(timezone.utc))))
+    db.commit()
+    status = await get_monitoring_status(db)
+    ct = status["current_track"]
+    assert ct["song_id"] == s.id
+    assert ct["position"] == 1
+    assert ct["privileged"] is True  # no added_by_user_id
+    assert ct["default_role"] == "user"
+    assert "added_by_role" in ct and "added_by_role_display_name" in ct
+
+
+def test_my_overview_song_detail_fields(db, event):
+    from app.auth.passwords import hash_password
+    from app.models import User
+    from app.routes.user import my_overview
+
+    u = User(username="carol", role="user", password_hash=hash_password("pw"), login_disabled=0, created_at=to_iso(datetime.now(timezone.utc)))
+    db.add(u)
+    db.commit()
+    s = Song(event_id=event.id, spotify_track_id="tN", title="Own", artist="B", duration_ms=5000,
+             added_by_user_id=u.id, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1)
+    db.add(s)
+    db.commit()
+    ov = my_overview(user=u, db=db)
+    song = ov["songs"][0]
+    assert song["id"] == s.id
+    assert song["added_by"] == "carol"
+    assert song["added_by_role"] == "user"
+    assert song["default_role"] == "user"
+    assert "cover_url_300" in song and "added_by_role_display_name" in song
