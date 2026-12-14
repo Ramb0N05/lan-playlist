@@ -91,10 +91,13 @@ export default function App() {
   return (
     <div className="min-h-screen">
       <nav className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2">
-        <span className="font-bold">LAN-Playlist</span>
-        <span className="text-xs text-neutral-400" data-testid="nav-version">
-          v{APP_VERSION} · Backend v{status.data?.server_version ?? "?"}
-        </span>
+        {/* block 1: title and version stacked in two lines */}
+        <div className="flex flex-col">
+          <span className="font-bold">LAN-Playlist</span>
+          <span className="text-xs text-neutral-400" data-testid="nav-version">
+            v{APP_VERSION} · Backend v{status.data?.server_version ?? "?"}
+          </span>
+        </div>
         {/* T9: the active page's nav button is emerald (primary), inactive ones stay ghost - same pattern as the admin tabs */}
         <Button variant={effectiveView === "public" ? "primary" : "ghost"} onClick={() => setView("public")} testId="nav-public">Startseite</Button>
         {role && <Button variant={effectiveView === "user" ? "primary" : "ghost"} onClick={() => setView("user")} testId="nav-user">Meine Übersicht</Button>}
