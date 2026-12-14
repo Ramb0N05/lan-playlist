@@ -291,13 +291,19 @@ def test_desync_b_triggers_once_then_hourly_cap_blocks(db, event):
     client = TickClient(items=[_item("t1"), _item("t2")])
     client.state = _state(event, "t1", playing=True, shuffle=False)  # playing pos 1 != lowest unplayed 2
     now = datetime.now(timezone.utc)
+    # D-459 debounce: the same position mismatch must persist across two consecutive
+    # ticks before the auto-sync flows - the first tick only stores the marker
     _tick(db, event, client, now=now)
-    assert client.playlist_calls == 1  # desync B fired
+    assert client.playlist_calls == 0  # debounced: no sync yet
+    _tick(db, event, client, now=now)
+    assert client.playlist_calls == 1  # desync B fired on the second consecutive mismatch
     assert db.get(AppSetting, f"last_desync_sync_{event.id}") is not None
     client.playlist_calls = 0
     client.items_calls = 0
     _tick(db, event, client, now=now + timedelta(minutes=30))  # inside the 1 h cap
     assert client.playlist_calls == 0 and client.items_calls == 0
+    # the +30min tick already stored the same mismatch marker, so the cap-expired tick
+    # at +61min is the second consecutive mismatch -> fires immediately
     _tick(db, event, client, now=now + timedelta(minutes=61))  # cap expired -> fires again
     assert client.playlist_calls == 1
 
@@ -344,6 +350,9 @@ def test_desync_b_fallback_lowest_position_when_all_played(db, event):
     _seed_played(db, event, s2)  # all played -> fallback: lowest position = 1
     client = TickClient(items=[_item("t1"), _item("t2")])
     client.state = _state(event, "t2", playing=True, shuffle=False)  # pos 2 != fallback 1 -> fires
+    # D-459 debounce: two consecutive ticks with the same mismatch
+    _tick(db, event, client)
+    assert client.playlist_calls == 0
     _tick(db, event, client)
     assert client.playlist_calls == 1
 
@@ -624,9 +633,15 @@ def test_e7_desync_b_warns_also_during_autosync_cooldown(db, event):
     client = TickClient(items=[_item("t1"), _item("t2")])
     client.state = _state(event, "t1", playing=True, shuffle=False)
     now = datetime.now(timezone.utc)
+    # D-459 debounce: first tick stores the mismatch marker, second tick syncs
+    r0 = _tick(db, event, client, now=now)
+    assert "playlist_desync_b" in [w["code"] for w in r0["warnings"]]
+    assert client.playlist_calls == 0
     r1 = _tick(db, event, client, now=now)
     assert "playlist_desync_b" in [w["code"] for w in r1["warnings"]]
-    assert client.playlist_calls == 1  # first tick syncs
+    assert client.playlist_calls == 1  # second consecutive mismatch syncs
     r2 = _tick(db, event, client, now=now + timedelta(minutes=30))  # inside the 1 h cooldown
     assert "playlist_desync_b" in [w["code"] for w in r2["warnings"]]  # warning still present
+    msg2 = [w["message"] for w in r2["warnings"] if w["code"] == "playlist_desync_b"][0]
+    assert "nächster Auto-Sync voraussichtlich" in msg2, msg2  # D-459: sync outlook in the warning
     assert client.playlist_calls == 1  # but no second sync during the cooldown

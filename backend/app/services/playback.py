@@ -328,6 +328,24 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             db, event.id if event else None, daemon_playback.get("title"), daemon_playback.get("artist"), watchdog.get("current_track")
         )
         track_id = song.spotify_track_id if song else None
+        if track_id is None:
+            # D-459: the daemon report carries no track id - adopt the watchdog
+            # snapshot's current_track when the snapshot is fresh and its normalized
+            # title/artist match the daemon report (no queue highlight: song_id stays None)
+            wd_track = watchdog.get("current_track")
+            wd_ts = watchdog.get("ts")
+            if wd_track and wd_ts:
+                try:
+                    snapshot_age = (now - parse_iso(wd_ts)).total_seconds()
+                except Exception:
+                    snapshot_age = None
+                if (
+                    snapshot_age is not None
+                    and snapshot_age <= threshold
+                    and _norm_text(watchdog.get("current_title")) == _norm_text(daemon_playback.get("title"))
+                    and _artist_matches(daemon_playback.get("artist"), watchdog.get("current_artist"))
+                ):
+                    track_id = wd_track
         cache = db.get(TrackCache, track_id) if track_id else None
         # MOD-353: duration fallback chain for the daemon source: Song row -> TrackCache
         # -> daemon report (mpris:length via get_state duration_ms)

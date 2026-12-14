@@ -357,7 +357,8 @@ def _get_sync_pending(db: Session, event_id: int) -> bool:
 
 def _set_sync_pending(db: Session, event_id: int) -> None:
     """Mark the event playlist as dirty: the next watchdog tick runs one full
-    reconcile (multiple actions before the tick coalesce into this one sync)."""
+    reconcile (multiple actions before the tick coalesce into this one sync).
+    D-459: a playlist write also resets the desync-B debounce (pending-sync marker)."""
     from ..models import AppSetting
 
     row = db.get(AppSetting, _sync_pending_key(event_id))
@@ -366,6 +367,47 @@ def _set_sync_pending(db: Session, event_id: int) -> None:
         db.flush()
     else:
         row.value = "1"
+    _clear_desync_b_marker(db, event_id)
+
+
+# --- D-459: desync-B debounce marker (same position mismatch must persist across
+# two consecutive watchdog ticks before an auto-sync flows) ---
+
+def _desync_b_marker_key(event_id: int) -> str:
+    return f"desync_b_mismatch_{event_id}"
+
+
+def _get_desync_b_marker(db: Session, event_id: int) -> dict | None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _desync_b_marker_key(event_id))
+    if row is None:
+        return None
+    try:
+        marker = json.loads(row.value)
+    except ValueError:
+        return None
+    return marker if isinstance(marker, dict) else None
+
+
+def _set_desync_b_marker(db: Session, event_id: int, marker: dict) -> None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _desync_b_marker_key(event_id))
+    value = json.dumps(marker, ensure_ascii=False)
+    if row is None:
+        db.add(AppSetting(key=_desync_b_marker_key(event_id), value=value))
+        db.flush()
+    else:
+        row.value = value
+
+
+def _clear_desync_b_marker(db: Session, event_id: int) -> None:
+    from ..models import AppSetting
+
+    row = db.get(AppSetting, _desync_b_marker_key(event_id))
+    if row is not None:
+        db.delete(row)
 
 
 def _clear_sync_pending(db: Session, event_id: int) -> None:
