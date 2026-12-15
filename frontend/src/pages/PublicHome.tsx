@@ -1,6 +1,7 @@
 // ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
 // Status polls every 2 s (D-483); the progress display interpolates locally with a 1 s tick (no network).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -62,6 +63,7 @@ function StatusSongLine({
 }
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
+  const queryClient = useQueryClient();
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
@@ -154,6 +156,20 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // block 8 + E6: progress-fill animation state lives in the shared useQueueWipe hook -
   // the unmount copy keeps the old bar visible for 300 ms so it wipes out instead of popping
   const { exitingBar } = useQueueWipe(s?.queue, s?.current?.song_id ?? null, progressMs);
+
+  // D-486: on a song change (incl. "song playing" -> "no song") the finished daemon
+  // recording is served via the waveforms endpoint - invalidate the waveform queries so
+  // the finalized wave shows on the previous card without a reload (staleTime is 30 min,
+  // so without this the client would never refetch); the api mode refetch is DB-only
+  const prevWaveTrackRef = useRef<string | null>(null);
+  useEffect(() => {
+    const tid = s?.current?.spotify_track_id ?? null;
+    const prev = prevWaveTrackRef.current;
+    prevWaveTrackRef.current = tid;
+    if (prev !== null && prev !== tid) {
+      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+    }
+  }, [s?.current?.spotify_track_id, queryClient]);
 
   const copyPlaylistLink = async () => {
     if (!s?.playlist_url) return;

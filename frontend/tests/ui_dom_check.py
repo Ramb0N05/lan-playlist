@@ -3195,6 +3195,45 @@ def main() -> int:
 
             check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
 
+            def c_d486_waveform_after_song_change_without_reload():
+                # D-486: load while t1 is the current song with a growing recording (live
+                # override, not yet served via the waveforms endpoint); then the song
+                # changes to t2 and t1 is finalized (partial) - the t1 card must show the
+                # recorded wave WITHOUT a reload (waveform queries invalidated on track change)
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                    time.sleep(0.25)
+                n0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
+                assert n0 == 52, f"D-486: t1 live-growing first: 26 buckets x 2 = 52 bars: {n0}"
+                # track change to t2 + t1 finalized as partial (same 130 blocks = 13 s)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "partial", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
+                deadline = time.time() + 9  # status poll is 2 s (D-483), invalidation refetch follows
+                stats = None
+                while time.time() < deadline:
+                    stats = driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                        "const svg = el ? el.querySelector('svg') : null;"
+                        "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
+                        "return {present: !!el, n: rects.length};"
+                    )
+                    if stats and stats["present"] and stats["n"] == 52:
+                        break
+                    time.sleep(0.5)
+                assert stats and stats["present"] and stats["n"] == 52, (
+                    f"D-486: after the song change t1's card must still show the finalized recording "
+                    f"(26 buckets x 2 = 52 bars) without a reload: {stats}"
+                )
+                # the new current song (t2) is highlighted and shows its complete recording
+                cur = driver.execute_script(
+                    "const li = document.querySelector(\"[data-testid='queue-item-2']\");"
+                    "return {cls: li ? li.className : null};"
+                )
+                assert cur["cls"] and "text-emerald-300" in cur["cls"], f"D-486: t2 must be the highlighted current row: {cur}"
+
+            check("d486-song-change-waveform-no-reload", c_d486_waveform_after_song_change_without_reload)
+
             def c_d470_off_renders_no_waveform():
                 driver.get(off_url)
                 time.sleep(1.5)

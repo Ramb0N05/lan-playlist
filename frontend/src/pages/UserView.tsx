@@ -1,5 +1,5 @@
 // ANF-060..062: user view - budget, reset time, own songs, search/link submit, password change.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
@@ -31,6 +31,18 @@ export function UserView() {
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
   const progressMs = useSmoothProgress(status.data?.current ?? null);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
+  // D-486: on a song change (incl. "song playing" -> "no song") invalidate the shared
+  // waveform queries so a finalized daemon recording shows without a reload (same prefix
+  // as PublicHome - one invalidation covers both pages)
+  const prevWaveTrackRef = useRef<string | null>(null);
+  useEffect(() => {
+    const tid = status.data?.current?.spotify_track_id ?? null;
+    const prev = prevWaveTrackRef.current;
+    prevWaveTrackRef.current = tid;
+    if (prev !== null && prev !== tid) {
+      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+    }
+  }, [status.data?.current?.spotify_track_id, queryClient]);
   useEffect(() => {
     if (me.data?.display_name !== undefined) setDisplayName(me.data.display_name ?? "");
   }, [me.data?.display_name]);
