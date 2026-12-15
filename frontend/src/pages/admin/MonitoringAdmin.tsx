@@ -25,7 +25,7 @@ interface DeviceItem {
 
 export function MonitoringAdmin() {
   const queryClient = useQueryClient();
-  // MOD-363: same 5 s poll as the public page (progress itself ticks locally every second)
+  // MOD-363: same 3 s poll as the public page (progress itself ticks locally every second, D-482)
   const status = usePollingQuery<MonitoringStatus>(["monitoring"], "/api/admin/playback/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   // E7: same charts data source as the public home (shared query cache) - the

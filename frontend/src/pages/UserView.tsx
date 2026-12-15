@@ -23,7 +23,7 @@ export function UserView() {
   const queryClient = useQueryClient();
   const overview = usePollingQuery<MeOverview>(["me-overview"], "/api/me/overview");
   const me = usePollingQuery<{ display_name?: string; theme?: string }>(["me"], "/api/auth/me", { refetchInterval: false });
-  // E6: same status stream as Public Home (5 s poll, shared query cache) so the
+  // E6: same status stream as Public Home (3 s poll, shared query cache, D-482) so the
   // current-song highlight appears with the same latency as in the public queue
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   // D-453: batched waveform request for all own songs; D-470: no fetch in mode "off"

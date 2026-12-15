@@ -786,29 +786,29 @@ def main() -> int:
             p2 = text_of("current-progress")
             c2 = driver.execute_script("return window.__statusCalls")
             assert p1 != p2, f"progress did not tick locally: {p1!r} == {p2!r}"
-            # D-462: two status pollers now exist (page + nav) - still at most one refetch
-            # per poller in a 2.5 s window, a 1 s poll would fire ~5x per poller
+            # D-462/D-482: two status pollers now exist (page + nav) - still at most one
+            # refetch per poller in a 2.5 s window with the 3 s poll (a 1 s poll would fire ~2x)
             assert c2 - c1 <= 2, f"too many status requests in 2.5 s: {c1} -> {c2}"
 
         check("progress-ticks-locally", c_progress_ticks_locally)
 
-        def c_status_poll_5s():
-            time.sleep(4.0)  # total ~6.5 s since load: each 5 s poller may have fired once,
-            # D-462: two pollers exist (page + nav), a 1 s poll would have fired ~6x each
+        def c_status_poll_3s():
+            time.sleep(4.0)  # total ~8 s since load: each 3 s poller fired ~2x plus the initial load,
+            # D-462/D-482: two pollers exist (page + nav), so ~6 calls; a 10 s poll would show only ~2
             calls = driver.execute_script("return window.__statusCalls")
-            assert calls <= 5, f"status polled too often: {calls} calls in ~6.5 s"
-            assert calls >= 1
+            assert calls <= 8, f"status polled too often: {calls} calls in ~8 s"
+            assert calls >= 3, f"status poll did not fire as expected (3 s): {calls} calls in ~8 s"
 
-        check("status-poll-5s", c_status_poll_5s)
+        check("status-poll-3s", c_status_poll_3s)
 
-        # --- PLA-031/052: refetch at the expected song end (before the 5 s poll) ---
+        # --- PLA-031/052: refetch at the expected song end (before the next 3 s poll) ---
         set_daemon_playback(True, 198500)  # duration 200000 ms -> ends in 1.5 s
         driver.get(BACKEND_URL)
         time.sleep(1.0)
 
         def c_song_end_refetch():
             base = driver.execute_script("return window.__statusCalls")
-            time.sleep(2.5)  # song ends after ~1.5 s -> refetch must have fired before the 5 s poll
+            time.sleep(2.5)  # song ends after ~1.5 s -> refetch must have fired before the next 3 s poll
             calls = driver.execute_script("return window.__statusCalls")
             assert calls >= base + 1, f"no song-end refetch: {base} -> {calls}"
 
@@ -3100,7 +3100,7 @@ def main() -> int:
                 # second poll: 5 more confirmed seconds (13 total) and the playhead advanced to 13 s
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(13)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"position_ms": 13000})
-                deadline = time.time() + 9  # status poll is 5 s
+                deadline = time.time() + 9  # status poll is 3 s (D-482)
                 n1 = n0
                 while time.time() < deadline:
                     n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
