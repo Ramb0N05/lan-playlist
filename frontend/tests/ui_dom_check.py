@@ -2537,23 +2537,55 @@ def main() -> int:
             assert has("api-calls-chart")
             assert has("api-calls-day-select")
             assert has("api-calls-hour-counter")
-            # D-460: one row per quota family in fixed order, zeros included, then the
-            # total row separated by a double border-top
+            # D-460 + D-467: api-calls-hour-counter is a table - header (Familie | Aktuell |
+            # Vorherige Stunde), one row per quota family in fixed order (zeros included),
+            # then the "Gesamt" row; only the total row carries a (double) border-top
             counter = has("api-calls-hour-counter")
-            rows = [el.text for el in counter.find_elements(By.XPATH, "./div")]
+            assert counter.tag_name == "table", f"D-467: api-calls-hour-counter must be a table: {counter.tag_name}"
             families = ["search", "playlists", "player", "tracks", "me", "audio_analysis", "other"]
-            assert len(rows) == 8, f"D-460: 7 family rows + total row expected: {rows!r}"
+            head_cells = [th.text for th in counter.find_elements(By.CSS_SELECTOR, "thead th")]
+            assert head_cells == ["Familie", "Aktuell", "Vorherige Stunde"], f"D-467: header cells: {head_cells!r}"
+            body_rows = counter.find_elements(By.CSS_SELECTOR, "tbody tr")
+            assert len(body_rows) == 8, f"D-467: 7 family rows + total row expected: {len(body_rows)}"
             for i, f in enumerate(families):
-                assert rows[i].startswith(f"{f}: ") and " Calls (vorherige Stunde: " in rows[i], f"D-460: family row {f}: {rows[i]!r}"
-            assert rows[7].startswith("Gesamt: ") and " Calls (vorherige Stunde: " in rows[7], f"D-460: total row: {rows[7]!r}"
-            total_el = counter.find_elements(By.XPATH, "./div")[7]
-            # Tailwind preflight sets border-style: solid with width 0 on all elements,
-            # so "no visible border" = width 0; the total row carries the double line
-            assert total_el.value_of_css_property("border-top-style") == "double", "D-460: double border-top on the total row"
-            assert total_el.value_of_css_property("border-top-width") != "0px", "D-460: total row double line must be visible"
-            for i in range(7):
-                el = counter.find_elements(By.XPATH, "./div")[i]
-                assert el.value_of_css_property("border-top-width") == "0px", f"D-460: no visible border on family row {i}"
+                cells = body_rows[i].find_elements(By.TAG_NAME, "td")
+                assert cells[0].text == f, f"D-467: family row {i}: {cells[0].text!r}"
+                assert cells[1].text.isdigit() and cells[2].text.isdigit(), f"D-467: value cells of {f}: {[c.text for c in cells]}"
+                # value columns centered, first column takes the remaining width
+                assert cells[1].value_of_css_property("text-align") == "center" and cells[2].value_of_css_property("text-align") == "center", f"D-467: value cells centered: {f}"
+                # no frame lines except on the total row (preflight: border width 0 = invisible)
+                assert body_rows[i].value_of_css_property("border-top-width") == "0px", f"D-467: no border on family row {f}"
+            total_row = body_rows[7]
+            total_cells = total_row.find_elements(By.TAG_NAME, "td")
+            assert total_cells[0].text == "Gesamt" and total_cells[1].text.isdigit() and total_cells[2].text.isdigit(), f"D-467: total row: {[c.text for c in total_cells]}"
+            assert total_row.value_of_css_property("border-top-style") == "double", "D-467: double border-top on the total row"
+            assert total_row.value_of_css_property("border-top-width") != "0px", "D-467: total row double line must be visible"
+            # alternating row background (even rows tinted, odd rows transparent) + column widths
+            bgs = [r.value_of_css_property("background-color") for r in body_rows]
+            assert bgs[0] in ("rgba(0, 0, 0, 0)", "transparent") and bgs[1] not in ("rgba(0, 0, 0, 0)", "transparent"), f"D-467: alternating row background: {bgs}"
+            assert bgs[2] in ("rgba(0, 0, 0, 0)", "transparent") and bgs[3] not in ("rgba(0, 0, 0, 0)", "transparent"), f"D-467: alternating continues: {bgs}"
+            col_w = driver.execute_script(
+                "const t = document.querySelector(\"[data-testid='api-calls-hour-counter']\");"
+                "return Array.from(t.querySelectorAll('thead th')).map((th) => th.getBoundingClientRect().width);"
+            )
+            assert col_w[0] > col_w[1] + 20 and col_w[0] > col_w[2] + 20, f"D-467: first column takes the remaining width: {col_w}"
+            # D-467: live stats table - same design plus a "Gesamt" sum row
+            users = has("stats-users")
+            u_rows = users.find_elements(By.CSS_SELECTOR, "tbody tr")
+            assert len(u_rows) >= 2, f"D-467: stats-users must have data rows + total row: {len(u_rows)}"
+            last = u_rows[-1]
+            assert last.value_of_css_property("border-top-style") == "double" and last.value_of_css_property("border-top-width") != "0px", "D-467: stats-users total row needs the double line"
+            for r in u_rows[:-1]:
+                assert r.value_of_css_property("border-top-width") == "0px", "D-467: no borders on data rows"
+            u_bgs = [r.value_of_css_property("background-color") for r in u_rows]
+            assert u_bgs[0] in ("rgba(0, 0, 0, 0)", "transparent") and u_bgs[1] not in ("rgba(0, 0, 0, 0)", "transparent"), f"D-467: stats-users alternating rows: {u_bgs}"
+            # Songs column of the total row = sum of the data rows
+            song_cells = [int(r.find_elements(By.TAG_NAME, "td")[1].text) for r in u_rows]
+            assert song_cells[-1] == sum(song_cells[:-1]), f"D-467: total Songs = sum of rows: {song_cells}"
+            # value cells centered, cell testids unchanged
+            assert has("consumed-2") and has("budget-2"), "D-467: cell testids must stay"
+            data_row = u_rows[0].find_elements(By.TAG_NAME, "td")
+            assert data_row[1].value_of_css_property("text-align") == "center", "D-467: value cells centered"
 
         check("admin-stats", c_stats)
 

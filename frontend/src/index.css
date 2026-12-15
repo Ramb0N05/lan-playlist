@@ -23,6 +23,7 @@ html.dark {
   --text-faint: #737373; /* neutral-500 */
   --chart-tick: #a3a3a3;
   --chart-axis: #404040;
+  --bg-row-alt: rgb(255 255 255 / 0.04); /* D-467: alternating table row background */
   background-color: var(--bg-page);
   color: var(--text);
 }
@@ -41,6 +42,7 @@ html.black {
   --text-faint: #5c5c5c;
   --chart-tick: #8a8a8a;
   --chart-axis: #262626;
+  --bg-row-alt: rgb(255 255 255 / 0.05); /* D-467: alternating table row background */
   background-color: var(--bg-page);
   color: var(--text);
 }

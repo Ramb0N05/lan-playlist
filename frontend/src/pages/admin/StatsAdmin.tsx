@@ -47,44 +47,73 @@ export function StatsAdmin() {
           <div>Gesamtzahl Songs: {s?.total_songs ?? 0}</div>
           <div>Gesamtlaufzeit: {s ? formatDuration(s.total_duration_ms) : "–"}</div>
         </div>
+        {/* D-467: table design - first column takes the full remaining width, value columns
+            only as much as needed and horizontally centered, alternating row background,
+            no frame lines except the double border-top on the total row; cell testids stay */}
         <table className="mt-2 w-full text-left text-sm" data-testid="stats-users">
           <thead>
             <tr className="text-neutral-400">
-              <th>Nutzer</th>
-              <th>Songs</th>
-              <th>Verbraucht</th>
-              <th>Restbudget</th>
+              <th className="w-full font-normal">Nutzer</th>
+              <th className="whitespace-nowrap text-center">Songs</th>
+              <th className="whitespace-nowrap text-center">Verbraucht</th>
+              <th className="whitespace-nowrap text-center">Restbudget</th>
             </tr>
           </thead>
           <tbody>
             {s?.budgets?.map((b) => (
-              <tr key={b.user_id}>
-                <td>{b.username}</td>
-                <td>{s.per_user.find((u) => u.username === b.username)?.songs ?? 0}</td>
-                <td data-testid={`consumed-${b.user_id}`}>{formatDuration(s.per_user.find((u) => u.username === b.username)?.total_ms ?? 0)}</td>
-                <td data-testid={`budget-${b.user_id}`}>
+              <tr key={b.user_id} className="even:bg-[var(--bg-row-alt)]">
+                <td className="w-full">{b.username}</td>
+                <td className="text-center">{s.per_user.find((u) => u.username === b.username)?.songs ?? 0}</td>
+                <td className="text-center" data-testid={`consumed-${b.user_id}`}>{formatDuration(s.per_user.find((u) => u.username === b.username)?.total_ms ?? 0)}</td>
+                <td className="text-center" data-testid={`budget-${b.user_id}`}>
                   {formatSec(b.budget_remaining_sec)} (davon {formatSec(b.bonus_sec)} Bonus)
                 </td>
               </tr>
             ))}
+            {s?.budgets?.length ? (
+              <tr style={{ borderTop: "double" }}>
+                <td className="w-full">Gesamt</td>
+                <td className="text-center">{s.budgets.reduce((acc, b) => acc + (s.per_user.find((u) => u.username === b.username)?.songs ?? 0), 0)}</td>
+                <td className="text-center">
+                  {formatDuration(s.budgets.reduce((acc, b) => acc + (s.per_user.find((u) => u.username === b.username)?.total_ms ?? 0), 0))}
+                </td>
+                <td className="text-center">
+                  {formatSec(s.budgets.reduce((acc, b) => acc + b.budget_remaining_sec, 0))} (davon {formatSec(s.budgets.reduce((acc, b) => acc + b.bonus_sec, 0))} Bonus)
+                </td>
+              </tr>
+            ) : null}
           </tbody>
         </table>
       </Card>
       <Card>
         <h2 className="mb-2 text-lg font-semibold">API-Calls (aktuelle Stunde)</h2>
-        {/* D-460: simple table, one row per quota family in fixed order (zeros included),
-            then the total row as last line; only a double border-top separates the
-            summand rows from the total row */}
-        <div className="text-sm" data-testid="api-calls-hour-counter">
-          {API_CALL_FAMILIES.map((f) => (
-            <div key={f}>
-              {f}: {s?.api_calls_hour?.current_by_family?.[f] ?? 0} Calls (vorherige Stunde: {s?.api_calls_hour?.previous_by_family?.[f] ?? 0})
-            </div>
-          ))}
-          <div style={{ borderTop: "double" }}>
-            Gesamt: {s?.api_calls_hour?.current ?? 0} Calls (vorherige Stunde: {s?.api_calls_hour?.previous ?? 0})
-          </div>
-        </div>
+        {/* D-460 + D-467: table with one row per quota family in fixed order (zeros included),
+            columns Familie | Aktuell | Vorherige Stunde; the total row is the last line,
+            separated only by a double border-top; alternating row background, value cells
+            centered, first column full width; testid api-calls-hour-counter stays on the table */}
+        <table className="w-full text-left text-sm" data-testid="api-calls-hour-counter">
+          <thead>
+            <tr className="text-neutral-400">
+              <th className="w-full font-normal">Familie</th>
+              <th className="whitespace-nowrap text-center">Aktuell</th>
+              <th className="whitespace-nowrap text-center">Vorherige Stunde</th>
+            </tr>
+          </thead>
+          <tbody>
+            {API_CALL_FAMILIES.map((f) => (
+              <tr key={f} className="even:bg-[var(--bg-row-alt)]">
+                <td className="w-full">{f}</td>
+                <td className="text-center">{s?.api_calls_hour?.current_by_family?.[f] ?? 0}</td>
+                <td className="text-center">{s?.api_calls_hour?.previous_by_family?.[f] ?? 0}</td>
+              </tr>
+            ))}
+            <tr style={{ borderTop: "double" }}>
+              <td className="w-full">Gesamt</td>
+              <td className="text-center">{s?.api_calls_hour?.current ?? 0}</td>
+              <td className="text-center">{s?.api_calls_hour?.previous ?? 0}</td>
+            </tr>
+          </tbody>
+        </table>
       </Card>
       <Card>
         <h2 className="mb-2 text-lg font-semibold">API-Calls je Minute</h2>
