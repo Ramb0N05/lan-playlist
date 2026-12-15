@@ -247,8 +247,10 @@ def set_device_report(db_name: str, extra: dict, playback: dict | None = None) -
 def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict | None = None) -> subprocess.Popen:
     env = dict(os.environ)
     # S-03: no real Spotify calls in UI tests - disable the watchdog scheduler so no
-    # tick overwrites the seeded/set watchdog_last snapshot mid-check (deterministic)
+    # tick overwrites the seeded/set watchdog_last snapshot mid-check (deterministic);
+    # the heartbeat-triggered immediate tick (MOD-357) is disabled as well
     env["WATCHDOG_INTERVAL_SEC"] = "3600"
+    env["WATCHDOG_IMMEDIATE_TRIGGER"] = "0"
     env["DATABASE_URL"] = f"sqlite:///{SHOTS.parent / db_name}"
     if extra_env:
         env.update(extra_env)
@@ -3481,13 +3483,9 @@ def main() -> int:
                 calls1 = driver.execute_script("return window.__statusCalls")
                 assert n1 == 260, f"D-506: SSE blocks delta must grow the wave to 130 blocks x 2 = 260 bars: {n1}"
                 assert calls1 - calls0 <= 1, f"D-506: growth must come from SSE, not the 5 s poll: {calls0} -> {calls1}"
-                # restore the d493 seed state (t1 growing with 130 blocks at 8 s); the
-                # watchdog snapshot is restored too (after letting the heartbeat-triggered
-                # background watchdog tick finish) because that tick overwrites watchdog_last
-                time.sleep(2.0)
+                # restore the d493 seed state (t1 growing with 130 blocks at 8 s)
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
-                set_watchdog({"ts": to_iso(datetime.now(timezone.utc)), "warnings": [], "playing": True, "paused": False, "current_track": "t1", "progress_ms": 8000, "active_device_name": "Wiedergabe-PC"})
 
             check("d506-sse-live-blocks-via-heartbeat", c_d506_sse_live_blocks_via_heartbeat)
 

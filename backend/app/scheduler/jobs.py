@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -38,8 +39,9 @@ RESET_RECALC_INTERVAL_SEC = 6 * 3600
 # MOD-357: in-flight guard for heartbeat-triggered immediate watchdog ticks
 # (analog to the scheduler's max_instances/coalesce: no tick piles up)
 _watchdog_trigger_lock = threading.Lock()
-# tests disable the background thread via this flag (S-03: no real Spotify call)
-_watchdog_trigger_enabled = True
+# tests disable the background thread via this flag or WATCHDOG_IMMEDIATE_TRIGGER=0
+# (S-03: no real Spotify call)
+_watchdog_trigger_enabled = os.environ.get("WATCHDOG_IMMEDIATE_TRIGGER", "1") not in ("0", "false", "no")
 
 # C5: in-flight guard + enable flag for heartbeat-triggered immediate shuffle
 # auto-disable (same non-blocking background pattern as MOD-357)
