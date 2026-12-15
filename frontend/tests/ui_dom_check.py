@@ -229,6 +229,18 @@ def set_recording(db_name: str, track_id: str, seconds: dict, status: str, durat
     _with_db(db_name, _fn)
 
 
+def set_track_key(db_name: str, track_id: str, key: int | None, mode: int | None) -> None:
+    """D-515: set the tonality (audio-features key/mode) of a cache row in a UI test DB."""
+    from sqlalchemy import select
+
+    def _fn(db):
+        row = db.execute(select(TrackCache).where(TrackCache.spotify_track_id == track_id)).scalar_one()
+        row.track_key = key
+        row.track_mode = mode
+
+    _with_db(db_name, _fn)
+
+
 def set_device_report(db_name: str, extra: dict, playback: dict | None = None) -> None:
     """D-472: merge extra fields (e.g. loopback_available) into the seeded device report."""
     from sqlalchemy import select
@@ -3693,6 +3705,72 @@ def main() -> int:
                 driver.set_window_size(1280, 2000)
 
             check("d499-bpm-badge-desktop-dialog-mobile-hidden", c_d499_bpm_badge_desktop_dialog_mobile_hidden)
+
+            def c_d515_camelot_key_badges():
+                # D-515: Camelot badge per tonality - queue card (desktop only, before the BPM
+                # badge) and dialog waveform area (all viewports, before the BPM badge);
+                # t1 = A-Moll (9A), t2 = C-Dur (8B)
+                set_track_key(daemon_db, "t1", 9, 0)
+                set_track_key(daemon_db, "t2", 0, 1)
+                try:
+                    driver.get(daemon_url)
+                    time.sleep(2.0)
+                    badge = driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
+                        "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display, color: getComputedStyle(el).color} : null;"
+                    )
+                    assert badge and badge["text"] == "9A", f"D-515: t1 A-Moll -> 9A: {badge}"
+                    assert badge["title"] == "A-Moll", f"D-515: title attr classic notation: {badge}"
+                    assert badge["display"] != "none" and badge["color"] != "rgba(0, 0, 0, 0)", f"D-515: own color per tonality: {badge}"
+                    # before the BPM badge: key badge sits left of the BPM badge
+                    order = driver.execute_script(
+                        "const k = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
+                        "const b = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
+                        "return k && b ? k.getBoundingClientRect().right <= b.getBoundingClientRect().left + 1 : null;"
+                    )
+                    assert order is True, "D-515: key badge must sit before (left of) the BPM badge"
+                    # dialog: key badge in the waveform area before the BPM badge
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                    time.sleep(1.2)
+                    dbadge = driver.execute_script(
+                        "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
+                        "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-key']\") : null;"
+                        "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display} : null;"
+                    )
+                    assert dbadge and dbadge["text"] == "8B" and dbadge["title"] == "C-Dur", f"D-515: dialog t2 C-Dur -> 8B: {dbadge}"
+                    assert dbadge["display"] != "none", f"D-515: dialog key badge visible (all viewports): {dbadge}"
+                    dorder = driver.execute_script(
+                        "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
+                        "const k = wf.querySelector(\"[data-testid='song-detail-waveform-key']\");"
+                        "const b = wf.querySelector(\"[data-testid='song-detail-waveform-bpm']\");"
+                        "return k && b ? k.getBoundingClientRect().right <= b.getBoundingClientRect().left + 1 : null;"
+                    )
+                    assert dorder is True, "D-515: dialog key badge before the BPM badge"
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                    time.sleep(0.5)
+                    # mobile: queue badge hidden, dialog badge stays visible
+                    driver.set_window_size(390, 844)
+                    time.sleep(1.5)
+                    qdisp = driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
+                        "return el ? getComputedStyle(el).display : null;"
+                    )
+                    assert qdisp == "none", f"D-515: queue key badge hidden on mobile: {qdisp}"
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                    time.sleep(1.2)
+                    mdisp = driver.execute_script(
+                        "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
+                        "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-key']\") : null;"
+                        "return el ? getComputedStyle(el).display : null;"
+                    )
+                    assert mdisp not in (None, "none"), f"D-515: dialog key badge visible on mobile: {mdisp}"
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                    driver.set_window_size(1280, 2000)
+                finally:
+                    set_track_key(daemon_db, "t1", None, None)  # restore seed
+                    set_track_key(daemon_db, "t2", None, None)
+
+            check("d515-camelot-key-badges", c_d515_camelot_key_badges)
 
             def c_d512_queue_card_fixed_height_on_current_toggle():
                 # D-512a: the queue card has a fixed height that covers the bold current song -

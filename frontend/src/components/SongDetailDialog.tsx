@@ -17,6 +17,7 @@ import { Button, Card, formatDuration } from "./ui";
 import { WaveformBackground } from "./QueueSongCard";
 import { copyText } from "../lib/clipboard";
 import { formatDateTime } from "../lib/datetime";
+import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
 
 export interface SongDetail {
   song_id: number | null;
@@ -84,6 +85,13 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
         ? (statusData?.current?.waveform_bpm ?? null)
         : (waveforms.data?.bpms?.[song.spotify_track_id ?? ""] ?? null)
       : null;
+  // D-515: tonality of the song - live value for the currently playing song, else the keys map
+  const key: Tonality | null =
+    waveformMode === "daemon"
+      ? isCurrent
+        ? (statusData?.current?.waveform_key ?? null)
+        : (waveforms.data?.keys?.[song.spotify_track_id ?? ""] ?? null)
+      : null;
   const playheadPct =
     isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
@@ -127,6 +135,18 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
           {waveformMode !== "off" && wf?.values && (
             <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
               <WaveformBackground buckets={wf.values} testId="song-detail-waveform-bars" viewBoxWidth={wf.viewBoxWidth} />
+              {/* D-515: Camelot key badge BEFORE the BPM badge in the waveform area, on all
+                  viewports; own color per tonality, classic notation in the title */}
+              {key != null && (
+                <span
+                  data-testid="song-detail-waveform-key"
+                  className="absolute right-1 top-1/2 z-10 -translate-y-1/2 text-xs font-semibold"
+                  style={{ color: camelotColor(key), transform: "translate(calc(-100% - 52px), -50%)" }}
+                  title={tonalityTitle(key)}
+                >
+                  {camelotCode(key)}
+                </span>
+              )}
               {/* D-512 (aendert D-499): the BPM badge lives in the waveform area (like the
                   queue cards) and is visible on ALL viewports - no separate "BPM: ..." line;
                   without waveform data there is no badge at all */}

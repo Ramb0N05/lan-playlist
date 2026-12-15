@@ -78,6 +78,11 @@ def _migrate(engine) -> None:
         # D-513: all album images as JSON on track_cache (large-cover selection source)
         if "cover_urls" not in tc_cols:
             conn.execute(text("ALTER TABLE track_cache ADD COLUMN cover_urls TEXT"))
+        # D-515: key/mode (tonality) from /v1/audio-features on track_cache
+        if "track_key" not in tc_cols:
+            conn.execute(text("ALTER TABLE track_cache ADD COLUMN track_key INTEGER"))
+        if "track_mode" not in tc_cols:
+            conn.execute(text("ALTER TABLE track_cache ADD COLUMN track_mode INTEGER"))
         # D-500: version of the reporting daemon on the device row
         pd_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(playback_devices)"))]
         if "daemon_version" not in pd_cols:

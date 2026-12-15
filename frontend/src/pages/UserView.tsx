@@ -260,6 +260,11 @@ export function UserView() {
                 waveformMode === "daemon" && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
                   ? (status.data.current.waveform_bpm ?? null)
                   : (waveforms.data?.bpms?.[s.spotify_track_id] ?? null);
+              // D-515: Camelot key badge - live value for the current song, else the keys map
+              const wfKey =
+                waveformMode === "daemon" && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
+                  ? (status.data.current.waveform_key ?? null)
+                  : (waveforms.data?.keys?.[s.spotify_track_id] ?? null);
               return (
                 <QueueSongCard
                   key={s.id}
@@ -271,6 +276,7 @@ export function UserView() {
                   waveform={wf?.values ?? null}
                   waveformViewBoxWidth={wf?.viewBoxWidth}
                   waveformBpm={wfBpm}
+                  waveformKey={wfKey}
                   onCoverClick={() => openDetail(s)}
                   actions={
                     s.removable ? (

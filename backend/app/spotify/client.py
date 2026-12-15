@@ -261,6 +261,12 @@ class SpotifyClient:
         QUOTA_EXCEEDED cooldown postpones the waveform fetch cleanly."""
         return await self._request("GET", f"/audio-analysis/{track_id}", token=token)
 
+    async def get_audio_features(self, track_id: str, token: str) -> dict[str, Any]:
+        """D-515: GET /v1/audio-features/{id} - key (0-11) and mode (0 = minor, 1 = major)
+        per track. Own family "audio_features". The endpoint answers a permanent 403 for
+        non-grandfathered apps since 27.11.2024 - callers handle ForbiddenError per D-469."""
+        return await self._request("GET", f"/audio-features/{track_id}", token=token)
+
     async def search_tracks(self, query: str, offset: int, token: str, limit: int = SEARCH_LIMIT_MAX) -> dict[str, Any]:
         limit = max(1, min(limit, SEARCH_LIMIT_MAX))
         return await self._request(

@@ -222,6 +222,8 @@ class TrackCache(Base):
     cover_url: Mapped[str | None] = mapped_column(String, nullable=True)
     cover_url_300: Mapped[str | None] = mapped_column(String, nullable=True)  # block 6: ~300px variant for the large covers
     cover_urls: Mapped[str | None] = mapped_column(String, nullable=True)  # D-513: JSON list of all album images [{url, width, height}]
+    track_key: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-515: Spotify key 0-11 (-1 = permanently forbidden 403), from /v1/audio-features
+    track_mode: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-515: 0 = minor, 1 = major
     fetched_at: Mapped[str] = mapped_column(String, nullable=False)
 
 

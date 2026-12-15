@@ -520,6 +520,63 @@ async def backfill_cover_urls(db: Session, track_ids) -> None:
             db.commit()
 
 
+# D-515: sentinel for a permanently forbidden audio-features call (403 since
+# 27.11.2024 for non-grandfathered apps) - no badge, no further calls
+TRACK_KEY_FORBIDDEN = -1
+
+
+async def backfill_audio_features(db: Session, track_ids) -> None:
+    """D-515: lazy backfill of TrackCache.track_key/track_mode (from GET
+    /v1/audio-features/{id}) for rows still NULL - same B4 pattern as the cover
+    backfills: one call per affected track, quota-/throttle-aware, stop on the first
+    failure. A permanent 403 (ForbiddenError, endpoint closed for non-grandfathered
+    apps since 27.11.2024) is stored as the sentinel -1 per the D-469 pattern (counted in
+    metrics by _request, logged once, no crash, no spam) - then simply no display.
+    Never raises."""
+    from ..models import TrackCache
+    from ..spotify.client import ForbiddenError
+
+    ids = [t for t in dict.fromkeys(track_ids) if t]
+    if not ids:
+        return
+    rows = db.execute(
+        select(TrackCache).where(TrackCache.spotify_track_id.in_(ids), TrackCache.track_key.is_(None))
+    ).scalars().all()
+    if not rows:
+        return
+    token = await get_valid_token(db, "admin")
+    if not token:
+        return
+    from ..spotify.client import SpotifyClient
+
+    client = SpotifyClient()
+    for row in rows:
+        try:
+            data = await client.get_audio_features(row.spotify_track_id, token)
+        except ForbiddenError:
+            row.track_key = TRACK_KEY_FORBIDDEN
+            row.track_mode = None
+            db.commit()
+            continue
+        except Exception:
+            return  # quota/throttle/network failure: stop, the next read retries
+        key = data.get("key")
+        mode = data.get("mode")
+        if isinstance(key, int) and 0 <= key <= 11 and isinstance(mode, int) and mode in (0, 1):
+            row.track_key = key
+            row.track_mode = mode
+            db.commit()
+
+
+def track_key_of(cache) -> dict | None:
+    """D-515: {key, mode} of a TrackCache row, None when unknown or forbidden (-1)."""
+    if cache is None or cache.track_key is None or cache.track_key < 0:
+        return None
+    if cache.track_mode not in (0, 1):
+        return None
+    return {"key": int(cache.track_key), "mode": int(cache.track_mode)}
+
+
 async def resolve_current_track(db: Session, track_id: str | None) -> dict | None:
     """Resolve a track id to display metadata, identical for monitoring and public status.
 

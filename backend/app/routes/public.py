@@ -80,7 +80,7 @@ async def public_status(db: Session = Depends(get_db)):
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
     # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
-    from ..services.playback import backfill_cover_300, backfill_cover_urls, build_current_playback_state
+    from ..services.playback import backfill_audio_features, backfill_cover_300, backfill_cover_urls, build_current_playback_state
 
     playback_state = build_current_playback_state(db)
     # B4: lazy backfill of cover_url_300 for cache rows still NULL (one get_track per
@@ -88,6 +88,8 @@ async def public_status(db: Session = Depends(get_db)):
     await backfill_cover_300(db, [s.spotify_track_id for s in songs] + [playback_state.get("track_id")])
     # D-513: same lazy backfill for cover_urls (all album images, source of the large cover)
     await backfill_cover_urls(db, [s.spotify_track_id for s in songs] + [playback_state.get("track_id")])
+    # D-515: same lazy backfill for track_key/track_mode (audio-features, 403 -> sentinel)
+    await backfill_audio_features(db, [s.spotify_track_id for s in songs] + [playback_state.get("track_id")])
     # MOD-383: full cache map for covers and the DB-only display fallback
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
     covers = {tid: c.cover_url for tid, c in caches.items()}
@@ -153,6 +155,9 @@ async def public_status(db: Session = Depends(get_db)):
             current["waveform_blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
             current["waveform_live"] = live["values"]
             current["waveform_bpm"] = live["bpm"]  # D-499: live BPM of the current song
+            from ..services.playback import track_key_of
+
+            current["waveform_key"] = track_key_of(caches.get(track_id))  # D-515: {key, mode} of the current song
     from ..services.playlist import song_display_fields
 
     queue = []
@@ -250,6 +255,9 @@ def _live_snapshot(db: Session) -> dict:
         # D-503: blocks_collected is the frontier of the current play (0 without session)
         snap["blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
         snap["waveform_bpm"] = live["bpm"]
+        from ..services.playback import track_key_of
+
+        snap["waveform_key"] = track_key_of(db.get(TrackCache, state["track_id"]))  # D-515
     return snap
 
 
@@ -294,6 +302,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
 
     out: dict[str, list] = {}
     bpms: dict[str, float | None] = {}  # D-499: BPM per daemon recording (daemon mode only)
+    keys: dict[str, dict | None] = {}  # D-515: {key, mode} per track (daemon mode, like bpms)
     track_ids = [t.strip() for t in (ids or "").split(",") if t.strip()][:200]
     for tid in track_ids:
         row = db.get(TrackWaveform, tid)
@@ -314,7 +323,11 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
             missing = [t for t in track_ids if t not in out]
             out.update(waveform_recording.recordings_map(db, event.id, missing))
             bpms = waveform_recording.recordings_bpm(db, event.id, track_ids)  # D-499
-    return {"waveforms": out, "bpms": bpms}
+            from ..services.playback import track_key_of
+
+            caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
+            keys = {t: track_key_of(caches.get(t)) for t in track_ids}  # D-515: key/mode map like bpms
+    return {"waveforms": out, "bpms": bpms, "keys": keys}
 
 
 @router.get("/stats/charts")

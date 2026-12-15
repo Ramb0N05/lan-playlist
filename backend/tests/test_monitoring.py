@@ -988,3 +988,107 @@ def test_d514_reset_preview_kad_weather_down_and_mars_lock_not_written(client, m
     b2 = client.get("/api/admin/events/1/reset-preview?source=kad_mars").json()
     assert b1["ts"] == rise.isoformat() and b2["ts"] == rise.isoformat()  # no lock -> same rise
     assert mdb.get(AppSetting, "last_mars_fallback_1") is None  # nothing persisted
+
+
+# --- D-515: tonality (audio-features key/mode) as Camelot data ---
+
+
+def test_d515_quota_family_and_client_method():
+    from app.spotify.quota import FAMILY_AUDIO_FEATURES, endpoint_family
+
+    assert FAMILY_AUDIO_FEATURES == "audio_features"
+    assert endpoint_family("/audio-features/abc") == "audio_features"
+    assert endpoint_family("/audio-analysis/abc") == "audio_analysis"
+    from app.spotify.client import SpotifyClient
+
+    assert hasattr(SpotifyClient, "get_audio_features")
+
+
+def test_d515_migrate_adds_track_key_mode_idempotent():
+    from sqlalchemy import create_engine, text
+
+    from app.db import Base, _migrate
+    from app.models import TrackCache  # noqa: F401
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE track_cache DROP COLUMN track_key"))
+        conn.execute(text("ALTER TABLE track_cache DROP COLUMN track_mode"))
+    _migrate(engine)
+    with engine.connect() as conn:
+        cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
+    assert "track_key" in cols and "track_mode" in cols
+    _migrate(engine)  # idempotent
+    with engine.connect() as conn:
+        assert [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))] == cols
+
+
+def test_d515_backfill_audio_features_fills_once_and_403_sentinel(mdb, monkeypatch):
+    import asyncio
+
+    from app.models import TrackCache
+    from app.services import playback as pb
+    from app.spotify.client import ForbiddenError
+
+    mdb.add(TrackCache(spotify_track_id="t1", title="A", artist="B", duration_ms=1, cover_url=None,
+                      cover_url_300=None, fetched_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    calls = {"n": 0}
+
+    class FakeClient:
+        async def get_audio_features(self, track_id, token):
+            calls["n"] += 1
+            return {"key": 9, "mode": 0}  # A-Moll -> 9A
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(pb, "get_valid_token", fake_token)
+    monkeypatch.setattr("app.spotify.client.SpotifyClient", FakeClient)
+    asyncio.run(pb.backfill_audio_features(mdb, ["t1"]))
+    assert calls["n"] == 1
+    row = mdb.get(TrackCache, "t1")
+    assert row.track_key == 9 and row.track_mode == 0
+    asyncio.run(pb.backfill_audio_features(mdb, ["t1"]))  # filled -> no second call
+    assert calls["n"] == 1
+    assert pb.track_key_of(row) == {"key": 9, "mode": 0}
+
+    # permanent 403 (endpoint closed since 27.11.2024): sentinel -1, no crash, no retry spam
+    mdb.add(TrackCache(spotify_track_id="t2", title="C", artist="D", duration_ms=1, cover_url=None,
+                      cover_url_300=None, fetched_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+
+    class ForbiddenClient:
+        async def get_audio_features(self, track_id, token):
+            calls["n"] += 1
+            raise ForbiddenError()
+
+    monkeypatch.setattr("app.spotify.client.SpotifyClient", ForbiddenClient)
+    asyncio.run(pb.backfill_audio_features(mdb, ["t2"]))
+    row2 = mdb.get(TrackCache, "t2")
+    assert row2.track_key == pb.TRACK_KEY_FORBIDDEN and row2.track_mode is None
+    assert pb.track_key_of(row2) is None  # no display
+    asyncio.run(pb.backfill_audio_features(mdb, ["t2"]))
+    assert calls["n"] == 2  # sentinel set -> no further calls
+
+
+def test_d515_waveforms_endpoint_keys_and_status_waveform_key(client, mdb, monkeypatch):
+    from app.models import Song, TrackCache
+    from app.services.playback import backfill_audio_features  # noqa: F401
+
+    now = to_iso(datetime.now(timezone.utc))
+    mdb.add(Song(event_id=1, spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000, added_by_user_id=None, added_at=now, position_in_playlist=1))
+    mdb.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000,
+                      cover_url="http://img/t1", cover_url_300="http://img/t1-300", track_key=0, track_mode=1, fetched_at=now))
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "t1", "progress_ms": 5, "warnings": []})))
+    mdb.commit()
+    # daemon mode for the waveform fields
+    import app.routes.public as pub_routes
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("app.routes.public.get_settings", lambda: SimpleNamespace(waveform_source="daemon"))
+    pub = client.get("/api/public/status").json()
+    assert pub["current"]["waveform_key"] == {"key": 0, "mode": 1}  # C-Dur -> 8B
+    wf = client.get("/api/public/waveforms?ids=t1").json()
+    assert wf["keys"]["t1"] == {"key": 0, "mode": 1}

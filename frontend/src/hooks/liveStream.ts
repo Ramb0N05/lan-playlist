@@ -51,6 +51,7 @@ export function useStatusStream(enabled: boolean) {
         waveform_live: d.waveform_live,
         waveform_blocks_collected: d.blocks_collected,
         waveform_bpm: d.waveform_bpm,
+        waveform_key: d.waveform_key ?? null, // D-515
       });
       if (d.observed_at) lastSseObservedAt = d.observed_at;
     });

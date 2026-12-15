@@ -6,6 +6,7 @@
 // as-is - no 500 ms merge, no short-song gate (D-485/D-491/D-496 display merge removed).
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
+import type { Tonality } from "../lib/tonality";
 import type { PublicStatus } from "../api/types";
 
 const WAVEFORM_STALE_TIME_MS = 30 * 60_000;
@@ -21,11 +22,12 @@ type RawWaveValue = number | WavePair | null;
 
 export function useWaveforms(ids: (string | null | undefined)[], enabled = true) {
   const unique = Array.from(new Set(ids.filter((x): x is string => !!x))).sort();
-  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null> }>({
+  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null>; keys: Record<string, Tonality | null> }>({
     queryKey: ["waveforms", ...unique],
     queryFn: async () => {
-      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
-      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {} }; // D-499: bpms map (daemon mode)
+      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
+      // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode)
+      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {} };
     },
     staleTime: WAVEFORM_STALE_TIME_MS,
     enabled: enabled && unique.length > 0,

@@ -26,6 +26,7 @@ FAMILY_PLAYER = "player"
 FAMILY_TRACKS = "tracks"
 FAMILY_ME = "me"
 FAMILY_AUDIO_ANALYSIS = "audio_analysis"  # D-453: GET /v1/audio-analysis/{id}
+FAMILY_AUDIO_FEATURES = "audio_features"  # D-515: GET /v1/audio-features/{id}
 FAMILY_OTHER = "other"
 
 # defensive cooldown when a QUOTA_EXCEEDED 429 carries no Retry-After header
@@ -45,6 +46,8 @@ def endpoint_family(path: str) -> str:
         return FAMILY_TRACKS
     if path.startswith("/audio-analysis"):  # D-453
         return FAMILY_AUDIO_ANALYSIS
+    if path.startswith("/audio-features"):  # D-515
+        return FAMILY_AUDIO_FEATURES
     if path == "/me" or path.startswith("/me/"):
         return FAMILY_ME
     return FAMILY_OTHER

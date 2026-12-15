@@ -9,7 +9,7 @@ import { Card, formatDuration, formatSec } from "../../components/ui";
 import { Bar, BarChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 // D-460: fixed row order of the quota families in the hourly counter card
-const API_CALL_FAMILIES = ["search", "playlists", "player", "tracks", "me", "audio_analysis", "other"];
+const API_CALL_FAMILIES = ["search", "playlists", "player", "tracks", "me", "audio_analysis", "audio_features", "other"]; // D-515: audio_features family
 
 const FAMILY_COLORS: Record<string, string> = {
   playlists: "#10b981",
@@ -18,6 +18,7 @@ const FAMILY_COLORS: Record<string, string> = {
   tracks: "#ec4899",
   me: "#8b5cf6",
   audio_analysis: "#14b8a6", // D-453
+  audio_features: "#f97316", // D-515
   other: "#9ca3af",
 };
 

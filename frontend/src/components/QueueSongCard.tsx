@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
+import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
 
 // D-504: SVG node budget per visible page - beyond 50,000 waveform bar nodes the bars
 // switch to path rendering (one path per channel half, same look, same testids)
@@ -162,6 +163,7 @@ export function QueueSongCard({
   waveformViewBoxWidth,
   showWaveform = true,
   waveformBpm,
+  waveformKey,
 }: {
   item: QueueSongItem;
   isCurrent: boolean;
@@ -175,6 +177,7 @@ export function QueueSongCard({
   waveformViewBoxWidth?: number; // D-504: viewBox width (300 api buckets, ceil(durationMs/100) daemon 100 ms blocks)
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
   waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
+  waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -191,6 +194,17 @@ export function QueueSongCard({
           without data the component renders nothing (no placeholder) */}
       {showWaveform && (
         <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} viewBoxWidth={waveformViewBoxWidth ?? 300} />
+      )}
+      {/* D-515: Camelot key badge (own color per tonality) BEFORE the BPM badge, desktop only */}
+      {showWaveform && waveformKey != null && (
+        <span
+          data-testid={`${testIds.row}-waveform-key`}
+          className="absolute right-1 top-1/2 z-10 hidden -translate-y-1/2 md:block"
+          style={{ color: camelotColor(waveformKey), transform: "translate(calc(-100% - 52px), -50%)" }}
+          title={tonalityTitle(waveformKey)}
+        >
+          {camelotCode(waveformKey)}
+        </span>
       )}
       {/* D-499: BPM at the right end of the waveform, vertically centered, desktop only
           (hidden below md); live value while recording, total BPM after completion */}

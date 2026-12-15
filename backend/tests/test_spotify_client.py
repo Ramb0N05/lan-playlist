@@ -231,6 +231,7 @@ def test_only_whitelisted_endpoints_used():
         "/me/player/shuffle", "/me/player/repeat",  # D-103, beyond ANF-155
         "/me",  # GET /v1/me for the authorized account identity (shown in AdminUI)
         "/audio-analysis/{track_id}",  # D-453: per-song waveform source
+        "/audio-features/{track_id}",  # D-515: per-track key/mode (tonality)
     }
     path = pathlib.Path(__file__).resolve().parent.parent / "app" / "spotify" / "client.py"
     text = path.read_text(encoding="utf-8")
