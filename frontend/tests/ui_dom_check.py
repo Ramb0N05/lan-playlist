@@ -2936,13 +2936,19 @@ def main() -> int:
                 "const el = document.querySelector(\"[data-testid='sunrise-source']\"); return el.options[el.selectedIndex].text;"
             )
             assert dropdown_label == pub_attr, f"D-443: dropdown label {dropdown_label!r} must equal public label {pub_attr!r}"
-            # monitoring shows the identical line inside monitoring-status (JS reads: the 5 s poll replaces DOM nodes)
+            # monitoring shows the identical line inside monitoring-status (JS reads with a
+            # deadline: the 3 s status poll (D-482) replaces DOM nodes more often than 5 s did)
             _wait_for("tab-monitoring").click()
             _wait_for("monitoring-admin")
-            time.sleep(0.8)
-            mon_attr = driver.execute_script(
-                "const el = document.querySelector(\"[data-testid='monitoring-status'] [data-testid='attribution-reset-source']\"); return el ? el.textContent : null;"
-            )
+            deadline = time.time() + 8
+            mon_attr = None
+            while time.time() < deadline:
+                mon_attr = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='monitoring-status'] [data-testid='attribution-reset-source']\"); return el ? el.textContent : null;"
+                )
+                if mon_attr is not None:
+                    break
+                time.sleep(0.3)
             assert mon_attr == dropdown_label, f"D-443: monitoring label {mon_attr!r} must equal dropdown label {dropdown_label!r}"
             mon_txt = driver.execute_script("return document.querySelector(\"[data-testid='monitoring-status']\").textContent;")
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
