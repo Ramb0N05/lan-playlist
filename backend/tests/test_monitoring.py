@@ -38,8 +38,10 @@ def _reset_daemon_http_client():
     import app.services.playback as pb
 
     pb._daemon_http_client = None
+    pb._daemon_http_client_loop = None
     yield
     pb._daemon_http_client = None
+    pb._daemon_http_client_loop = None
 
 
 @pytest.fixture()
@@ -1088,7 +1090,7 @@ def test_d515_backfill_audio_features_fills_once_and_403_sentinel(mdb, monkeypat
     assert calls["n"] == 2  # sentinel set -> no further calls
 
 
-def test_d515_waveforms_endpoint_keys_and_status_waveform_key(client, mdb, monkeypatch):
+def test_d515_waveforms_endpoint_keys_and_status_waveform_key_api_mode(client, mdb, monkeypatch):
     from app.models import Song, TrackCache
     from app.services.playback import backfill_audio_features  # noqa: F401
 
@@ -1098,15 +1100,50 @@ def test_d515_waveforms_endpoint_keys_and_status_waveform_key(client, mdb, monke
                       cover_url="http://img/t1", cover_url_300="http://img/t1-300", track_key=0, track_mode=1, fetched_at=now))
     mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "t1", "progress_ms": 5, "warnings": []})))
     mdb.commit()
-    # daemon mode for the waveform fields
+    # D-518: keys come from Spotify audio-features ONLY in mode "api"
     import app.routes.public as pub_routes
     from types import SimpleNamespace
 
-    monkeypatch.setattr("app.routes.public.get_settings", lambda: SimpleNamespace(waveform_source="daemon"))
+    monkeypatch.setattr("app.routes.public.get_settings", lambda: SimpleNamespace(waveform_source="api"))
     pub = client.get("/api/public/status").json()
     assert pub["current"]["waveform_key"] == {"key": 0, "mode": 1}  # C-Dur -> 8B
     wf = client.get("/api/public/waveforms?ids=t1").json()
     assert wf["keys"]["t1"] == {"key": 0, "mode": 1}
+
+
+def test_d518_no_audio_features_anywhere_in_daemon_mode(client, mdb, monkeypatch):
+    """D-518: in waveform_source mode "daemon" no audio-features call is triggered at
+    all (0 calls in the metrics family audio_features), the keys map stays empty and
+    the status/SSE waveform_key is null - the tonality comes from the daemon (D-519)."""
+    from app.models import Song, TrackCache
+    from app.spotify import metrics
+    from app.spotify.client import SpotifyClient
+
+    now = to_iso(datetime.now(timezone.utc))
+    mdb.add(Song(event_id=1, spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000, added_by_user_id=None, added_at=now, position_in_playlist=1))
+    # track_key NULL: the api-mode backfill would fetch it - in daemon mode it must not
+    mdb.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000,
+                      cover_url="http://img/t1", cover_url_300="http://img/t1-300", track_key=None, track_mode=None, fetched_at=now))
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "t1", "progress_ms": 5, "warnings": []})))
+    mdb.commit()
+    import app.routes.public as pub_routes
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("app.routes.public.get_settings", lambda: SimpleNamespace(waveform_source="daemon"))
+    metric_calls = []
+    monkeypatch.setattr(metrics, "record_call", lambda family, outcome: metric_calls.append(family))
+
+    def forbidden_get_audio_features(self, track_id, token):
+        raise AssertionError("get_audio_features must never be called in daemon mode (S-03/D-518)")
+
+    monkeypatch.setattr(SpotifyClient, "get_audio_features", forbidden_get_audio_features)
+    pub = client.get("/api/public/status").json()
+    assert pub["current"]["waveform_key"] is None
+    wf = client.get("/api/public/waveforms?ids=t1").json()
+    assert wf["keys"].get("t1") is None
+    assert "audio_features" not in metric_calls
+    # the cache row is untouched (no backfill ran)
+    assert mdb.get(TrackCache, "t1").track_key is None
 
 
 # --- D-516: persistent daemon client, waveform_record whitelist + record push ---
