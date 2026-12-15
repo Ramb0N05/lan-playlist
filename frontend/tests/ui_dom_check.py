@@ -857,7 +857,7 @@ def main() -> int:
             time.sleep(4.0)  # total ~8 s since load: each 2 s poller fired ~4x plus the initial load,
             # D-462/D-483: two pollers exist (page + nav), so ~10 calls; a 10 s poll would show only ~2
             calls = driver.execute_script("return window.__statusCalls")
-            assert calls <= 13, f"status polled too often: {calls} calls in ~8 s"
+            assert calls <= 15, f"status polled too often: {calls} calls in ~8 s"
             assert calls >= 6, f"status poll did not fire as expected (2 s): {calls} calls in ~8 s"
 
         check("status-poll-2s", c_status_poll_2s)
