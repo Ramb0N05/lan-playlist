@@ -47,10 +47,12 @@ export interface ProgressSource {
   latency_ms?: number | null; // D-521: measured transport delay of the last beat (replaces the fixed lead)
 }
 
-// D-498/D-503: lower bound for the displayed position from the newest waveform info -
-// the frontier of the CURRENT play (waveform_blocks_collected = highest block index of
-// this play + 1, 0 without a recording session) * 100 ms; it restarts with every song
-// because the backend reports the new play's frontier, never the stored row length
+// D-498/D-503/D-525: lower-bound helper from the newest waveform info - the frontier of
+// the CURRENT play (waveform_blocks_collected = highest block index of this play + 1,
+// 0 without a recording session) * 100 ms; it restarts with every song because the
+// backend reports the new play's frontier, never the stored row length. D-525: it is NOT
+// used to clamp the displayed position anymore - the display may lie slightly before the
+// last received waveform sample
 export function waveformFloorMs(track: ProgressSource | null | undefined): number {
   const blocks = track?.waveform_blocks_collected ?? 0;
   return Math.max(0, blocks) * WAVEFORM_BLOCK_MS;
@@ -143,8 +145,10 @@ export function useTrackProgress(track: ProgressSource | null | undefined): numb
     const tick = () => {
       const now = Date.now();
       const target = computeDisplayedMs(track, receivedAtRef.current, now);
-      // D-498: the smoothed value never falls below the newest waveform frontier
-      const next = Math.max(smoothStepMs(displayedRef.current, target, PROGRESS_TICK_MS, track.is_playing), waveformFloorMs(track));
+      // D-525: the display is NOT clamped onto the newest waveform block - it may lie
+      // slightly before the last received waveform sample (waveformFloorMs stays a pure
+      // lower-bound helper, not a display clamp)
+      const next = smoothStepMs(displayedRef.current, target, PROGRESS_TICK_MS, track.is_playing);
       displayedRef.current = next;
       setDisplayedMs(next);
     };
@@ -196,9 +200,9 @@ export function useSmoothProgress(track: ProgressSource | null | undefined): num
       // rAF timestamps live on the performance.now() timebase, receivedAt on Date.now() -
       // compute the elapsed base with Date.now(), dt only measures the frame gap
       const target = computeDisplayedMs(track, receivedAtRef.current, Date.now());
-      // D-498: never behind the newest waveform info - the catch-up window may only
-      // ease towards the target while it stays at/above the waveform floor, otherwise snap
-      const next = Math.max(smoothStepMs(displayedRef.current, target, dt, track.is_playing), waveformFloorMs(track));
+      // D-525: no clamp onto the newest waveform block - the display may lie slightly
+      // before the last received waveform sample (waveformFloorMs is not applied here)
+      const next = smoothStepMs(displayedRef.current, target, dt, track.is_playing);
       displayedRef.current = next;
       setDisplayedMs(next);
       raf = requestAnimationFrame(tick);

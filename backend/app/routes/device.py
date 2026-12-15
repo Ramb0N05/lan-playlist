@@ -32,10 +32,12 @@ def last_latency_ms() -> float | None:
     return next(reversed(_last_latency_ms.values())) if _last_latency_ms else None
 
 
-def _compute_latency_ms(position_ts, rtt_ms, offset_ms, received_at) -> float | None:
-    """D-521: transport delay of one beat in ms - the daemon's position observation
+def _compute_latency_ms(position_ts, rtt_ms, offset_ms, received_at, get_state_ms=None) -> float | None:
+    """D-521/D-525: transport delay of one beat in ms - the daemon's position observation
     timestamp (its wall clock, corrected by the measured clock offset) to this handler's
-    receive time, minus half the RTT. Clamped to 0..5000 ms."""
+    receive time, minus half the RTT. D-525: the measured duration of the daemon's
+    get_state() call is ADDED - the position was observed during that call, so the full
+    chain daemon-observation -> backend receive is covered. Clamped to 0..5000 ms."""
     try:
         pos_ts = float(position_ts)
     except (TypeError, ValueError):
@@ -44,9 +46,10 @@ def _compute_latency_ms(position_ts, rtt_ms, offset_ms, received_at) -> float | 
     try:
         offset = float(offset_ms or 0.0) / 1000.0
         rtt = float(rtt_ms or 0.0) / 2.0
+        gs = float(get_state_ms or 0.0)
     except (TypeError, ValueError):
-        offset, rtt = 0.0, 0.0
-    latency = (received_ts - (pos_ts + offset)) * 1000.0 - rtt
+        offset, rtt, gs = 0.0, 0.0, 0.0
+    latency = (received_ts - (pos_ts + offset)) * 1000.0 - rtt + gs
     return max(0.0, min(5000.0, latency))
 
 
@@ -116,12 +119,13 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     hb_position_ts = payload.pop("position_ts", None)
     hb_rtt_ms = payload.pop("rtt_ms", None)
     hb_offset_ms = payload.pop("offset_ms", None)
+    hb_get_state_ms = payload.pop("get_state_ms", None)  # D-525: measured get_state() duration
     # D-524: end-of-song evaluated values (key/mode/bpm recomputed from the full song
     # accumulation) - sent by the daemon with the beat that observes the track change;
     # they belong to the PREVIOUS track, matched via the previous playback report
     hb_final_analysis = payload.pop("final_analysis", None)
-    # D-521: per-beat transport delay -> SSE position event + status latency_ms
-    latency_ms = _compute_latency_ms(hb_position_ts, hb_rtt_ms, hb_offset_ms, received_at)
+    # D-521/D-525: per-beat transport delay incl. the get_state() duration -> SSE position event + status latency_ms
+    latency_ms = _compute_latency_ms(hb_position_ts, hb_rtt_ms, hb_offset_ms, received_at, hb_get_state_ms)
     if latency_ms is not None:
         _last_latency_ms[device.id] = latency_ms
     # keep-last-known: heavy fields missing from a light beat keep their last values

@@ -3857,6 +3857,60 @@ def main() -> int:
 
             check("d521-measured-latency-lead", c_d521_measured_latency_replaces_fixed_lead)
 
+            def c_d525_get_state_ms_extends_measured_lead():
+                # D-525: the measured get_state() duration is part of the latency chain -
+                # a heartbeat with position_ts ~100 ms ago, RTT 20 ms and get_state_ms 400
+                # must pull window.__latencyLeadMs to ~490 ms (100 - 10 + 400), i.e. clearly
+                # above a beat without get_state_ms
+                import time as _t
+
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000})
+                driver.get(daemon_url)
+                time.sleep(1.5)
+                base = None
+                for _ in range(3):
+                    httpx.post(
+                        f"{daemon_url}/api/device/heartbeat",
+                        json={
+                            "spotify_process_status": "running",
+                            "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000},
+                            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                            "default_device": "d1",
+                            "position_ts": _t.time() - 0.100,
+                            "rtt_ms": 20.0,
+                            "offset_ms": 0.0,
+                        },
+                        headers={"X-Device-Token": "tok"},
+                        timeout=5,
+                    )
+                    time.sleep(0.6)
+                base = driver.execute_script("return window.__latencyLeadMs ?? null;")
+                assert base is not None and 0 <= base <= 300, f"D-525: without get_state_ms the lead stays ~90 ms: {base}"
+                for _ in range(3):
+                    httpx.post(
+                        f"{daemon_url}/api/device/heartbeat",
+                        json={
+                            "spotify_process_status": "running",
+                            "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000},
+                            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                            "default_device": "d1",
+                            "position_ts": _t.time() - 0.100,
+                            "rtt_ms": 20.0,
+                            "offset_ms": 0.0,
+                            "get_state_ms": 400.0,
+                        },
+                        headers={"X-Device-Token": "tok"},
+                        timeout=5,
+                    )
+                    time.sleep(0.6)
+                lead = driver.execute_script("return window.__latencyLeadMs ?? null;")
+                assert lead is not None, "D-525: lead must be set"
+                assert lead >= base + 250, f"D-525: get_state_ms=400 must raise the lead by ~400 ms: {base} -> {lead}"
+                assert 350 <= lead <= 700, f"D-525: expected ~490 ms (100 - 10 + 400): {lead}"
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d525-get-state-ms-extends-lead", c_d525_get_state_ms_extends_measured_lead)
+
             def c_d493_controlled_waveform_refetch():
                 # D-493: while t1 records (growing), growing block counts trigger a
                 # controlled waveforms refetch (at most every 5 s, not per 1 s poll) without reload

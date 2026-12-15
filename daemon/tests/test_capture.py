@@ -860,3 +860,41 @@ async def test_d524_track_change_beat_carries_final_analysis():
     # later beats of the new track do not carry final_analysis anymore
     later = [s for s in sends[sends.index(fa_beats[0]) + 1:]]
     assert all("final_analysis" not in s for s in later)
+
+
+async def test_d525_heartbeat_measures_and_sends_get_state_ms():
+    """D-525: the loop measures the control.get_state() duration and every beat carries
+    get_state_ms, so the backend can cover the whole daemon-observation -> display chain."""
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+
+    class SlowControl:
+        def get_state(self):
+            import time as _t
+
+            clock.t += 0.4  # fake monotonic advance (loop pacing)
+            _t.sleep(0.05)  # real 50 ms "MPRIS subprocess chain" -> measured get_state_ms
+            return {"playing": True, "title": "T", "artist": "A", "position_ms": 1000}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append(kwargs)
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), SlowControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 2:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert len(sends) >= 2
+    # every beat carries the MEASURED wall-clock get_state() duration (~50 ms here)
+    assert all("get_state_ms" in s and isinstance(s["get_state_ms"], (int, float)) and s["get_state_ms"] >= 30.0 for s in sends), [s.get("get_state_ms") for s in sends]

@@ -1403,3 +1403,41 @@ def test_d524_final_analysis_stored_on_previous_song_row(db, event, song, device
     row2 = wr.get_recording(db, event.id, "trk-other")
     assert row2 is None or (row2.track_key is None and row2.bpm is None)
     device_routes._wf_sessions.clear()
+
+
+# --- D-525: get_state() duration is part of the measured end-to-end latency ---
+
+
+def test_d525_get_state_ms_extends_measured_latency(db, event, song, device, monkeypatch):
+    """D-525: a simulated get_state() duration of 400 ms must raise the measured latency
+    by 400 +- 50 ms (the position was observed during the call)."""
+    import time as _time
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    device_routes._last_latency_ms.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+
+    def beat(**extra):
+        b = _beat(PLAYING)
+        b["position_ts"] = _time.time() - 0.100
+        b["rtt_ms"] = 20.0
+        b["offset_ms"] = 0.0
+        b.update(extra)
+        return b
+
+    device_routes.heartbeat(beat(), db=db, x_device_token="tok")
+    db.commit()
+    base = next(d for e, d in events if e == "position")["latency_ms"]
+    assert base is not None and 50 <= base <= 200, f"baseline ~90 ms expected: {base}"
+    events.clear()
+    device_routes.heartbeat(beat(get_state_ms=400.0), db=db, x_device_token="tok")
+    db.commit()
+    with_gs = next(d for e, d in events if e == "position")["latency_ms"]
+    assert abs((with_gs - base) - 400.0) <= 50.0, f"D-525: +400 ms get_state must add 400 +- 50 ms: {base} -> {with_gs}"
+    assert "get_state_ms" not in json.loads(device.last_report_json)
+    device_routes._wf_sessions.clear()
+    device_routes._last_latency_ms.clear()
