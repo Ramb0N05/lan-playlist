@@ -71,7 +71,7 @@ export function StatsAdmin() {
               </tr>
             ))}
             {s?.budgets?.length ? (
-              <tr style={{ borderTop: "double" }}>
+              <tr style={{ borderTop: "double" }} className="even:bg-[var(--bg-row-alt)]">
                 <td className="w-full">Gesamt</td>
                 <td className="text-center">{s.budgets.reduce((acc, b) => acc + (s.per_user.find((u) => u.username === b.username)?.songs ?? 0), 0)}</td>
                 <td className="text-center">
@@ -107,7 +107,7 @@ export function StatsAdmin() {
                 <td className="text-center">{s?.api_calls_hour?.previous_by_family?.[f] ?? 0}</td>
               </tr>
             ))}
-            <tr style={{ borderTop: "double" }}>
+            <tr style={{ borderTop: "double" }} className="even:bg-[var(--bg-row-alt)]">
               <td className="w-full">Gesamt</td>
               <td className="text-center">{s?.api_calls_hour?.current ?? 0}</td>
               <td className="text-center">{s?.api_calls_hour?.previous ?? 0}</td>
