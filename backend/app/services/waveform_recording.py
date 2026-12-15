@@ -32,6 +32,16 @@ logger = logging.getLogger(__name__)
 BLOCK_MS = 100  # D-484: capture/grid block size in ms (legacy rows: 1000)
 LEGACY_BLOCK_MS = 1000
 
+# D-497 (A3 thresholds, RMS scale 0..1): measurable criteria for a play that is
+# "mostly silence or noise" - all samples of such a play are discarded
+SILENCE_FLOOR = 0.02  # block level (mean of l, r) below this counts as silent
+SILENCE_SHARE = 0.90  # share of silent blocks at/above which a play is "mostly silent"
+NOISE_DYN_RANGE = 0.03  # p90 - p10 of block levels at/below which a play is flat
+NOISE_MEAN_LEVEL = 0.03  # ...and the mean level at/above which flat = noise
+# D-497: a revalidation block deviating more than this (absolute, per channel, 0..1)
+# from the stored value marks the revalidation as pending
+BLOCK_DEVIATION_THRESHOLD = 0.25
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -179,13 +189,147 @@ def missing_blocks(db: Session, event_id: int, track_id: str, current_block: int
     return [i for i in range(lo, lo + window_blocks + 1) if i not in have]
 
 
+def block_indices(row: TrackWaveformRecording | None) -> set[int]:
+    """D-497: the block indices currently stored on a row (empty set for no row)."""
+    return set(_load_blocks(row).keys()) if row is not None else set()
+
+
+def parse_samples(samples: list) -> list[tuple[int, list[float]]]:
+    """D-497: public wrapper around _normalize_sample - the (block_index, [l, r])
+    pairs of one heartbeat batch, malformed entries dropped."""
+    return [p for p in (_normalize_sample(s) for s in samples or []) if p is not None]
+
+
+def block_level(pair: list[float]) -> float:
+    """D-497: mono level of one stereo block (mean of both channels), 0..1."""
+    return (float(pair[0]) + float(pair[1])) / 2.0
+
+
+def _percentile(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    k = (len(sorted_vals) - 1) * q
+    lo = int(k)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (k - lo)
+
+
+def is_silent_or_noise(levels: list[float]) -> bool:
+    """D-497 (A3 criteria): a play whose block levels are mostly below SILENCE_FLOOR
+    (share >= SILENCE_SHARE) is 'mostly silent'; a play whose dynamic range
+    (p90 - p10) is <= NOISE_DYN_RANGE while its mean level is >= NOISE_MEAN_LEVEL is
+    flat noise. A quiet sung passage (low mean but real dynamic range, or mean below
+    the noise floor) is NOT classified as silence/noise."""
+    vals = sorted(float(v) for v in levels if v is not None)
+    if not vals:
+        return True  # no audio at all -> discard
+    silent = sum(1 for v in vals if v < SILENCE_FLOOR)
+    if silent / len(vals) >= SILENCE_SHARE:
+        return True
+    p90 = _percentile(vals, 0.9)
+    p10 = _percentile(vals, 0.1)
+    mean = sum(vals) / len(vals)
+    if (p90 - p10) <= NOISE_DYN_RANGE and mean >= NOISE_MEAN_LEVEL:
+        return True
+    return False
+
+
+def recording_mode(row: TrackWaveformRecording | None) -> str | None:
+    """D-497: recording mode for the next play of a track (None = frozen, no record
+    request). Decision tree: no row / invalidated -> initial; revalidation_pending
+    -> full_revalidation (stays at this stage until confirmed); complete -> done;
+    recording_plays 0 -> initial, 1 -> full_revalidation, 2 -> partial_refetch,
+    >= 3 without pending -> frozen."""
+    if row is None or row.status == "invalidated":
+        return "initial"
+    if row.revalidation_pending:
+        return "full_revalidation"
+    if row.status == "complete":
+        return None  # D-472 stays: a complete waveform is never re-recorded
+    plays = row.recording_plays or 0
+    if plays <= 0:
+        return "initial"
+    if plays == 1:
+        return "full_revalidation"
+    if plays == 2:
+        return "partial_refetch"
+    return None  # frozen
+
+
 def needs_recording(db: Session, event_id: int, track_id: str) -> bool:
-    """The backend asks the daemon to (continue) recording when no row exists or
-    the existing row is not complete yet (partial -> supplement on replay,
-    invalidated (D-487) -> re-record from block 0, growing -> keep the request
-    alive across daemon restarts); a complete waveform is never re-recorded."""
+    """The backend asks the daemon to (continue) recording unless the mode tree of
+    D-497 says otherwise: no row / growing / partial / invalidated -> record,
+    complete or frozen (>= 3 finished plays without pending revalidation) -> not."""
+    return recording_mode(get_recording(db, event_id, track_id)) is not None
+
+
+def bump_recording_plays(db: Session, event_id: int, track_id: str, now: datetime | None = None) -> int:
+    """D-497: one finished recording play counted; returns the new counter value."""
+    now = now or _now()
     row = get_recording(db, event_id, track_id)
-    return row is None or row.status != "complete"
+    if row is None:
+        return 0
+    row.recording_plays = (row.recording_plays or 0) + 1
+    row.updated_at = to_iso(now)
+    db.flush()
+    return row.recording_plays
+
+
+def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list, now: datetime | None = None) -> bool:
+    """D-497 full_revalidation: compare every delivered block against the stored
+    value - a per-channel deviation > BLOCK_DEVIATION_THRESHOLD marks the
+    revalidation pending, smaller deviations correct the stored value; blocks that
+    are still missing after the play also mark it pending. Returns the pending
+    flag and persists it on the row."""
+    now = now or _now()
+    row = get_recording(db, event_id, track_id)
+    if row is None:
+        return False
+    blocks = _ensure_block_grid(row)
+    pending = False
+    for idx, pair in parse_samples(samples):
+        if idx in blocks:
+            dev = max(abs(pair[0] - blocks[idx][0]), abs(pair[1] - blocks[idx][1]))
+            if dev > BLOCK_DEVIATION_THRESHOLD:
+                pending = True
+            else:
+                blocks[idx] = pair  # small deviation -> correct the stored value
+        else:
+            blocks[idx] = pair
+    grid = row.block_ms or BLOCK_MS
+    expected = -(-row.duration_ms // grid) if row.duration_ms > 0 else 0  # ceil
+    if expected and len(blocks) < expected:
+        pending = True  # blocks still missing after the play
+    row.revalidation_pending = 1 if pending else 0
+    _save_blocks(row, blocks, now)
+    db.flush()
+    return pending
+
+
+def discard_blocks(db: Session, event_id: int, track_id: str, indices, now: datetime | None = None) -> int:
+    """D-497: drop the given block indices from the stored row (a silent/noise play
+    delivered them, they are discarded - previously stored values stay). Returns
+    the number of blocks actually removed."""
+    now = now or _now()
+    row = get_recording(db, event_id, track_id)
+    if row is None:
+        return 0
+    blocks = _load_blocks(row)
+    drop = set()
+    for i in indices or []:
+        try:
+            drop.add(int(i))
+        except (TypeError, ValueError):
+            continue
+    n = 0
+    for i in drop:
+        if i in blocks:
+            del blocks[i]
+            n += 1
+    if n:
+        _save_blocks(row, blocks, now)
+        db.flush()
+    return n
 
 
 def recording_values(row: TrackWaveformRecording) -> list[list[float] | None]:

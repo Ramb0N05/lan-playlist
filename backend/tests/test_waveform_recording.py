@@ -196,13 +196,18 @@ def test_heartbeat_record_request_only_when_data_missing(db, event, song, device
     res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
     req = res["waveform_record_requested"]
     assert req["spotify_track_id"] == "trk-rec" and req["duration_ms"] == 10000
-    assert "missing_blocks" in req  # D-493
-    # partial row -> request again (supplement on replay)
+    assert req["mode"] == "initial"  # D-497: initial mode captures the whole track
+    assert "missing_blocks" not in req  # D-493 window only in partial_refetch mode
+    # partial row with 2 finished plays -> partial_refetch, request again (supplement on replay)
     wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]]])
     wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    wr.get_recording(db, event.id, "trk-rec").recording_plays = 2
     db.commit()
-    res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
-    assert res["waveform_record_requested"]["spotify_track_id"] == "trk-rec"
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}), db=db, x_device_token="tok")
+    req = res["waveform_record_requested"]
+    assert req["spotify_track_id"] == "trk-rec"
+    assert req["mode"] == "partial_refetch"  # D-497
+    assert req["missing_blocks"] == list(range(50, 151))  # D-493: window [50, 150], row has only block 0
 
 
 def test_heartbeat_ignores_waveform_fields_in_api_mode(db, event, song, device, monkeypatch):
@@ -220,12 +225,15 @@ def test_heartbeat_finalizes_on_stop_and_on_track_change(db, event, song, device
                  position_in_playlist=2)
     db.add(other)
     db.commit()
-    device_routes.heartbeat(_beat(PLAYING, samples=[[i, [0.5, 0.5]] for i in range(100)]), db=db, x_device_token="tok")
+    # D-497: varying levels (0.3..0.8) so the play is not classified as silence/noise (A3)
+    varying = [[i, [0.3 + 0.5 * ((i % 10) / 9), 0.3 + 0.5 * ((i % 10) / 9)]] for i in range(100)]
+    device_routes.heartbeat(_beat(PLAYING, samples=varying), db=db, x_device_token="tok")
     db.commit()
     # stop -> finalize current track as complete (100 blocks * 100 ms = 10 s >= 10 s duration)
     res = device_routes.heartbeat(_beat({"playing": False, "title": "Testlied", "artist": "Künstler", "position_ms": 10000}), db=db, x_device_token="tok")
     db.commit()
     assert wr.get_recording(db, event.id, "trk-rec").status == "complete"
+    assert wr.get_recording(db, event.id, "trk-rec").recording_plays == 1  # D-497: one counted play
     # track change -> finalizes the PREVIOUS track, the new one keeps growing
     device_routes.heartbeat(_beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100}, samples=[[0, [0.4, 0.4]], [1, [0.5, 0.5]], [2, [0.6, 0.6]]]), db=db, x_device_token="tok")
     db.commit()
@@ -599,10 +607,12 @@ def test_d493_missing_blocks_window(db, event, song):
 def test_d493_heartbeat_record_request_carries_missing_blocks(db, event, song, device, monkeypatch):
     _daemon_mode(monkeypatch)
     wr.merge_samples(db, event.id, "trk-rec", 200000, [[0, [0.5, 0.5]], [1, [0.6, 0.6]]])
+    wr.get_recording(db, event.id, "trk-rec").recording_plays = 2  # D-497: partial_refetch mode
     db.commit()
     res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}), db=db, x_device_token="tok")  # current block 500
     req = res["waveform_record_requested"]
     assert req["spotify_track_id"] == "trk-rec"
+    assert req["mode"] == "partial_refetch"  # D-497
     assert req["missing_blocks"] == list(range(500, 601))  # window [500, 600], row has no blocks there
     db.commit()
     # after merging block 500, the next response's window no longer lists it
@@ -648,3 +658,158 @@ def test_d495_invalidate_all_endpoint_permission(api_client):
     assert r.status_code == 200
     r = c.post("/api/admin/playlist/waveforms/invalidate")
     assert r.status_code == 200 and r.json() == {"ok": True, "invalidated": 0}  # no rows yet
+
+
+# --- D-497: multi-pass recording rules (mode tree, silence/noise discard, revalidation, freeze) ---
+
+VARYING = lambda n, base=0.3: [[i, [base + 0.5 * ((i % 10) / 9), base + 0.5 * ((i % 10) / 9)]] for i in range(n)]
+
+
+def test_d497_recording_mode_tree(db, event, song):
+    assert wr.recording_mode(None) == "initial"
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]]])
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.recording_mode(row) == "initial"  # growing, 0 plays
+    row.recording_plays = 1
+    assert wr.recording_mode(row) == "full_revalidation"
+    row.recording_plays = 2
+    assert wr.recording_mode(row) == "partial_refetch"
+    row.recording_plays = 3
+    assert wr.recording_mode(row) is None  # frozen
+    assert not wr.needs_recording(db, event.id, "trk-rec")  # frozen -> no record request
+    row.recording_plays = 2
+    row.revalidation_pending = 1
+    assert wr.recording_mode(row) == "full_revalidation"  # pending keeps the stage
+    row.status = "invalidated"
+    assert wr.recording_mode(row) == "initial"
+    row.status = "complete"
+    row.revalidation_pending = 0
+    assert wr.recording_mode(row) is None  # complete is never re-recorded (D-472)
+    db.commit()
+
+
+def test_d497_is_silent_or_noise_thresholds(db, event, song):
+    assert wr.is_silent_or_noise([])  # no audio at all
+    assert wr.is_silent_or_noise([0.01] * 100)  # >= 90% below SILENCE_FLOOR -> silent
+    assert wr.is_silent_or_noise([0.5] * 100)  # flat + mean >= 0.03 -> noise
+    assert not wr.is_silent_or_noise([0.3 + 0.5 * ((i % 10) / 9) for i in range(100)])  # real dynamics
+    # quiet sung passage: low mean but real dynamic range -> kept
+    assert not wr.is_silent_or_noise([0.04 + 0.05 * ((i % 4) / 3) for i in range(100)])
+    # quiet and flat but below the noise floor mean -> not classified as noise
+    assert not wr.is_silent_or_noise([0.021 + 0.004 * (i % 3) for i in range(100)])
+
+
+def test_d497_apply_revalidation_corrects_small_deviation(db, event, song):
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    db.commit()
+    # deviation 0.1 <= 0.25 -> corrected, not pending, full coverage -> confirmed
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.6, 0.55]] for i in range(100)])
+    db.commit()
+    assert pending is False
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 0
+    assert wr.recording_values(row)[0] == [0.6, 0.55]  # small deviation corrected the stored value
+
+
+def test_d497_apply_revalidation_flags_large_deviation_and_missing_blocks(db, event, song):
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    db.commit()
+    # one block deviates by 0.5 > 0.25 -> pending
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", [[50, [1.0, 0.0]]] + [[i, [0.5, 0.5]] for i in range(99)])
+    db.commit()
+    assert pending is True
+    assert wr.get_recording(db, event.id, "trk-rec").revalidation_pending == 1
+    # large deviation is NOT written into the stored values
+    assert wr.recording_values(wr.get_recording(db, event.id, "trk-rec"))[50] == [0.5, 0.5]
+    # missing blocks after the play -> pending even without deviation
+    wr.merge_samples(db, event.id, "trk-rec2", 10000, [[i, [0.5, 0.5]] for i in range(50)])
+    db.commit()
+    pending = wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.5, 0.5]] for i in range(50)])
+    assert pending is True  # only 50 of 100 blocks -> still missing
+
+
+def _play_beat(title="Testlied", artist="Künstler", pos=0, samples=None, playing=True):
+    return _beat({"playing": playing, "title": title, "artist": artist, "position_ms": pos}, samples=samples)
+
+
+def test_d497_full_multi_pass_flow_via_heartbeat(db, event, song, device, monkeypatch):
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    # play 1 (initial): 50 varying blocks of 100 needed -> partial, plays = 1
+    device_routes.heartbeat(_play_beat(pos=0, samples=VARYING(50)), db=db, x_device_token="tok")
+    device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "partial" and row.recording_plays == 1
+    # play 2 (full_revalidation): request mode full_revalidation, no missing_blocks
+    res = device_routes.heartbeat(_play_beat(pos=0, samples=VARYING(100, base=0.35)), db=db, x_device_token="tok")
+    assert res["waveform_record_requested"]["mode"] == "full_revalidation"
+    assert "missing_blocks" not in res["waveform_record_requested"]
+    device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.recording_plays == 2 and row.revalidation_pending == 0  # small deviations confirmed
+    # play 3 (partial_refetch): request carries mode + missing_blocks window
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [])  # no-op merge keeps row
+    row = wr.get_recording(db, event.id, "trk-rec")
+    row.status = "partial"  # pretend a gap opened (e.g. blocks lost)
+    import json as _json
+    blocks = _json.loads(row.seconds)
+    for k in list(blocks)[:10]:
+        del blocks[k]
+    row.seconds = _json.dumps(blocks)
+    db.commit()
+    res = device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
+    req = res["waveform_record_requested"]
+    assert req["mode"] == "partial_refetch"
+    # window [0, 100] minus the present blocks 10..99 -> the deleted 0..9 plus 100
+    assert req["missing_blocks"] == list(range(0, 10)) + [100]
+    # the play actually delivers samples (same play, next beat) before it ends
+    device_routes.heartbeat(_play_beat(pos=5000, samples=VARYING(100, base=0.3)), db=db, x_device_token="tok")
+    device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    assert wr.get_recording(db, event.id, "trk-rec").recording_plays == 3
+    # play 4: frozen - no record request at all
+    res = device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
+    assert "waveform_record_requested" not in res
+    assert not wr.needs_recording(db, event.id, "trk-rec")
+    device_routes._wf_sessions.clear()
+
+
+def test_d497_silent_play_is_discarded_and_not_counted(db, event, song, device, monkeypatch):
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    # a play of pure silence (all levels below SILENCE_FLOOR) -> all samples discarded
+    device_routes.heartbeat(_play_beat(pos=0, samples=[[i, [0.005, 0.005]] for i in range(50)]), db=db, x_device_token="tok")
+    device_routes.heartbeat(_play_beat(pos=5000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row is None or wr.recording_values(row) == []  # nothing stored
+    if row is not None:
+        assert row.recording_plays == 0  # the play does not count
+    # next play starts again at the same stage (initial)
+    res = device_routes.heartbeat(_play_beat(pos=0, samples=VARYING(20)), db=db, x_device_token="tok")
+    assert res["waveform_record_requested"]["mode"] == "initial"
+    device_routes._wf_sessions.clear()
+
+
+def test_d497_noise_play_is_discarded_but_quiet_song_kept(db, event, song, device, monkeypatch):
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    # flat loud noise -> discarded
+    device_routes.heartbeat(_play_beat(pos=0, samples=[[i, [0.5, 0.5]] for i in range(50)]), db=db, x_device_token="tok")
+    device_routes.heartbeat(_play_beat(pos=5000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row is None or wr.recording_values(row) == []
+    if row is not None:
+        assert row.recording_plays == 0
+    # quiet but structured passage (low mean, real dynamic range) -> kept and counted
+    quiet = [[i, [0.04 + 0.05 * ((i % 4) / 3)] * 2] for i in range(50)]
+    device_routes.heartbeat(_play_beat(pos=0, samples=quiet), db=db, x_device_token="tok")
+    device_routes.heartbeat(_play_beat(pos=5000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.recording_values(row) and len(wr.recording_values(row)) >= 50
+    assert row.recording_plays == 1
+    device_routes._wf_sessions.clear()

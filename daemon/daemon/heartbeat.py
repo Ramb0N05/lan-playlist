@@ -170,9 +170,15 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     if "waveform_record_requested" in result:
                         req = result["waveform_record_requested"]
                         req_track = req.get("spotify_track_id") if isinstance(req, dict) else None
-                        # D-493: pass the requested missing block set to the capture; an
-                        # absent key -> None -> capture everything (unchanged behaviour)
-                        capture.set_target_blocks(req.get("missing_blocks") if isinstance(req, dict) else None)
+                        # D-497: the request carries the recording mode; only in mode
+                        # "partial_refetch" the missing_blocks list limits the capture to
+                        # exactly those target blocks, in every other mode (initial,
+                        # full_revalidation) the whole track is captured (target None)
+                        req_mode = req.get("mode") if isinstance(req, dict) else None
+                        if req_mode == "partial_refetch":
+                            capture.set_target_blocks(req.get("missing_blocks") if isinstance(req, dict) else None)
+                        else:
+                            capture.set_target_blocks(None)
                         if req_track is not None and last_wf_request_track is not None and req_track != last_wf_request_track and not track_changed:
                             # D-480: the requested track changed without a playback-key change
                             # (e.g. backend restart mid-song) - same reset, but never on a beat

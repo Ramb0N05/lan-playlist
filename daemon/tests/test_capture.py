@@ -412,16 +412,33 @@ def test_capture_target_blocks_filter_d493():
 
 
 async def test_heartbeat_passes_missing_blocks_to_capture():
-    # D-493: waveform_record_requested.missing_blocks reaches capture.set_target_blocks;
-    # a request without the key resets to "capture everything"
+    # D-493/D-497: in mode "partial_refetch" the missing_blocks list reaches
+    # capture.set_target_blocks; a request in any other mode (or without the mode)
+    # resets to None = "capture everything"
     clock = FakeClock()
     cap = StubCapture()
     sends = []
-    req = {"spotify_track_id": "t1", "duration_ms": 10000, "missing_blocks": [0, 1, 2]}
+    req = {"spotify_track_id": "t1", "duration_ms": 10000, "mode": "partial_refetch", "missing_blocks": [0, 1, 2]}
     responses = [
         {"ok": True, "waveform_record_requested": req},
-        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "duration_ms": 10000}},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "duration_ms": 10000, "mode": "initial"}},
     ]
     await _drive(clock, sends, responses, cap, max_beats=2)
-    # the second response carries no missing_blocks -> reset to None (capture everything)
+    # the second response is mode "initial" (no missing_blocks) -> reset to None
     assert cap.targets is None
+
+
+async def test_heartbeat_recording_mode_transport():
+    # D-497: only mode "partial_refetch" limits the capture to missing_blocks;
+    # initial/full_revalidation capture the whole track even if a list is present
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+    responses = [
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "duration_ms": 10000, "mode": "initial", "missing_blocks": [5, 6]}},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "duration_ms": 10000, "mode": "full_revalidation"}},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "duration_ms": 10000, "mode": "partial_refetch", "missing_blocks": [7, 8]}},
+    ]
+    await _drive(clock, sends, responses, cap, max_beats=3)
+    # final state after beat 3: partial_refetch with [7, 8] -> targets are exactly those
+    assert cap.targets == {7, 8}

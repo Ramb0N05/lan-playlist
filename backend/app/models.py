@@ -334,6 +334,8 @@ class TrackWaveformRecording(Base):
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String, nullable=False, default="growing")  # growing|complete|partial|invalidated
     block_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=100)  # D-484; legacy rows migrated with 1000
+    recording_plays: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # D-497: finished recording plays
+    revalidation_pending: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # D-497: full revalidation still open
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
 

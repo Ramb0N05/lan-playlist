@@ -17,6 +17,37 @@ from ..timeutil import utcnow_iso
 
 router = APIRouter(prefix="/api/device", tags=["device"])
 
+# D-497: in-memory per-play recording sessions, keyed (event_id, spotify_track_id).
+# A session opens when a matched track starts playing (song change to playing) and
+# closes on track change/stop; it accumulates the play's delivered block levels
+# (silence/noise evaluation, A3) and, for full_revalidation, the raw samples
+# (compared against the stored values at play end). Not restart-safe: after a
+# backend restart mid-play the samples merge directly and the play is not counted.
+_wf_sessions: dict[tuple[int, str], dict] = {}
+
+
+def _end_wf_play(db: Session, event_id: int, track_id: str, duration_ms: int) -> None:
+    """D-497: a play of this track ended - evaluate the play's samples against the
+    A3 silence/noise criteria; a silent/noise play is discarded entirely (stored
+    values stay, the play does not count as a recording play), otherwise the play
+    is counted (recording_plays + 1) and a full_revalidation play is compared
+    block-by-block against the stored values (apply_revalidation)."""
+    from ..services import waveform_recording
+
+    sess = _wf_sessions.pop((event_id, track_id), None)
+    if sess is None:
+        waveform_recording.finalize_recording(db, event_id, track_id, duration_ms)
+        return
+    levels = list(sess.get("levels", {}).values())
+    if waveform_recording.is_silent_or_noise(levels):
+        # C2: discard every sample this play delivered; previously stored values stay
+        waveform_recording.discard_blocks(db, event_id, track_id, sess.get("new", ()))
+    else:
+        if sess.get("mode") == "full_revalidation":
+            waveform_recording.apply_revalidation(db, event_id, track_id, sess.get("samples", []))
+        waveform_recording.bump_recording_plays(db, event_id, track_id)
+    waveform_recording.finalize_recording(db, event_id, track_id, duration_ms)
+
 
 @router.post("/heartbeat")
 def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str | None = Header(default=None)):
@@ -87,29 +118,58 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             wf_song = match_daemon_track(db, wf_event.id, new_playback.get("title"), new_playback.get("artist"))
         if wf_event is not None and wf_song is not None:
             wf_duration = _track_duration_ms(db, wf_song)
+            wf_track = wf_song.spotify_track_id
+            wf_row = waveform_recording.get_recording(db, wf_event.id, wf_track)
+            wf_mode = waveform_recording.recording_mode(wf_row)
+            if song_changed and new_playback.get("playing"):
+                # D-497: a new play of this track begins -> open its recording session
+                _wf_sessions[(wf_event.id, wf_track)] = {
+                    "mode": wf_mode,
+                    "existing": waveform_recording.block_indices(wf_row),
+                    "new": set(),
+                    "levels": {},
+                    "samples": [],
+                }
             if isinstance(waveform_samples, list) and waveform_samples:
-                waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_song.spotify_track_id, wf_duration, waveform_samples)
+                sess = _wf_sessions.get((wf_event.id, wf_track))
+                if sess is not None and sess["mode"] == "full_revalidation":
+                    # D-497: hold the samples; they are compared against the stored
+                    # values block-by-block when the play ends (apply_revalidation)
+                    for idx, pair in waveform_recording.parse_samples(waveform_samples):
+                        sess["samples"].append([idx, pair])
+                        sess["levels"][idx] = waveform_recording.block_level(pair)
+                else:
+                    if sess is not None:
+                        for idx, pair in waveform_recording.parse_samples(waveform_samples):
+                            if idx not in sess["existing"]:
+                                sess["new"].add(idx)
+                            sess["levels"][idx] = waveform_recording.block_level(pair)
+                    waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_track, wf_duration, waveform_samples)
             if song_changed or not new_playback.get("playing"):
                 prev_song = None
                 if prev_playback.get("title"):
                     prev_song = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
                 if prev_song is not None and prev_song.spotify_track_id != wf_song.spotify_track_id:
-                    waveform_recording.finalize_recording(db, wf_event.id, prev_song.spotify_track_id, _track_duration_ms(db, prev_song))
+                    _end_wf_play(db, wf_event.id, prev_song.spotify_track_id, _track_duration_ms(db, prev_song))
                 if not new_playback.get("playing"):
-                    waveform_recording.finalize_recording(db, wf_event.id, wf_song.spotify_track_id, wf_duration)
-            if waveform_recording.needs_recording(db, wf_event.id, wf_song.spotify_track_id):
-                # D-493: the request also carries the currently missing block indices in
-                # the window [current_block, current_block + 100] so the daemon captures
-                # exactly those blocks (refetch of gaps); refreshed with every heartbeat
+                    _end_wf_play(db, wf_event.id, wf_song.spotify_track_id, wf_duration)
+            if waveform_recording.needs_recording(db, wf_event.id, wf_track):
+                # D-497: the request carries the recording mode (initial |
+                # full_revalidation | partial_refetch); D-493: only in partial_refetch
+                # mode it also carries the missing block indices of the window
+                # [current_block, current_block + 100] so the daemon captures exactly
+                # those blocks; refreshed with every heartbeat
                 try:
                     cur_block = max(0, int(float(new_playback.get("position_ms") or 0) // 100))
                 except (TypeError, ValueError):
                     cur_block = 0
                 record_request = {
-                    "spotify_track_id": wf_song.spotify_track_id,
+                    "spotify_track_id": wf_track,
                     "duration_ms": wf_duration,
-                    "missing_blocks": waveform_recording.missing_blocks(db, wf_event.id, wf_song.spotify_track_id, cur_block),
+                    "mode": wf_mode,
                 }
+                if wf_mode == "partial_refetch":
+                    record_request["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)
     db.commit()
     # MOD-357: a changed playback title/artist (song change) triggers an immediate
     # watchdog tick in the background (own DB session, in-flight guarded), so the
