@@ -38,10 +38,13 @@ D-477 sources:
   reliably on Linux):
   https://github.com/python-sounddevice/python-sounddevice/issues/609
 
-Rules: recording happens only while the backend requested it (waveform_record_requested
-in the heartbeat response) AND a track is currently playing. D-484: blocks of
-BLOCK_MS = 100 ms with a per-channel RMS pair [l, r] (stereo; one input channel is
-upmixed to both, more than two channels evaluate only the first two). D-501: the
+Rules: TRANSPORT of samples happens only while the backend requested recording
+(waveform_record_requested in the heartbeat response) AND a track is playing. D-527: the
+capture READ runs while a track plays (the loopback stream is started at play start and
+stays open), so the leading blocks 0..k of a play are already buffered when the record
+request arrives ~1 beat later - with a cold stream only the stream-open window (~200 ms)
+is lost. D-484: blocks of BLOCK_MS = 100 ms with a per-channel RMS pair [l, r] (stereo;
+one input channel is upmixed to both, more than two channels evaluate only the first two). D-501: the
 block index is NOT mapped from a per-block get_state() call (on Linux that MPRIS
 chain can take longer than 100 ms, so the loop would consume audio faster than the
 reported position advances and skip already-used indices) - the heartbeat loop sets
@@ -293,8 +296,19 @@ class WaveformCapture:
             self._playing = playing
 
     def active(self) -> bool:
+        """Transport/analysis gate: only while the backend requested recording AND a track
+        plays. The capture READ itself is wider (D-527: see _run) so the leading blocks of
+        a play are already buffered when the request arrives."""
         with self._lock:
             return self._requested and self._playing
+
+    def playing(self) -> bool:
+        """D-527: capture reads while a track plays (warm loopback stream), regardless of a
+        record request - samples are ingested into _pending and only TRANSPORTED when the
+        backend requested the recording (heartbeat gate). Unrequested pending samples of a
+        play are discarded on the next track change (discard_pending)."""
+        with self._lock:
+            return self._playing
 
     def samples_since(self, ack_max: int) -> list[list]:
         """D-484: (block_index, [l, r]) pairs newer than the last ack, sorted by block."""
@@ -448,8 +462,9 @@ class WaveformCapture:
         try:
             with stream:
                 while not self._stop.is_set():
-                    if not self.active():
-                        # no request or no playing track -> record nothing
+                    if not self.playing():
+                        # no playing track -> record nothing (D-527: the read gate is
+                        # `playing`, not `requested` - see the warm-capture note above)
                         self._stop.wait(0.25)
                         continue
                     data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)

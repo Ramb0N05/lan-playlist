@@ -686,9 +686,11 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
             await task
         except (asyncio.CancelledError, Exception):
             pass
-    assert sends[0]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # A's unacked sample sent while A plays
-    assert sends[1]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # still unacked (ack stayed 1000)
-    assert sends[2]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # beat 2 still A (flip at 1001.5)
+    # D-527: transport is gated on the request of a PREVIOUS beat - beat 0 goes out before
+    # any request, from beat 1 on the buffered samples are transported while requested
+    assert "waveform_samples" not in sends[0]
+    assert sends[1]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # A's unacked sample sent while A plays
+    assert sends[2]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # still unacked (ack stayed 1000), beat 2 still A (flip at 1001.5)
     assert cap.discarded >= 1  # A's pending sample discarded exactly at the track change
     assert "waveform_samples" not in sends[3]  # reset beat: pending was discarded before collection
     assert sends[4]["waveform_samples"] == [[0, [0.4, 0.4]], [1, [0.5, 0.5]]]  # B delivers small indices despite the old ack 1000

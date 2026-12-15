@@ -3697,6 +3697,34 @@ def main() -> int:
 
             check("d526-case-c-path-fallback-geometry", c_d526_case_c_path_fallback_same_geometry)
 
+            def c_d527_seeded_null_gaps_rendered_exactly():
+                # D-527 step 1 (rendering vs data separation): a seeded row with DEFINED
+                # null gaps (blocks 100..109 of t3) must render EXACTLY those gaps - no more,
+                # no fewer. k=1 here (p >= 2), so each null block is exactly one missing column.
+                try:
+                    gap_blocks = set(range(100, 110))
+                    set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(300) if i not in gap_blocks}, "complete", 30000)
+                    driver.get(daemon_url)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
+                        time.sleep(0.25)
+                    res = driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-3-waveform']\");"
+                        "const svg = el.querySelector('svg');"
+                        "const top = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
+                        "return {xs: top.map((r) => Number(r.getAttribute('x'))), n: top.length,"
+                        " cw: el.clientWidth, dpr: window.devicePixelRatio};"
+                    )
+                    W, k, m, cols = _d526_layout(res["cw"], res["dpr"], 300)
+                    assert k == 1, f"D-527 case needs one column per block (p>=2): W={W}, n=300, k={k}"
+                    expected_x = [c[0] for c in cols if not (c[2] in gap_blocks)]  # k=1: blockStart == column index
+                    assert res["n"] == m - len(gap_blocks), f"D-527: expected {m - 10} bars (m={m} minus 10 seeded gaps): {res['n']}"
+                    assert res["xs"] == expected_x, f"D-527: rendered columns must be exactly the non-null ones: missing extra={sorted(set(expected_x)-set(res['xs']))}, unexpected={sorted(set(res['xs'])-set(expected_x))}"
+                finally:
+                    set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)  # restore
+
+            check("d527-seeded-null-gaps-exact", c_d527_seeded_null_gaps_rendered_exactly)
+
             def c_d506_status_poll_5s_with_sse():
                 # D-506: daemon mode with a growing recording (t1) -> live data arrives via
                 # the SSE stream, so the page status poll stays at 5 s (nav stays at 5 s too)

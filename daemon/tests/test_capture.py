@@ -91,16 +91,20 @@ def test_samples_since_and_ack_dedup():
     assert cap.samples_since(-1) == []
 
 
-def test_capture_records_only_when_requested_and_playing():
+def test_capture_transport_gated_on_request_read_gated_on_playing():
+    # D-527: the capture READ runs while a track plays (warm stream -> leading blocks are
+    # buffered before the request arrives); TRANSPORT/analysis stay gated on the backend
+    # request (active() = requested AND playing)
     cap = WaveformCapture()
     cap.sync_playback({"playing": True, "title": "T", "position_ms": 0})
-    assert cap.active() is False  # no backend request -> silent
+    assert cap.playing() is True  # read gate: playing
+    assert cap.active() is False  # no backend request -> no transport/analysis
     cap.set_requested(True)
     assert cap.active() is True
     cap.sync_playback({"playing": False, "title": "T", "position_ms": 0})
-    assert cap.active() is False  # stopped -> no recording
+    assert cap.playing() is False and cap.active() is False  # stopped -> no read, no transport
     cap.sync_playback({"playing": True, "title": "", "position_ms": 0})
-    assert cap.active() is False  # no track -> no recording
+    assert cap.playing() is False and cap.active() is False  # no track -> no read
 
 
 def test_capture_imports_without_sounddevice_or_audio_device():
@@ -230,8 +234,10 @@ async def test_heartbeat_loop_transports_samples_and_applies_ack():
     ]
     await _drive(clock, sends, responses, cap)
     assert cap.requested is True
-    assert cap.started is True  # record request started the capture
-    assert "waveform_samples" in sends[0] and sends[0]["waveform_samples"] == [[0, [0.5, 0.4]], [1, [0.7, 0.7]], [2, [0.6, 0.6]]]
+    assert cap.started is True  # D-527: playing started the capture (warm stream), the request gates transport
+    # D-527: the first beat goes out before any request -> no samples; from the next beat on
+    # (recording_active) the buffered samples are transported until acked
+    assert "waveform_samples" not in sends[0]
     assert sends[1]["waveform_samples"] == [[0, [0.5, 0.4]], [1, [0.7, 0.7]], [2, [0.6, 0.6]]]  # not yet acked
     assert "waveform_samples" not in sends[2]  # acked -> silent again
     assert cap.pending == {}  # confirmed samples deleted locally
@@ -240,13 +246,12 @@ async def test_heartbeat_loop_transports_samples_and_applies_ack():
 async def test_heartbeat_loop_silent_without_request():
     clock = FakeClock()
     cap = StubCapture()
-    cap.pending = {0: 0.5}  # would only exist if something recorded; without request nothing is sent
     cap.pending = {}
     sends = []
     await _drive(clock, sends, [{"ok": True}] * 3, cap)
     assert cap.requested is False
-    assert cap.started is False
-    assert all("waveform_samples" not in s for s in sends)  # no request -> no waveform data in the heartbeat
+    assert cap.started is True  # D-527: the stream starts at play start (warm capture)...
+    assert all("waveform_samples" not in s for s in sends)  # ...but without a request no waveform data is transported
 
 
 async def test_heartbeat_loop_resends_until_ack():
@@ -262,6 +267,7 @@ async def test_heartbeat_loop_resends_until_ack():
         {"ok": True, "waveform_record_requested": req},
     ]
     await _drive(clock, sends, responses, cap, max_beats=4)
+    assert "waveform_samples" not in sends[0]  # D-527: no request yet on the first beat
     assert sends[1]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.7, 0.7]], [2, [0.9, 0.9]]]  # resend until acked
     assert sends[2]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.7, 0.7]], [2, [0.9, 0.9]]]  # ack of beat 2 arrives with its response
     assert sends[3]["waveform_samples"] == [[2, [0.9, 0.9]]]  # only unacked samples afterwards
@@ -546,6 +552,83 @@ def test_slow_quantized_get_state_keeps_full_block_coverage():
     old_max = max(old_written)
     old_cov = len(old_written) / (old_max + 1)
     assert old_cov < 0.95, "pre-fix simulation must fail the acceptance (test does not discriminate)"
+
+
+# --- D-527: recording completeness of one uninterrupted play (measured, then fixed) ---
+#
+# Measurement (see commit message): with the capture stream COLD (opened only when the
+# record request arrives, pre-D-527 behavior) the first read maps to index
+# k = floor((get_state + rtt + open + 50 ms) / 100 ms) >= 3, so the leading blocks 0..k-1 are
+# never captured (measured: first captured index 4..8 for g = 100..500 ms, coverage
+# 96.4..98.0% but with a hole at the start). With a WARM stream (started at play start,
+# the D-527 fix) the first read maps to index 0 and the play is captured completely.
+
+
+def _d527_simulate_play(n_blocks: int, g_ms: int, warm: bool, rtt_ms: int = 50, open_ms: int = 200):
+    """One uninterrupted play of n_blocks 100 ms blocks through the REAL WaveformCapture
+    anchor mapping. Beats every 500 ms; get_state takes g_ms and the position is observed
+    at call END, so the anchor (pos, ts=call end) is exact (D-507). Integer ms arithmetic.
+    warm=True: reads from the first block (stream already open at play start);
+    warm=False: reads start when the record request arrives + stream open (cold start)."""
+    cap = WaveformCapture(monotonic=lambda: 0.0)
+    end_ms = n_blocks * 100
+    b_ms = 0
+    while b_ms < end_ms:
+        cap.set_anchor(float(b_ms + g_ms), (b_ms + g_ms) / 1000.0)  # pos observed at call end
+        b_ms += 500
+    first_ms = 100 if warm else g_ms + rtt_ms + open_ms + 100
+    r_ms = first_ms
+    while r_ms < end_ms:
+        idx = cap.block_index_for_read(r_ms / 1000.0)
+        if idx is not None:
+            cap.ingest_block_index([0.5, 0.5] * 50, idx, 2)
+        r_ms += 100
+    idxs = sorted(k for k, _ in cap.samples_since(-1))
+    return idxs
+
+
+def test_d527_warm_capture_covers_leading_blocks_over_250_block_play():
+    # D-527 acceptance: uninterrupted play over 250 blocks with a warm capture stream ->
+    # >= 95% coverage AND first captured index 0 AND no gap inside the captured range,
+    # for slow (100..500 ms) get_state calls
+    for g_ms in (100, 300, 500):
+        idxs = _d527_simulate_play(250, g_ms, warm=True)
+        assert len(idxs) >= 0.95 * 250, f"g={g_ms}: coverage {len(idxs)}/250"
+        assert idxs[0] == 0, f"g={g_ms}: leading blocks must be captured, first={idxs[0]}"
+        assert idxs == list(range(0, idxs[-1] + 1)), f"g={g_ms}: gap inside captured indices: {idxs}"
+
+
+def test_d527_cold_start_contrast_loses_only_the_open_window():
+    # Contrast that makes the acceptance test discriminate: with a COLD stream (pre-D-527
+    # behavior - stream opened at the record request) the first captured index is
+    # k = floor((g + rtt + open + 50) / 100) >= 3 and blocks 0..k-1 stay empty
+    for g_ms in (100, 300, 500):
+        idxs = _d527_simulate_play(250, g_ms, warm=False)
+        k = (g_ms + 50 + 200 + 50) // 100
+        assert idxs[0] == k, f"g={g_ms}: cold start first index must be {k}: {idxs[0]}"
+        assert idxs[0] >= 3, "cold start demonstrably loses the leading blocks (pre-fix behavior)"
+
+
+async def test_d527_capture_started_at_play_start_leading_samples_sent_on_request():
+    # Heartbeat level: the capture stream is started at the first PLAYING beat (before any
+    # record request); samples buffered since play start (leading blocks) are transported
+    # from the first beat AFTER the request, and only then
+    clock = FakeClock()
+    cap = StubCapture()
+    cap.pending = {0: [0.5, 0.5], 1: [0.6, 0.6], 2: [0.7, 0.7]}  # buffered by the warm capture since play start
+    sends = []
+    req = {"spotify_track_id": "t1", "duration_ms": 10000}
+    responses = [
+        {"ok": True, "waveform_record_requested": req},
+        {"ok": True, "waveform_ack": 1, "waveform_record_requested": req},
+        {"ok": True, "waveform_record_requested": req},
+    ]
+    await _drive(clock, sends, responses, cap, max_beats=3)
+    assert cap.started is True  # D-527: started at the first playing beat, before/with the request
+    assert "waveform_samples" not in sends[0]  # first beat: request not yet applied -> no transport
+    assert sends[1]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.6, 0.6]], [2, [0.7, 0.7]]]  # leading blocks transported once requested
+    assert sends[2]["waveform_samples"] == [[2, [0.7, 0.7]]]  # ack 1 (inclusive) applied -> only block 2 left
+    assert cap.pending == {2: [0.7, 0.7]}
 
 
 async def test_heartbeat_sets_anchor_per_beat_and_invalidates_on_key_change():

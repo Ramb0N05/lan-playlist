@@ -241,6 +241,11 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         # request, the configured interval while playing (replaces the old 1 s
         # playing stage, backwards compatible), 5 s when idle
         playing = bool(isinstance(playback, dict) and playback.get("playing"))
+        if capture is not None and playing:
+            # D-527: start the capture stream at PLAY START (not at the record request) and
+            # keep it open - a warm loopback stream captures the leading blocks 0..k of the
+            # play; transport stays gated on recording_active below
+            capture.ensure_started()
         if capture is not None and recording_active and playing:
             interval = HEARTBEAT_RECORDING_SEC
         elif playing:
@@ -267,7 +272,11 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 wf_kwargs: dict = {}
                 if capture is not None:
                     capture.sync_playback(playback)
-                    wf_samples = capture.samples_since(last_waveform_ack)
+                    # D-527: transport only while a recording is requested - the capture
+                    # itself runs from play start (warm stream), but unrequested samples
+                    # must not reach the backend (they would merge into rows and flip
+                    # complete rows to growing)
+                    wf_samples = capture.samples_since(last_waveform_ack) if recording_active else []
                     if wf_samples:
                         wf_kwargs["waveform_samples"] = wf_samples  # silent when empty (no request -> no data)
                     if recording_active and playing:

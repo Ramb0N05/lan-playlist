@@ -1441,3 +1441,78 @@ def test_d525_get_state_ms_extends_measured_latency(db, event, song, device, mon
     assert "get_state_ms" not in json.loads(device.last_report_json)
     device_routes._wf_sessions.clear()
     device_routes._last_latency_ms.clear()
+
+
+# --- D-527: recording completeness - leading blocks stored + read-only diagnostic endpoint ---
+
+
+def test_d527_full_play_stores_leading_blocks(db, event, device, monkeypatch):
+    """D-527: the simulated uninterrupted play over 250 blocks must store the LEADING
+    blocks 0..9 as well (the daemon-side warm-capture fix delivers them from index 0;
+    the backend must keep them)."""
+    _daemon_mode(monkeypatch)
+    _d522_song(db, event)
+    _d522_play(db, device)
+    row = wr.get_recording(db, event.id, "trk-rec")
+    blocks = wr._load_blocks(row)
+    missing_lead = sorted(set(range(10)) - set(blocks))
+    assert not missing_lead, f"D-527: leading blocks missing: {missing_lead}"
+    assert len(blocks) >= 0.95 * D522_BLOCKS
+
+
+def test_d527_diagnose_recordings_reports_gaps_and_counts(db, event, song):
+    """D-527: read-only diagnostic per recording row of the active event - status, plays,
+    stored vs expected blocks and the missing intervals (inclusive)."""
+    seed = {i: [0.5, 0.5] for i in range(100) if i not in (7, 8, 42)}
+    now = to_iso(datetime.now(timezone.utc))
+    db.add(TrackWaveformRecording(event_id=event.id, spotify_track_id="trk-rec",
+                                  seconds=json.dumps({str(k): v for k, v in seed.items()}),
+                                  duration_ms=10000, status="partial", block_ms=100,
+                                  recording_plays=2, created_at=now, updated_at=now))
+    db.commit()
+    diag = wr.diagnose_recordings(db, event.id)
+    assert len(diag) == 1
+    d = diag[0]
+    assert d["spotify_track_id"] == "trk-rec" and d["status"] == "partial" and d["recording_plays"] == 2
+    assert d["blocks_stored"] == 97 and d["blocks_expected"] == 100
+    assert d["missing_intervals"] == [[7, 8], [42, 42]], d
+    # full row -> no missing intervals
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in (7, 8, 42)])
+    db.commit()
+    d2 = wr.diagnose_recordings(db, event.id)[0]
+    assert d2["blocks_stored"] == 100 and d2["missing_intervals"] == []
+
+
+def test_d527_diagnose_endpoint_serves_report_and_requires_permission(api_client):
+    import asyncio
+
+    from app.routes import admin_playlist as ap
+
+    c, db, event, song = api_client
+    now = to_iso(datetime.now(timezone.utc))
+    db.add(TrackWaveformRecording(event_id=event.id, spotify_track_id="trk-rec",
+                                  seconds=json.dumps({str(i): [0.5, 0.5] for i in range(50)}),
+                                  duration_ms=10000, status="partial", block_ms=100,
+                                  recording_plays=1, created_at=now, updated_at=now))
+    db.commit()
+    # not logged in -> 401
+    r = c.get("/api/admin/playlist/recordings/diagnose")
+    assert r.status_code == 401
+    # plain user without playlist.view -> 403
+    r = c.post("/api/auth/login", json={"username": "plain", "password": "user-password-123"})
+    assert r.status_code == 200
+    r = c.get("/api/admin/playlist/recordings/diagnose")
+    assert r.status_code == 403
+    # admin -> the report
+    r = c.post("/api/auth/login", json={"username": "adm", "password": "admin-password-123"})
+    assert r.status_code == 200
+    r = c.get("/api/admin/playlist/recordings/diagnose")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["event_id"] == event.id and len(body["recordings"]) == 1
+    rec = body["recordings"][0]
+    assert rec["spotify_track_id"] == "trk-rec" and rec["blocks_stored"] == 50 and rec["blocks_expected"] == 100
+    assert rec["missing_intervals"] == [[50, 99]]
+    # direct route call agrees
+    res = asyncio.run(ap.diagnose_waveform_recordings(db=db, actor=_actor(db)))
+    assert res["recordings"] == body["recordings"]

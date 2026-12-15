@@ -500,6 +500,40 @@ def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now:
     return True
 
 
+def diagnose_recordings(db: Session, event_id: int) -> list[dict]:
+    """D-527: read-only diagnostic of every recording row of the event - status,
+    recording_plays, stored vs expected block count and the missing block intervals
+    (inclusive [start, end]) over the expected 100 ms grid of the row's duration."""
+    rows = db.execute(select(TrackWaveformRecording).where(TrackWaveformRecording.event_id == event_id)).scalars().all()
+    out: list[dict] = []
+    for row in rows:
+        blocks = _load_blocks(row)
+        grid = row.block_ms or BLOCK_MS
+        expected = -(-row.duration_ms // grid) if row.duration_ms > 0 else 0  # ceil
+        have = set(blocks)
+        intervals: list[list[int]] = []
+        i = 0
+        while i < expected:
+            if i not in have:
+                j = i
+                while j < expected and j not in have:
+                    j += 1
+                intervals.append([i, j - 1])
+                i = j
+            else:
+                i += 1
+        out.append({
+            "spotify_track_id": row.spotify_track_id,
+            "status": row.status,
+            "recording_plays": row.recording_plays or 0,
+            "duration_ms": row.duration_ms,
+            "blocks_stored": len(blocks),
+            "blocks_expected": expected,
+            "missing_intervals": intervals,
+        })
+    return out
+
+
 def invalidate_all(db: Session, event_id: int, now: datetime | None = None) -> int:
     """D-495: mark every recording row of the event as "invalidated" (re-record on the
     next play); returns the number of rows flipped. Values stay stored and served."""

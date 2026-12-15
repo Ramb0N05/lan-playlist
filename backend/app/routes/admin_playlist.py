@@ -241,6 +241,19 @@ async def unassign(song_id: int, db: Session = Depends(get_db), actor: User = De
     return {"ok": True}
 
 
+@router.get("/recordings/diagnose")
+async def diagnose_waveform_recordings(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.view"))):
+    """D-527: read-only waveform-recording diagnostic of the active event (for verifying the
+    production data without any write): per track status, recording_plays, stored vs
+    expected 100 ms blocks and the missing block intervals. No Spotify call, no mutation."""
+    from ..services import waveform_recording
+
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    return {"event_id": event.id, "recordings": waveform_recording.diagnose_recordings(db, event.id)}
+
+
 @router.post("/waveforms/invalidate")
 async def invalidate_all_waveforms(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
     """D-495: invalidate ALL stored daemon waveforms of the active event (re-record on
