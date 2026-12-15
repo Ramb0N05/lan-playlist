@@ -152,7 +152,9 @@ install() {
   # MOD-361: system build deps first, then pip builds dbus-python/PyGObject into the venv
   install_dbus_build_deps
 
-  echo "[install] installing daemon into the venv (no sudo, incl. Linux extras pydbus/dbus-python/PyGObject)"
+  # D-524: librosa (key/BPM analysis, ISC license) is a package dependency in
+  # pyproject.toml and is installed automatically with this pip call - no extra line here
+  echo "[install] installing daemon into the venv (no sudo, incl. Linux extras pydbus/dbus-python/PyGObject + librosa via pyproject)"
   if [ "$(id -u)" = "0" ] && [ "$DESKTOP_HOME" != "/root" ] && [ "${VENV_DIR#/opt}" != "$VENV_DIR" ]; then
     "$VENV_DIR/bin/pip" install "$DAEMON_DIR[linux]"
     chmod -R a+rX "$VENV_DIR"

@@ -10,6 +10,7 @@ dependencies = [
     "httpx>=0.29",
     "psutil>=7.2",
     "numpy>=2.0",  # D-519: core dependency - evaluated key/BPM analysis of the loopback PCM (daemon/analysis.py)
+    "librosa>=0.10",  # D-524 (ISC license): key (chroma vs Temperley profiles) + BPM (onset/beat_track) from the loopback PCM; the only new dependency
 ]
 
 [project.scripts]

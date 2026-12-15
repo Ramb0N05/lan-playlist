@@ -116,6 +116,10 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     hb_position_ts = payload.pop("position_ts", None)
     hb_rtt_ms = payload.pop("rtt_ms", None)
     hb_offset_ms = payload.pop("offset_ms", None)
+    # D-524: end-of-song evaluated values (key/mode/bpm recomputed from the full song
+    # accumulation) - sent by the daemon with the beat that observes the track change;
+    # they belong to the PREVIOUS track, matched via the previous playback report
+    hb_final_analysis = payload.pop("final_analysis", None)
     # D-521: per-beat transport delay -> SSE position event + status latency_ms
     latency_ms = _compute_latency_ms(hb_position_ts, hb_rtt_ms, hb_offset_ms, received_at)
     if latency_ms is not None:
@@ -171,6 +175,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         from ..services import waveform_recording
 
         wf_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        if isinstance(hb_final_analysis, dict) and wf_event is not None and prev_playback.get("title"):
+            # D-524: the daemon's final values land on the PREVIOUS song's recording row
+            prev_matched = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
+            if prev_matched is not None:
+                waveform_recording.set_analysis(
+                    db, wf_event.id, prev_matched.spotify_track_id,
+                    hb_final_analysis.get("track_key"), hb_final_analysis.get("track_mode"), hb_final_analysis.get("bpm"),
+                )
         wf_song = None
         if wf_event is not None and new_playback.get("title"):
             wf_song = match_daemon_track(db, wf_event.id, new_playback.get("title"), new_playback.get("artist"))

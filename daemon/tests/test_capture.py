@@ -189,6 +189,9 @@ class StubCapture:
     def analysis(self):
         return {"track_key": None, "track_mode": None, "bpm": None}  # D-519: no evaluated values in stubs
 
+    def final_analysis(self):
+        return {"track_key": None, "track_mode": None, "bpm": None}  # D-524: stub has no end values
+
     def reset_analysis(self):
         self.analysis_resets = getattr(self, "analysis_resets", 0) + 1  # D-519
 
@@ -809,3 +812,51 @@ async def test_heartbeat_anchor_refreshed_even_during_slow_heavy_beats_d507():
     tss = [ts for _, ts in cap.anchors]
     assert all(b >= a - 1e-9 for a, b in zip(tss, tss[1:]))
     assert tss[0] >= 1000.2 - 1e-9
+
+
+async def test_d524_track_change_beat_carries_final_analysis():
+    """D-524: the beat that observes the track change transports the previous track's
+    END values (final_analysis, recomputed from the full accumulation) BEFORE
+    reset_analysis() discards it - and only evaluated values, never PCM/spectra."""
+    clock = FakeClock()
+    cap = StubCapture()
+    cap.final_values = {"track_key": 9, "track_mode": 0, "bpm": 128.5}
+
+    def final_analysis(self):
+        return dict(self.final_values)
+
+    cap.final_analysis = final_analysis.__get__(cap)
+    sends = []
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.0:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": int((clock.t - 1000) * 1000)}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 0}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        return {"ok": True, "waveform_record_requested": {"spotify_track_id": "t", "duration_ms": 10000}}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(20000):
+            if any("final_analysis" in s for s in sends):
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    fa_beats = [s for s in sends if "final_analysis" in s]
+    assert fa_beats, "D-524: the change beat must carry final_analysis"
+    assert fa_beats[0]["final_analysis"] == {"track_key": 9, "track_mode": 0, "bpm": 128.5}
+    assert fa_beats[0]["playback"]["title"] == "B"  # sent with the NEW track's beat
+    assert cap.analysis_resets >= 1  # reset happened (after capturing the final values)
+    # later beats of the new track do not carry final_analysis anymore
+    later = [s for s in sends[sends.index(fa_beats[0]) + 1:]]
+    assert all("final_analysis" not in s for s in later)

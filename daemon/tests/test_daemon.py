@@ -644,6 +644,9 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
         def analysis(self):
             return {"track_key": None, "track_mode": None, "bpm": None}  # D-519: stub has no evaluated values
 
+        def final_analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}  # D-524
+
         def reset_analysis(self):
             pass  # D-519
 
@@ -2936,6 +2939,9 @@ async def test_d516_listener_waveform_record_command():
 
         def analysis(self):
             return {"track_key": None, "track_mode": None, "bpm": None}  # D-519
+
+        def final_analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}  # D-524
 
         def reset_analysis(self):
             pass  # D-519

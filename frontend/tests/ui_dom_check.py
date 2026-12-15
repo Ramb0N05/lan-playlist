@@ -3691,6 +3691,54 @@ def main() -> int:
 
             check("d522-invalidated-rerecord-clears-old-wave", c_d522_invalidated_rerecord_clears_old_wave)
 
+            def c_d524_live_key_bpm_update_without_reload():
+                # D-524: while t1 records, a heartbeat carrying evaluated track_key/track_mode/bpm
+                # must update the key + BPM badges live (SSE blocks delta) - no reload; the end
+                # values (final_analysis on the change beat) land on the finished song's row
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=100.0)
+                set_recording_analysis(daemon_db, "t1", 0, 1)  # C-Dur seed
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
+                try:
+                    driver.get(daemon_url)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-key']"):
+                        time.sleep(0.25)
+                    b0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").textContent;")
+                    p0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\").textContent;")
+                    assert b0 == "8B" and p0.startswith("100"), f"D-524 seed: 8B / 100 BPM expected: {b0} {p0}"
+                    # heartbeat: song change to Testlied + live analysis A-Moll 9A @ 128 BPM
+                    httpx.post(
+                        f"{daemon_url}/api/device/heartbeat",
+                        json={
+                            "spotify_process_status": "running",
+                            "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 9000},
+                            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                            "default_device": "d1",
+                            "waveform_samples": [[i, [0.3 + 0.05 * (i % 5), 0.3 + 0.05 * (i % 5)]] for i in range(80, 90)],
+                            "track_key": 9,
+                            "track_mode": 0,
+                            "bpm": 128.0,
+                        },
+                        headers={"X-Device-Token": "tok"},
+                        timeout=5,
+                    )
+                    deadline = time.time() + 5
+                    b1, p1 = b0, p0
+                    while time.time() < deadline:
+                        b1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").textContent;")
+                        p1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\").textContent;")
+                        if b1 == "9A" and p1.startswith("128"):
+                            break
+                        time.sleep(0.25)
+                    assert b1 == "9A", f"D-524: key badge must update live to 9A without reload: {b0} -> {b1}"
+                    assert p1.startswith("128"), f"D-524: BPM badge must update live to 128: {p0} -> {p1}"
+                finally:
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                    set_recording_analysis(daemon_db, "t1", None, None)
+                    set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d524-live-key-bpm-update", c_d524_live_key_bpm_update_without_reload)
+
             def c_d509_sse_position_identity_mismatch_keeps_old_song():
                 # D-509: a heartbeat for the NEXT song publishes a position event with the
                 # new track's identity while the UI still shows the old song - the event

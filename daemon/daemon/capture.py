@@ -169,12 +169,14 @@ class WaveformCapture:
         self._process_factory = process_factory
         # D-501: injectable monotonic clock for tests (defaults to time.monotonic)
         self._monotonic = monotonic or time.monotonic
-        # D-519: rolling PCM window for the evaluated analysis (key/BPM), numpy-based
+        # D-524: incremental feature accumulation for the evaluated analysis (key/BPM via
+        # librosa) - NO PCM ring buffer anymore, only chroma/onset features per block
         self._analysis_window_sec = float(analysis_window_sec)
         self._analysis_min_sec = float(analysis_min_sec)
         self._analysis_interval_sec = float(analysis_interval_sec)
-        self._pcm_blocks: list[np.ndarray] = []
-        self._analysis_samples = 0
+        self._acc = audio_analysis.SongAccumulator(
+            self._sample_rate, window_sec=self._analysis_window_sec, min_sec=self._analysis_min_sec,
+        )
         self._last_analysis_samples = 0
         self._analysis: dict = {"track_key": None, "track_mode": None, "bpm": None}
         self._lock = threading.Lock()
@@ -321,34 +323,39 @@ class WaveformCapture:
             return dict(self._analysis)
 
     def reset_analysis(self) -> None:
-        """D-519: drop the rolling PCM window and the analysis - called on a track change,
-        the previous track's audio must not leak into the new track's key/BPM."""
+        """D-524: drop the accumulated features and the analysis - called on a track
+        change, the previous track's audio must not leak into the new track's key/BPM."""
         with self._lock:
-            self._pcm_blocks.clear()
-            self._analysis_samples = 0
+            self._acc.reset()
             self._last_analysis_samples = 0
             self._analysis = {"track_key": None, "track_mode": None, "bpm": None}
 
+    def final_analysis(self) -> dict:
+        """D-524: the END-OF-SONG estimate recomputed from the FULL accumulation since the
+        song start (chroma sum + complete onset envelope) - called by the heartbeat loop on
+        the beat that observes a track change/stop, BEFORE reset_analysis() discards it."""
+        with self._lock:
+            if self._acc.total_samples <= 0:
+                return dict(self._analysis)
+            return self._acc.final_estimate()
+
     def _feed_analysis(self, samples, channels: int) -> None:
-        """D-519: feed one captured block into the rolling PCM window and re-estimate
-        key/BPM every analysis_interval_sec of audio (only while recording is active)."""
+        """D-524: feed one captured block into the incremental feature accumulator and
+        re-estimate key/BPM every analysis_interval_sec of audio (only while recording is
+        active); the live estimate uses the rolling window, no PCM is stored."""
         with self._lock:
             active = self._requested and self._playing
             if not active:
                 return
             mono = audio_analysis._mono(samples, channels)
-            self._pcm_blocks.append(mono)
-            self._analysis_samples += mono.size
-            max_samples = int(self._analysis_window_sec * self._sample_rate)
-            while self._analysis_samples > max_samples and len(self._pcm_blocks) > 1:
-                self._analysis_samples -= int(self._pcm_blocks[0].size)
-                self._pcm_blocks.pop(0)
+            self._acc.feed(mono)
             interval = int(self._analysis_interval_sec * self._sample_rate)
-            if self._analysis_samples - self._last_analysis_samples < interval:
+            total = self._acc.total_samples
+            if total - self._last_analysis_samples < interval:
                 return
-            self._last_analysis_samples = self._analysis_samples
-            pcm = np.concatenate(self._pcm_blocks) if self._pcm_blocks else np.zeros(0)
-        result = audio_analysis.analyze_window(pcm, self._sample_rate, channels=1, min_sec=self._analysis_min_sec)
+            self._last_analysis_samples = total
+            acc = self._acc
+        result = acc.live_estimate()
         with self._lock:
             self._analysis = result
 

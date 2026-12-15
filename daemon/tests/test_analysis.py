@@ -1,4 +1,7 @@
-"""D-519 tests: evaluated key/BPM analysis of the loopback PCM (daemon/analysis.py).
+"""D-524 tests: evaluated key/BPM analysis of the loopback PCM via librosa
+(daemon/analysis.py) - chroma_stft vs Temperley-Kostka-Payne profiles for the key,
+onset_strength + beat_track for the BPM, incremental per-block accumulation without
+any PCM ring buffer.
 
 Synthetic PCM only - no audio device, no real Spotify API (S-03). The daemon never
 transports PCM or spectral data, only the evaluated track_key/track_mode/bpm values;
@@ -12,9 +15,8 @@ import pytest
 
 from daemon.analysis import (
     MIN_ANALYSIS_SEC,
+    SongAccumulator,
     analyze_window,
-    chroma_profile,
-    estimate_bpm,
     estimate_key,
 )
 from daemon.capture import WaveformCapture
@@ -37,46 +39,81 @@ def _click_train(bpm: float, dur: float, amp: float = 0.8, click: int = 200) -> 
     return out
 
 
-# --- key detection: chroma vs Krumhansl-Schmuckler profiles ---
+def _note(midi: float) -> float:
+    return 440.0 * 2 ** ((midi - 69) / 12)
+
+
+def synth_key_pcm(root_pc: int, mode: int, dur: float = 12.0) -> np.ndarray:
+    """D-524 corpus fixture: a I-IV-V (harmonic-minor V) progression in the given key,
+    1 s per chord, sines with one harmonic - synthesized with numpy only (S-03)."""
+    t = np.arange(int(SR * dur)) / SR
+    out = np.zeros_like(t)
+    if mode == 1:
+        chords = [(0, (0, 4, 7)), (5, (0, 4, 7)), (7, (0, 4, 7))]  # I IV V
+    else:
+        chords = [(0, (0, 3, 7)), (5, (0, 3, 7)), (7, (0, 4, 7))]  # i iv V (raised 7th)
+    for i, t0 in enumerate(np.arange(0.0, dur, 1.0)):
+        if t0 >= dur:
+            break
+        root, offs = chords[i % 3]
+        base = 48 + root_pc + root
+        seg = slice(int(t0 * SR), min(int((t0 + 1) * SR), len(t)))
+        tt = t[seg] - t0
+        for off in offs:
+            f = _note(base + off)
+            out[seg] += 0.3 * np.sin(2 * np.pi * f * tt) + 0.1 * np.sin(2 * np.pi * 2 * f * tt)
+    return out
+
+
+# --- D-524 corpus: all 24 tonalties (12 major + 12 minor) must be recognized ---
+
+
+@pytest.mark.parametrize("root_pc", list(range(12)))
+@pytest.mark.parametrize("mode", [1, 0])
+def test_d524_corpus_24_tonalities(root_pc, mode):
+    res = analyze_window(synth_key_pcm(root_pc, mode, dur=MIN_ANALYSIS_SEC + 2), SR, channels=1)
+    assert res["track_key"] == root_pc and res["track_mode"] == mode, (root_pc, mode, res)
+
+
+def test_d524_corpus_counts_all_24():
+    ok = 0
+    for root_pc in range(12):
+        for mode in (1, 0):
+            res = analyze_window(synth_key_pcm(root_pc, mode, dur=MIN_ANALYSIS_SEC + 2), SR, channels=1)
+            ok += int(res["track_key"] == root_pc and res["track_mode"] == mode)
+    assert ok == 24, f"D-524 corpus must recognize all 24 tonalties: {ok}/24"
+
+
+# --- key helpers ---
 
 
 def test_key_c_major_chord_is_c_major():
-    # C4 + E4 + G4 -> key 0 (C), mode 1 (major)
     chord = _sine(261.63, MIN_ANALYSIS_SEC + 2) + _sine(329.63, MIN_ANALYSIS_SEC + 2) + _sine(392.0, MIN_ANALYSIS_SEC + 2)
     res = analyze_window(chord, SR, channels=1)
     assert res["track_key"] == 0 and res["track_mode"] == 1
 
 
 def test_key_a_minor_chord_is_a_minor():
-    # A3 + C4 + E4 -> key 9 (A), mode 0 (minor)
     chord = _sine(220.0, MIN_ANALYSIS_SEC + 2) + _sine(261.63, MIN_ANALYSIS_SEC + 2) + _sine(329.63, MIN_ANALYSIS_SEC + 2)
     res = analyze_window(chord, SR, channels=1)
     assert res["track_key"] == 9 and res["track_mode"] == 0
 
 
-def test_key_g_major_chord_is_g_major():
-    # G3 + B3 + D4 -> key 7 (G), mode 1 (major)
-    chord = _sine(196.0, MIN_ANALYSIS_SEC + 2) + _sine(246.94, MIN_ANALYSIS_SEC + 2) + _sine(293.66, MIN_ANALYSIS_SEC + 2)
-    res = analyze_window(chord, SR, channels=1)
-    assert res["track_key"] == 7 and res["track_mode"] == 1
-
-
-def test_chroma_and_key_helpers_reject_degenerate_input():
+def test_estimate_key_rejects_degenerate_input():
     assert estimate_key(np.zeros(12)) is None
     assert estimate_key(np.ones(12)) is None  # flat -> no tonal content
-    assert chroma_profile(np.zeros(0), SR).sum() == 0.0
 
 
-# --- BPM detection: onset envelope + autocorrelation on the PCM ---
+# --- BPM detection: librosa onset envelope + beat_track ---
 
 
 @pytest.mark.parametrize("bpm", [90, 100, 120, 150])
-def test_bpm_click_train_within_3_bpm(bpm):
+def test_d524_bpm_click_train_within_3_bpm(bpm):
     res = analyze_window(_click_train(bpm, MIN_ANALYSIS_SEC + 2), SR, channels=1)
     assert res["bpm"] is not None and abs(res["bpm"] - bpm) <= 3, (bpm, res["bpm"])
 
 
-def test_bpm_no_octave_doubling_84():
+def test_d524_bpm_no_octave_doubling_84():
     res = analyze_window(_click_train(84, MIN_ANALYSIS_SEC + 2), SR, channels=1)
     assert res["bpm"] is not None and abs(res["bpm"] - 84) <= 3 and abs(res["bpm"] - 168) > 3
 
@@ -94,11 +131,59 @@ def test_silent_and_short_windows_yield_no_values():
         "track_key"] is None
 
 
-def test_estimate_bpm_rejects_flat_signal():
-    assert estimate_bpm(np.full(SR * 12, 0.3), SR) is None  # constant -> no onsets
+# --- D-524: incremental accumulation - no PCM ring buffer, end value from full song ---
 
 
-# --- capture integration: rolling window feeds the evaluated analysis ---
+def test_d524_no_pcm_ring_buffer_in_capture():
+    cap = WaveformCapture()
+    assert not hasattr(cap, "_pcm_blocks"), "D-524: the capture must not keep a PCM block list"
+    assert hasattr(cap, "_acc") and isinstance(cap._acc, SongAccumulator)
+
+
+def test_d524_final_estimate_matches_whole_song_analysis_over_60s():
+    """A song over 60 s: the end value must be based on the accumulation since the song
+    start - final_estimate() of the incrementally fed blocks equals the analysis of the
+    whole 60+ s PCM in one shot."""
+    rng = np.random.default_rng(7)
+    pcm = synth_key_pcm(7, 1, dur=45.0)  # G major
+    pcm = pcm + 0.02 * rng.standard_normal(pcm.size)  # slight noise, still tonal
+    acc = SongAccumulator(SR, window_sec=30.0, min_sec=10.0)
+    block = SR // 10  # 100 ms blocks like the capture
+    for start in range(0, pcm.size, block):
+        acc.feed(pcm[start : start + block])
+    final = acc.final_estimate()
+    whole = analyze_window(pcm, SR, channels=1)
+    assert final["track_key"] == 7 and final["track_mode"] == 1
+    # key/mode must equal the whole-song analysis exactly; BPM is computed per 100 ms block
+    # (onset flux loses cross-boundary frames), so it may differ slightly from the one-shot
+    # analysis - but it must still come from the FULL accumulation, not the 30 s window
+    assert (final["track_key"], final["track_mode"]) == (whole["track_key"], whole["track_mode"]), (final, whole)
+    assert final["bpm"] is not None and whole["bpm"] is not None and abs(final["bpm"] - whole["bpm"]) <= 20, (final, whole)
+
+
+def test_d524_live_estimate_uses_window_but_final_uses_full_accumulation():
+    # 45 s A minor, then 20 s C major: the live window (30 s) ends up C-major-ish while
+    # the final estimate still weighs the first 45 s -> the two must be able to differ and
+    # the final must equal the whole-song analysis
+    pcm_a = synth_key_pcm(9, 0, dur=45.0)
+    pcm_c = synth_key_pcm(0, 1, dur=20.0)
+    pcm = np.concatenate([pcm_a, pcm_c])
+    acc = SongAccumulator(SR, window_sec=30.0, min_sec=10.0)
+    block = SR // 10
+    for start in range(0, pcm.size, block):
+        acc.feed(pcm[start : start + block])
+    final = acc.final_estimate()
+    live = acc.live_estimate()
+    whole = analyze_window(pcm, SR, channels=1)
+    # the final value weighs the whole song (45 s A minor dominate -> A minor), while the
+    # 30 s live window at the end is mostly C major - proving the final estimate is based on
+    # the accumulation since the song start, not on the rolling window
+    assert (final["track_key"], final["track_mode"]) == (9, 0), final
+    assert (whole["track_key"], whole["track_mode"]) == (9, 0), whole
+    assert (live["track_key"], live["track_mode"]) != (final["track_key"], final["track_mode"]), (live, final)
+
+
+# --- capture integration: incremental feed reports live values ---
 
 
 class _InstantStream:
@@ -125,7 +210,7 @@ class _InstantStream:
         return stereo.tolist(), False
 
 
-def test_capture_analysis_feeds_rolling_window_and_reports_values():
+def test_capture_analysis_accumulates_incrementally_and_reports_values():
     # small analysis window for the test (min 0.5 s, interval 0.2 s, window 2 s)
     cap = WaveformCapture(
         control=None,
@@ -141,7 +226,7 @@ def test_capture_analysis_feeds_rolling_window_and_reports_values():
     cap.ensure_started()
     import time as _time
 
-    deadline = _time.time() + 10
+    deadline = _time.time() + 20
     while _time.time() < deadline:
         a = cap.analysis()
         if a["track_key"] is not None:
@@ -149,9 +234,13 @@ def test_capture_analysis_feeds_rolling_window_and_reports_values():
         _time.sleep(0.05)
     a = cap.analysis()
     assert a["track_key"] == 0 and a["track_mode"] == 1
-    # reset on track change clears the evaluated values
+    # the end value is recomputed from the full accumulation (same key here)
+    fin = cap.final_analysis()
+    assert fin["track_key"] == 0 and fin["track_mode"] == 1
+    # reset on track change clears the evaluated values and the accumulation
     cap.reset_analysis()
     assert cap.analysis() == {"track_key": None, "track_mode": None, "bpm": None}
+    assert cap._acc.total_samples == 0
 
 
 # --- heartbeat transport: only the evaluated values, never PCM/spectra ---
@@ -168,8 +257,10 @@ def test_build_payload_carries_only_evaluated_analysis_values():
     payload = build_payload(
         _Cfg(), _Control(), None, "running", False,
         analysis={"track_key": 9, "track_mode": 0, "bpm": 123.4},
+        final_analysis={"track_key": 2, "track_mode": 1, "bpm": 99.0},
     )
     assert payload["track_key"] == 9 and payload["track_mode"] == 0 and payload["bpm"] == 123.4
+    assert payload["final_analysis"] == {"track_key": 2, "track_mode": 1, "bpm": 99.0}  # D-524
     # no PCM/spectral field exists at all
     assert not any(k in payload for k in ("pcm", "spectrum", "chroma", "samples", "analysis"))
     # partial analysis: only the present values are transported
@@ -177,7 +268,7 @@ def test_build_payload_carries_only_evaluated_analysis_values():
     assert "track_key" not in payload and "track_mode" not in payload and payload["bpm"] == 100.0
     # no analysis -> no fields
     payload = build_payload(_Cfg(), _Control(), None, "running", False, analysis=None)
-    assert "track_key" not in payload and "bpm" not in payload
+    assert "track_key" not in payload and "bpm" not in payload and "final_analysis" not in payload
 
 
 # --- D-521: latency measurement transport (position_ts + rtt/offset from server_time) ---

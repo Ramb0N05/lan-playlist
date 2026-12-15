@@ -78,14 +78,16 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
     D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
     stereo pairs since the last waveform_ack - only present when there is something
     to send, so without a recording request the daemon stays completely silent
-    about waveforms. D-519: the optional "analysis" dict carries ONLY the evaluated
-    values track_key (0..11) / track_mode (0/1) / bpm - never PCM or spectral data."""
+    about waveforms. D-519/D-524: the optional "analysis" dict carries ONLY the evaluated
+    values track_key (0..11) / track_mode (0/1) / bpm - never PCM or spectral data;
+    "final_analysis" carries the same evaluated values recomputed from the FULL song
+    accumulation, sent once with the beat that observes the track change/stop."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
@@ -104,6 +106,16 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
             payload["track_mode"] = int(analysis["track_mode"])
         if analysis.get("bpm") is not None:
             payload["bpm"] = float(analysis["bpm"])
+    if isinstance(final_analysis, dict):
+        fa = {}
+        if final_analysis.get("track_key") is not None:
+            fa["track_key"] = int(final_analysis["track_key"])
+        if final_analysis.get("track_mode") is not None:
+            fa["track_mode"] = int(final_analysis["track_mode"])
+        if final_analysis.get("bpm") is not None:
+            fa["bpm"] = float(final_analysis["bpm"])
+        if fa:
+            payload["final_analysis"] = fa  # D-524: end-of-song values, evaluated only
     # D-521: latency measurement - position_ts is the daemon wall clock right AFTER
     # control.get_state() returned (the position observation time); rtt_ms/offset_ms
     # come from the previous beat's response (server_time) and let the backend compute
@@ -135,11 +147,12 @@ async def send_heartbeat(
     waveform_samples: list | None = None,
     loopback_available: bool | None = None,
     analysis: dict | None = None,
+    final_analysis: dict | None = None,
     position_ts: float | None = None,
     rtt_ms: float | None = None,
     offset_ms: float | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available, analysis, position_ts, rtt_ms, offset_ms)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available, analysis, final_analysis, position_ts, rtt_ms, offset_ms)
     client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
     response = await client.post(
         f"{config.app_url}/api/device/heartbeat",
@@ -186,6 +199,7 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     # beat's response (server_time) ride along on the next beat
     last_rtt_ms: float | None = None
     last_offset_ms: float | None = None
+    final_analysis: dict | None = None  # D-524: set on the beat that observes a track change
     while True:
         now = monotonic()
         status = get_status()
@@ -199,6 +213,10 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
             # thread interpolates block positions from it instead of calling
             # get_state() per block
             if track_changed:
+                # D-524: the END values of the previous track (recomputed from the full
+                # song accumulation) ride with THIS beat - reset_analysis() below would
+                # discard the accumulation, so capture them first
+                final_analysis = capture.final_analysis()
                 capture.invalidate_anchor()
                 capture.reset_analysis()  # D-519: no leakage of the previous track's key/BPM
             pos = playback.get("position_ms") if isinstance(playback, dict) else None
@@ -245,6 +263,10 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     if recording_active and playing:
                         # D-519: transport ONLY the evaluated values (key/mode/bpm)
                         wf_kwargs["analysis"] = capture.analysis()
+                    if final_analysis is not None:
+                        # D-524: end-of-song evaluated values with the change beat
+                        wf_kwargs["final_analysis"] = final_analysis
+                        final_analysis = None
                     if include_heavy:
                         wf_kwargs["loopback_available"] = capture.loopback_available
                 # D-521: send the position observation timestamp + the previous beat's

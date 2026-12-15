@@ -4,12 +4,29 @@
 
 block_cipher = None
 
+# D-524: librosa pulls in numba/llvmlite/scipy/soundfile/soxr/audioread/pooch - collect them
+# whole (data files + submodules + binaries), otherwise the onefile exe misses them at runtime
+from PyInstaller.utils.hooks import collect_all
+
+_datas, _binaries, _hidden = [], [], [
+    "uvicorn", "fastapi", "psutil", "httpx", "sounddevice", "_sounddevice",
+    "numpy", "numpy.core", "numpy.fft", "numpy.linalg",
+]
+for _pkg in ("librosa", "numba", "llvmlite", "scipy", "soundfile", "soxr", "audioread", "pooch", "lazy_loader", "msgpack", "decorator"):
+    try:
+        _d, _b, _h = collect_all(_pkg)
+        _datas += _d
+        _binaries += _b
+        _hidden += _h
+    except Exception:
+        pass
+
 a = Analysis(
     ["daemon/main.py"],
     pathex=["."],
-    binaries=[],
-    datas=[("VERSION", ".")],
-    hiddenimports=["uvicorn", "fastapi", "psutil", "httpx", "sounddevice", "_sounddevice", "numpy", "numpy.core", "numpy.fft", "numpy.linalg"],
+    binaries=_binaries,
+    datas=[("VERSION", ".")] + _datas,
+    hiddenimports=_hidden,
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

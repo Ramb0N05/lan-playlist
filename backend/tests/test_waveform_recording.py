@@ -1373,3 +1373,33 @@ def test_d522_noise_threshold_keeps_mastered_keeps_flat_noise(db, event, song):
     assert not wr.is_silent_or_noise([0.5, 0.5 + 1 / 64] * 50)
     # dynamics above the threshold -> kept
     assert not wr.is_silent_or_noise([0.3 + 0.5 * ((i % 10) / 9) for i in range(100)])
+
+
+# --- D-524: daemon end-of-song analysis (final_analysis) lands on the previous song's row ---
+
+
+def test_d524_final_analysis_stored_on_previous_song_row(db, event, song, device, monkeypatch):
+    """The beat that observes the track change carries final_analysis (evaluated from the
+    full song accumulation); the backend stores it on the PREVIOUS song's recording row."""
+    _daemon_mode(monkeypatch)
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    device_routes._wf_sessions.clear()
+    # t1 plays (row created via a sample), then the beat with the track change to t2 carries
+    # the final evaluated values of t1
+    device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]]]), db=db, x_device_token="tok")
+    db.commit()
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["final_analysis"] = {"track_key": 9, "track_mode": 0, "bpm": 128.5}
+    res = device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 9 and row.track_mode == 0 and abs(row.bpm - 128.5) < 1e-6, "final_analysis must land on the previous song's row"
+    assert "final_analysis" not in json.loads(device.last_report_json)  # popped, not kept in the report
+    # the new song's row does NOT get the previous song's final values
+    row2 = wr.get_recording(db, event.id, "trk-other")
+    assert row2 is None or (row2.track_key is None and row2.bpm is None)
+    device_routes._wf_sessions.clear()
