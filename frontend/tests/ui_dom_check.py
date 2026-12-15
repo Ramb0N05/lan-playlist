@@ -652,7 +652,8 @@ def main() -> int:
                 "const pr = pos.getBoundingClientRect(); const cr = cov.getBoundingClientRect(); const tr = txt.getBoundingClientRect();"
                 "return {gapLeft: cr.x - pr.right, gapRight: tr.x - cr.right, posCls: pos.className};"
             )
-            assert "text-right" in gaps["posCls"] and "w-[35px]" in gaps["posCls"], f"D-476: position span classes: {gaps['posCls']!r}"
+            # D-489 (aendert D-476): position number centered, fixed width unchanged
+            assert "text-center" in gaps["posCls"] and "w-[35px]" in gaps["posCls"], f"D-489/D-476: position span classes: {gaps['posCls']!r}"
             assert abs(gaps["gapLeft"] - gaps["gapRight"]) < 0.6, f"D-463: gap left of cover must equal gap right: {gaps}"
             assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
             # non-current privileged row: plain m:ss duration, "\u00b7", Privileged badge in the user slot
@@ -1752,9 +1753,13 @@ def main() -> int:
             assert has("playlist-admin")
             assert has("playlist-table")
             assert "Testlied" in driver.find_element(By.CSS_SELECTOR, "[data-testid='playlist-table']").text
-            # block 9: sync button right-aligned in the Songs heading row (admin has playlist.sync)
+            # block 9 + D-489: sync as 32x32 IconBtn with tooltip, right-aligned in the Songs
+            # heading row (admin has playlist.sync)
             sync_btn = has("sync-playlist")
-            assert sync_btn.text == "Synchronisieren"
+            assert sync_btn.get_attribute("title") == "Synchronisieren"
+            assert sync_btn.text == "⇄"
+            scls = sync_btn.get_attribute("class") or ""
+            assert "h-8 w-8" in scls, f"D-489: sync button must be a 32x32 IconBtn: {scls!r}"
             heading_row = driver.execute_script(
                 "const b = document.querySelector(\"[data-testid='sync-playlist']\");"
                 "const row = b.parentElement; const h = row.querySelector('h2');"

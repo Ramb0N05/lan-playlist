@@ -320,10 +320,12 @@ export function PlaylistAdmin() {
         {/* block 9: heading row with the sync button right-aligned (only with playlist.sync) */}
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-lg font-semibold">Songs</h2>
+          {/* D-489 (aendert block 9): sync as 32x32 IconBtn with tooltip, symbol distinct
+              from the waveform re-record ⟳; the canSync permission gate stays */}
           {canSync && (
-            <Button onClick={() => syncNow.mutate()} disabled={syncNow.isPending} testId="sync-playlist">
-              Synchronisieren
-            </Button>
+            <IconBtn testId="sync-playlist" title="Synchronisieren" onClick={() => syncNow.mutate()} disabled={syncNow.isPending}>
+              ⇄
+            </IconBtn>
           )}
         </div>
         {syncMessage && <div className="mb-2 text-sm text-amber-400" data-testid="sync-message">{syncMessage}</div>}

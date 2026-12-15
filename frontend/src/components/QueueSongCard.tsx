@@ -179,7 +179,7 @@ export function QueueSongCard({
           positions like "#999" without wrap) so the remaining content never shifts;
           D-463: right-aligned so the gap from the position text to the cover equals
           the gap from the cover to the text block */}
-      <span className="relative z-10 w-[35px] shrink-0 self-center text-right text-neutral-400">#{item.position}</span>
+      <span className="relative z-10 w-[35px] shrink-0 self-center text-center text-neutral-400">#{item.position}</span>
       {item.cover_url && (
         // MOD-398 (D-088): queue covers are 48x48 (h-12 w-12); relative + z-10 above the progress fill
         <img
