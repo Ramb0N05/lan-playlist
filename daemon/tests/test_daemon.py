@@ -618,6 +618,12 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
         def sync_playback(self, playback):
             self.playback = playback
 
+        def set_anchor(self, position_ms, monotonic_ts=None):
+            pass  # D-501: anchor handled by the real capture; not needed here
+
+        def invalidate_anchor(self):
+            pass  # D-501
+
         def set_requested(self, requested):
             self.requested = requested
 
@@ -644,15 +650,16 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
     reqB = {"spotify_track_id": "B", "duration_ms": 100000}
     responses = [
         {"ok": True, "waveform_ack": 1000, "waveform_record_requested": reqA},  # beat 0 (A): ack 1000 -> 1800 stays unacked
-        {"ok": True, "waveform_record_requested": reqA},  # beat 1 (A): no ack
-        {"ok": True, "waveform_record_requested": reqB},  # beat 2 (B at t=1001.5): track change -> reset
-        {"ok": True, "waveform_record_requested": reqB},  # beat 3 (B)
+        {"ok": True, "waveform_record_requested": reqA},  # beat 1 (A, t=1000.5, D-502 0.5 s cadence): no ack
+        {"ok": True, "waveform_record_requested": reqA},  # beat 2 (A, t=1001.0)
+        {"ok": True, "waveform_record_requested": reqB},  # beat 3 (B at t=1001.5): track change -> reset
+        {"ok": True, "waveform_record_requested": reqB},  # beat 4 (B, t=1002.0)
     ]
 
     async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
         sends.append({"t": clock.t, "playback": playback, **kwargs})
         idx = len(sends) - 1
-        if idx == 2:
+        if idx == 3:
             cap.pending = {0: [0.4, 0.4], 1: [0.5, 0.5]}  # capture thread ingested B's blocks 0 and 1
         return responses[idx] if idx < len(responses) else {"ok": True}
 
@@ -661,7 +668,7 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
     )
     try:
         for _ in range(10000):
-            if len(sends) >= 4:
+            if len(sends) >= 5:
                 break
             await asyncio.sleep(0)
     finally:
@@ -672,10 +679,11 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
             pass
     assert sends[0]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # A's unacked sample sent while A plays
     assert sends[1]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # still unacked (ack stayed 1000)
+    assert sends[2]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # beat 2 still A (flip at 1001.5)
     assert cap.discarded >= 1  # A's pending sample discarded exactly at the track change
-    assert "waveform_samples" not in sends[2]  # reset beat: pending was discarded before collection
-    assert sends[3]["waveform_samples"] == [[0, [0.4, 0.4]], [1, [0.5, 0.5]]]  # B delivers small indices despite the old ack 1000
-    assert all(s.get("waveform_samples") != [[1800, [0.9, 0.9]]] for s in sends[2:])  # no A sample in B's beats
+    assert "waveform_samples" not in sends[3]  # reset beat: pending was discarded before collection
+    assert sends[4]["waveform_samples"] == [[0, [0.4, 0.4]], [1, [0.5, 0.5]]]  # B delivers small indices despite the old ack 1000
+    assert all(s.get("waveform_samples") != [[1800, [0.9, 0.9]]] for s in sends[3:])  # no A sample in B's beats
 
 
 async def test_send_heartbeat_light_payload_has_no_heavy_fields():

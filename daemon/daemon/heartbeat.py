@@ -1,4 +1,4 @@
-"""Heartbeat to the app every heartbeat_interval_sec (default 1 s, ANF-107, NFR-006).
+"""Heartbeat to the app at an adaptive interval (ANF-107, NFR-006).
 
 POST /api/device/heartbeat with Bearer device token. The payload is split:
 light beats carry only spotify_process_status and playback; the heavy fields
@@ -6,6 +6,15 @@ light beats carry only spotify_process_status and playback; the heavy fields
 on listener-address change, or when the backend answers HTTP 409 with code
 "heavy_payload_requested". State changes (playing/title/artist) trigger an
 immediate extra beat, throttled to at most one beat per 250 ms.
+
+D-502: the beat interval adapts to the state - 0.5 s while playing AND a
+waveform recording is requested, the configured heartbeat_interval_sec
+(default 1 s) while playing, 5 s when idle.
+
+D-501: after every control.get_state() with a position the loop sets the capture
+anchor (position_ms, monotonic_ts) and invalidates it on playing/track changes,
+so the capture thread can interpolate block positions without calling
+get_state() per block.
 """
 
 from __future__ import annotations
@@ -23,6 +32,10 @@ logger = logging.getLogger(__name__)
 
 HEAVY_BEAT_EVERY = 30
 MIN_IMMEDIATE_BEAT_GAP_SEC = 0.25
+# D-502: adaptive heartbeat interval - 0.5 s while playing AND a waveform recording
+# is requested, the configured heartbeat_interval_sec while playing, 5 s when idle
+HEARTBEAT_RECORDING_SEC = 0.5
+HEARTBEAT_IDLE_SEC = 5.0
 
 
 def lan_ip() -> str:
@@ -116,14 +129,14 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     send = send or send_heartbeat
     sleep = sleep or asyncio.sleep
     monotonic = monotonic or time.monotonic
-    interval = float(config.heartbeat_interval_sec)
+    configured_interval = float(config.heartbeat_interval_sec)
     last_log_ack = 0
     last_waveform_ack = -1
     last_wf_request_track: str | None = None
     wf_reset_key = None
-    poll = min(interval, MIN_IMMEDIATE_BEAT_GAP_SEC)
+    recording_active = False  # D-502: waveform_record_requested active in the last response
     beat_count = 0
-    last_sent = monotonic() - interval  # first beat goes out immediately
+    last_sent = monotonic() - configured_interval  # first beat goes out immediately
     last_key = None
     last_listener = None
     heavy_requested = False
@@ -133,6 +146,27 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
         key = (bool(playback.get("playing")), playback.get("title"), playback.get("artist"))
         track_changed = last_key is not None and key != last_key
+        if capture is not None:
+            # D-501: anchor handling - invalidate on playing/track change, then set a
+            # fresh anchor from this get_state() (position present); the capture
+            # thread interpolates block positions from it instead of calling
+            # get_state() per block
+            if track_changed:
+                capture.invalidate_anchor()
+            pos = playback.get("position_ms") if isinstance(playback, dict) else None
+            if pos is not None:
+                capture.set_anchor(pos, now)
+        # D-502: adaptive interval - 0.5 s while playing with an active recording
+        # request, the configured interval while playing (replaces the old 1 s
+        # playing stage, backwards compatible), 5 s when idle
+        playing = bool(isinstance(playback, dict) and playback.get("playing"))
+        if capture is not None and recording_active and playing:
+            interval = HEARTBEAT_RECORDING_SEC
+        elif playing:
+            interval = configured_interval
+        else:
+            interval = HEARTBEAT_IDLE_SEC
+        poll = min(interval, MIN_IMMEDIATE_BEAT_GAP_SEC)
         if capture is not None and track_changed and wf_reset_key != key:
             # D-480: the old waveform_ack is a block index of the PREVIOUS track (e.g.
             # its last block 1800) - with it, samples_since(ack) would never deliver the
@@ -171,6 +205,7 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                         last_waveform_ack = max(last_waveform_ack, result["waveform_ack"])
                         capture.ack(result["waveform_ack"])  # D-471: confirmed -> delete locally
                     if "waveform_record_requested" in result:
+                        recording_active = True  # D-502: drives the 0.5 s beat interval
                         req = result["waveform_record_requested"]
                         req_track = req.get("spotify_track_id") if isinstance(req, dict) else None
                         # D-497: the request carries the recording mode; only in mode
@@ -193,6 +228,7 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                         capture.set_requested(True)
                         capture.ensure_started()
                     else:
+                        recording_active = False
                         capture.set_requested(False)
                 last_sent = monotonic()
                 last_key = key

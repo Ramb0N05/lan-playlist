@@ -154,9 +154,17 @@ class StubCapture:
         self.loopback_available = True
         self.playback = None
         self.targets = None  # not yet set
+        self.anchors = []  # D-501: (position_ms, ts) set_anchor calls
+        self.invalidated = 0  # D-501: invalidate_anchor call count
 
     def sync_playback(self, playback):
         self.playback = playback
+
+    def set_anchor(self, position_ms, monotonic_ts=None):
+        self.anchors.append((position_ms, monotonic_ts))
+
+    def invalidate_anchor(self):
+        self.invalidated += 1
 
     def set_requested(self, requested):
         self.requested = requested
@@ -362,35 +370,56 @@ def test_linux_missing_tools_stay_no_loopback(monkeypatch, caplog):
     assert any("no-loopback" in r.getMessage() for r in caplog.records)
 
 
-def test_linux_run_ingests_via_progress_ms_seek_and_no_double_bucket(monkeypatch):
+def test_linux_run_uses_anchor_interpolation_and_never_calls_get_state(monkeypatch):
+    # D-501: the capture loop must not call control.get_state() per block (slow MPRIS
+    # chain) - block indices come from the heartbeat-set anchor via interpolation
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     blocks = _pcm_block(0.8) + _pcm_block(0.4) + _pcm_block(0.1)  # three 100 ms blocks
-    proc = _FakeProc(blocks)
+
+    class _Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+
+    class _ClockBytesIO(io.BytesIO):
+        def read(self, n=-1):
+            clock.t += 0.1  # one 100 ms block of wall time per read
+            return super().read(n)
+
+    proc = _FakeProc.__new__(_FakeProc)
+    proc.stdout = _ClockBytesIO(blocks)
+    proc.terminated = False
+    proc.killed = False
     factory_calls = []
 
     def factory(cmd, **kwargs):
         factory_calls.append(cmd)
         return proc
 
-    positions = iter([500, 100, 500])  # third block seeks back to block 5
-
     class _Ctrl:
         def get_state(self):
-            return {"playing": True, "title": "T", "position_ms": next(positions)}
+            raise AssertionError("capture loop must not call get_state() per block (D-501)")
 
-    cap = WaveformCapture(control=_Ctrl(), process_factory=factory)
+    cap = WaveformCapture(control=_Ctrl(), process_factory=factory, monotonic=clock.monotonic)
     cap.set_requested(True)
     cap.sync_playback({"playing": True, "title": "T", "position_ms": 500})
+    cap.set_anchor(500, clock.t)  # heartbeat set the anchor before the first record request
     cap._run()  # ingests 3 blocks, the 4th read hits EOF -> stream-ended warning, run returns
     cmd = factory_calls[0]
     assert cmd[0] == "parecord"
     assert "--raw" in cmd and "--format=s16le" in cmd and "--rate=44100" in cmd and "--channels=2" in cmd  # D-484: stereo
     assert any(a.startswith("--device=") for a in cmd)
     samples = cap.samples_since(-1)
-    assert [s[0] for s in samples] == [1, 5]  # block index mapped via progress_ms, never the wall clock
-    assert samples[0][1] == [pytest.approx(0.4, abs=1e-3), pytest.approx(0.4, abs=1e-3)]  # block 1 from the second block
-    assert samples[1][1] == [pytest.approx(0.8, abs=1e-3), pytest.approx(0.8, abs=1e-3)]  # block 5; the seek back did NOT overwrite it
+    # anchor (500 ms, t=0); block read completing at t=0.1 -> interp 500+100-50 = 550 -> idx 5
+    # t=0.2 -> 650 -> idx 6; t=0.3 -> 750 -> idx 7 (monotonic, no gaps, no get_state call)
+    assert [s[0] for s in samples] == [5, 6, 7]
+    assert samples[0][1] == [pytest.approx(0.8, abs=1e-3), pytest.approx(0.8, abs=1e-3)]
+    assert samples[1][1] == [pytest.approx(0.4, abs=1e-3), pytest.approx(0.4, abs=1e-3)]
+    assert samples[2][1] == [pytest.approx(0.1, abs=1e-3), pytest.approx(0.1, abs=1e-3)]
     assert proc.terminated is True  # stream closed on exit
 
 
@@ -442,3 +471,186 @@ async def test_heartbeat_recording_mode_transport():
     await _drive(clock, sends, responses, cap, max_beats=3)
     # final state after beat 3: partial_refetch with [7, 8] -> targets are exactly those
     assert cap.targets == {7, 8}
+
+
+# --- D-501: anchor interpolation (heartbeat-set anchor, no get_state per block) ---
+
+
+def test_anchor_interpolation_mapping_invalidate_and_seek_snap():
+    cap = WaveformCapture(monotonic=lambda: 100.0)
+    # no anchor -> blocks discarded (defined state)
+    assert cap.block_index_for_read(100.1) is None
+    cap.set_anchor(1000, 100.0)
+    # interpolated position of the block middle = 1000 + (read_ts-100.0)*1000 - 50
+    assert cap.block_index_for_read(100.2) == 11  # (1000+200-50)/100 = 11.5 -> 11
+    assert cap.block_index_for_read(100.3) == 12  # (1000+300-50)/100 = 12.5 -> 12
+    assert cap.block_index_for_read(99.8) == 7  # (1000-200-50)/100 = 7.5 -> 7
+    # seek: new anchor deviates > 500 ms from the extrapolated position -> snap
+    cap.set_anchor(9000, 100.6)  # extrapolated would be 1000+600=1600, deviation 7400 ms
+    assert cap.block_index_for_read(100.7) == 90  # (9000+100-50)/100 = 90.5 -> 90
+    # dedup still prevents rewriting old indices after a seek back
+    cap.ingest_block_index([0.9, 0.9] * 50, 90, 2)
+    cap.set_anchor(1000, 100.8)
+    assert cap.block_index_for_read(100.9) == 10  # (1000+100-50)/100 = 10.5 -> 10
+    cap.ingest_block_index([0.1, 0.1] * 50, 10, 2)  # block 10
+    cap.set_anchor(5000, 101.0)  # seek forward again
+    assert cap.ingest_block_index([0.2, 0.2] * 50, 10, 2) is None  # old index -> no rewrite
+    cap.invalidate_anchor()
+    assert cap.block_index_for_read(101.1) is None  # invalidated -> discard
+    # invalid position values are ignored
+    cap.set_anchor("bogus", 100.0)
+    assert cap.block_index_for_read(101.0) is None
+
+
+def test_slow_quantized_get_state_keeps_full_block_coverage():
+    # D-501 acceptance: the simulated stream delivers continuous 100 ms blocks; the
+    # get_state stub is slow (250 ms) and quantizes the position to 500 ms steps, and
+    # anchors are set at the heartbeat cadence (every 0.5 s while recording, D-502).
+    # Acceptance: >= 95% of the indices 0..N are written exactly once and there is no
+    # gap inside the captured indices. The pre-fix code (get_state per block) does
+    # not pass this test - simulated inline below. Integer milliseconds keep the
+    # simulation free of float accumulation noise.
+    n_blocks = 300  # 30 s of audio, one 100 ms block per step
+    t_ms = 0
+    next_beat_ms = 0
+    cap = WaveformCapture(monotonic=lambda: t_ms / 1000.0)
+    for _i in range(n_blocks):
+        if t_ms >= next_beat_ms:
+            pos = (t_ms + 120) // 500 * 500  # position quantized to 500 ms steps
+            cap.set_anchor(pos, t_ms / 1000.0)  # heartbeat beat after its (slow) get_state
+            next_beat_ms = t_ms + 500
+        t_ms += 100  # one 100 ms block read completes
+        idx = cap.block_index_for_read(t_ms / 1000.0)
+        if idx is not None:
+            cap.ingest_block_index([0.5, 0.5] * 50, idx, 2)
+    idxs = sorted(k for k, _ in cap.samples_since(-1))
+    assert idxs and idxs == list(range(0, idxs[-1] + 1)), f"gap inside the captured indices: {idxs[:20]}..."
+    assert len(idxs) >= 0.95 * n_blocks, f"coverage too low: {len(idxs)}/{n_blocks}"
+    # contrast: the pre-fix mapping (slow quantized get_state PER BLOCK, 250 ms latency,
+    # audio read blocked meanwhile) drifts and skips indices
+    old_written = set()
+    wall_ms = 0
+    for _i in range(n_blocks):
+        wall_ms += 100  # audio block read
+        wall_ms += 250  # get_state() latency inside the same loop iteration
+        old_written.add(wall_ms // 500 * 500 // 100)
+    old_max = max(old_written)
+    old_cov = len(old_written) / (old_max + 1)
+    assert old_cov < 0.95, "pre-fix simulation must fail the acceptance (test does not discriminate)"
+
+
+async def test_heartbeat_sets_anchor_per_beat_and_invalidates_on_key_change():
+    # D-501: the heartbeat loop sets the capture anchor after every get_state with a
+    # position and invalidates it on a playing/track (key) change
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": int((clock.t - 1000) * 1000)}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 0}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback})
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 4:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert len(sends) >= 4
+    assert len(cap.anchors) >= 3, "anchor set after each beat with a position"
+    assert cap.anchors[0][0] == 0  # first beat: position 0
+    assert any(a[0] == 1000 for a in cap.anchors), "position advances with the beats"
+    assert cap.invalidated >= 1, "anchor invalidated on the track change A -> B"
+    assert cap.anchors[-1][0] == 0, "fresh anchor from the new track's first position"
+
+
+async def test_adaptive_heartbeat_interval_d502():
+    # D-502: 0.5 s while playing AND recording requested, the configured interval while
+    # playing, 5 s when idle; immediate beats on state changes stay
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+    req = {"spotify_track_id": "t1", "duration_ms": 10000}
+    responses = [{"ok": True, "waveform_record_requested": req}] * 6 + [{"ok": True}] * 10
+
+    class Ctrl:
+        def get_state(self):
+            playing = clock.t < 1004.6  # idle from 1004.6 on
+            return {"playing": playing, "title": "T", "artist": "A", "position_ms": 1000}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append(clock.t)
+        return responses[min(len(sends) - 1, len(responses) - 1)]
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), Ctrl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(20000):
+            if len(sends) >= 10:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert len(sends) >= 10, f"expected 10 beats, got {len(sends)} at {sends}"
+    gaps = [sends[i + 1] - sends[i] for i in range(len(sends) - 1)]
+    # beats 2..7: playing + recording requested -> 0.5 s
+    assert all(abs(g - 0.5) < 1e-9 for g in gaps[1:6]), f"recording beats must be 0.5 s apart: {gaps}"
+    # beat 7 -> 8: playing without recording request -> configured 1.0 s
+    assert abs(gaps[6] - 1.0) < 1e-9, f"playing beats must use the configured interval: {gaps}"
+    # last gap: idle -> 5 s (the immediate beat on the playing flip sits in between)
+    assert abs(gaps[-1] - 5.0) < 1e-9, f"idle beats must be 5 s apart: {gaps}"
+
+
+async def test_adaptive_heartbeat_configured_interval_replaces_playing_stage():
+    # D-502 backwards compatibility: a configured heartbeat_interval_sec replaces the
+    # 1 s playing stage (recording 0.5 s and idle 5 s stay fixed)
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+
+    class Cfg(FakeConfig):
+        heartbeat_interval_sec = 2.0
+
+    class Ctrl:
+        def get_state(self):
+            return {"playing": True, "title": "T", "artist": "A", "position_ms": 1000}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append(clock.t)
+        return {"ok": True}  # no recording request
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(Cfg(), Ctrl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 4:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    gaps = [sends[i + 1] - sends[i] for i in range(len(sends) - 1)]
+    assert all(abs(g - 2.0) < 1e-9 for g in gaps), f"configured interval must drive the playing stage: {gaps}"

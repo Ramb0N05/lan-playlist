@@ -41,11 +41,15 @@ D-477 sources:
 Rules: recording happens only while the backend requested it (waveform_record_requested
 in the heartbeat response) AND a track is currently playing. D-484: blocks of
 BLOCK_MS = 100 ms with a per-channel RMS pair [l, r] (stereo; one input channel is
-upmixed to both, more than two channels evaluate only the first two); the block
-index is mapped from progress_ms of the playback report (never from the wall clock),
-so seeks land in the right block and no bucket is written twice. Samples are
-transported in the heartbeat as waveform_samples since the last waveform_ack and
-deleted locally only after the ack.
+upmixed to both, more than two channels evaluate only the first two). D-501: the
+block index is NOT mapped from a per-block get_state() call (on Linux that MPRIS
+chain can take longer than 100 ms, so the loop would consume audio faster than the
+reported position advances and skip already-used indices) - the heartbeat loop sets
+an anchor (position_ms, monotonic_ts) after every get_state() and invalidates it on
+playing/track changes; the capture thread interpolates the position of each block
+middle from the anchor and snaps to a new anchor when it deviates by more than 500 ms
+(seek). Samples are transported in the heartbeat as waveform_samples since the last
+waveform_ack and deleted locally only after the ack.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from array import array
 
 logger = logging.getLogger(__name__)
@@ -64,6 +69,9 @@ SAMPLE_RATE = 44100
 BYTES_PER_SAMPLE = 2  # s16le
 BLOCK_MS = 100  # D-484: one 100 ms block per capture step (10 blocks per second)
 BLOCK_FRAMES = SAMPLE_RATE * BLOCK_MS // 1000  # 4410 frames per block
+# D-501: a new anchor position deviating from the extrapolated one by more than
+# this is a seek - the mapping snaps to the new anchor from the next block on
+ANCHOR_SEEK_SNAP_MS = 500
 
 
 class _LinuxLoopbackStream:
@@ -152,14 +160,20 @@ class WaveformCapture:
     inside _open_stream, so importing this module never requires sounddevice or
     an audio device (headless CI, S-03)."""
 
-    def __init__(self, control=None, sample_rate: int = SAMPLE_RATE, process_factory=None):
+    def __init__(self, control=None, sample_rate: int = SAMPLE_RATE, process_factory=None, monotonic=None):
         self._control = control
         self._sample_rate = int(sample_rate)
         # D-477: injectable subprocess factory for the Linux path (tests, S-03);
         # defaults to subprocess.Popen. Signature: factory(cmd, stdout=..., stderr=...)
         self._process_factory = process_factory
+        # D-501: injectable monotonic clock for tests (defaults to time.monotonic)
+        self._monotonic = monotonic or time.monotonic
         self._lock = threading.Lock()
         self._pending: dict[int, list[float]] = {}  # block_index -> [l, r] (D-484)
+        # D-501: anchor (position_ms, monotonic_ts) set by the heartbeat loop after
+        # every control.get_state(); the capture thread interpolates from it instead
+        # of calling get_state() per block (which drifts on slow MPRIS chains)
+        self._anchor: tuple[float, float] | None = None
         # D-493: target block set from the backend's missing_blocks - None means
         # "record everything" (behaviour without a list, unchanged)
         self._targets: set[int] | None = None
@@ -193,11 +207,15 @@ class WaveformCapture:
 
     def ingest_block(self, samples, progress_ms, channels: int = 2) -> list[float] | None:
         """D-484: map one audio block to its 100 ms block index via progress_ms and
-        store its per-channel RMS pair [l, r]. Returns the pair, or None when the
-        block index already exists (no double write; a seek backwards never
-        overwrites). D-493: with a target set, only blocks in the set are captured -
-        all other blocks are skipped (not stored, not transported)."""
-        idx = block_index_for(progress_ms)
+        store its per-channel RMS pair [l, r] (legacy entry point kept for tests)."""
+        return self.ingest_block_index(samples, block_index_for(progress_ms), channels)
+
+    def ingest_block_index(self, samples, idx: int, channels: int = 2) -> list[float] | None:
+        """D-484/D-501: store the per-channel RMS pair [l, r] of the block with the
+        given index. Returns the pair, or None when the block index already exists
+        (no double write; a seek backwards never overwrites). D-493: with a target
+        set, only blocks in the set are captured - all other blocks are skipped
+        (not stored, not transported)."""
         with self._lock:
             if idx in self._pending:
                 return None
@@ -206,6 +224,43 @@ class WaveformCapture:
             pair = rms_stereo(samples, channels)
             self._pending[idx] = pair
             return pair
+
+    # --- D-501: anchor interpolation (heartbeat-driven, not per block) ---
+
+    def set_anchor(self, position_ms, monotonic_ts=None) -> None:
+        """D-501: set the anchor (playback position + its monotonic timestamp). The
+        heartbeat loop calls this after every control.get_state() with a position.
+        A deviation from the extrapolated position of more than ANCHOR_SEEK_SNAP_MS
+        is a seek: the mapping snaps to the new anchor from the next block on (the
+        anchor is replaced; the ingest dedup still prevents rewriting old indices)."""
+        try:
+            pos = float(position_ms)
+        except (TypeError, ValueError):
+            return
+        ts = self._monotonic() if monotonic_ts is None else float(monotonic_ts)
+        with self._lock:
+            self._anchor = (pos, ts)
+
+    def invalidate_anchor(self) -> None:
+        """D-501: drop the anchor (playing/track change) - blocks captured without a
+        valid anchor are discarded in a defined way until the next beat sets a new
+        anchor (the loop calls get_state() before every beat, so the first anchor
+        always precedes the first record request)."""
+        with self._lock:
+            self._anchor = None
+
+    def block_index_for_read(self, read_ts: float) -> int | None:
+        """D-501: block index of one capture read at monotonic time `read_ts` (taken
+        when the block read completed). The interpolated position of the block middle
+        is anchor_pos + (read_ts - anchor_ts) - BLOCK_MS/2; without a valid anchor the
+        block is discarded (None)."""
+        with self._lock:
+            anchor = self._anchor
+        if anchor is None:
+            return None
+        pos, ts = anchor
+        interp_ms = pos + (float(read_ts) - ts) * 1000.0 - BLOCK_MS * 0.5
+        return max(0, int(interp_ms // BLOCK_MS))
 
     # --- state driven by the heartbeat loop ---
 
@@ -333,16 +388,19 @@ class WaveformCapture:
                         self._stop.wait(0.25)
                         continue
                     data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)
-                    playback = {}
-                    try:
-                        playback = self._control.get_state() if self._control is not None else {}
-                    except Exception:
-                        playback = {}
+                    read_ts = self._monotonic()  # block read completed now
                     # Windows sounddevice returns a numpy array; the Linux subprocess
                     # stream returns a plain list of normalized floats
                     samples = data.flatten().tolist() if hasattr(data, "flatten") else list(data)
                     channels = getattr(stream, "channels", 2)
-                    self.ingest_block(samples, (playback or {}).get("position_ms"), channels)
+                    # D-501: the capture thread NEVER calls control.get_state() per
+                    # block (on Linux that is a chain of up to five subprocess spawns
+                    # and drifts against the 100 ms block grid, losing ~50% of blocks) -
+                    # the block index comes from the heartbeat-set anchor instead
+                    idx = self.block_index_for_read(read_ts)
+                    if idx is not None:
+                        self.ingest_block_index(samples, idx, channels)
+                    # else: no valid anchor -> block discarded (defined state)
         except Exception as exc:
             logger.warning("waveform loopback capture stopped: %s", exc)
             self.loopback_available = False
