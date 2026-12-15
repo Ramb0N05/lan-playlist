@@ -483,6 +483,12 @@ def api_client(monkeypatch):
     monkeypatch.setenv("ADMIN_PASSWORD", "admin-password-123")
     monkeypatch.setenv("SESSION_SECRET", "test-secret")
     get_settings.cache_clear()
+    # the module-global engine may already be cached from an earlier test pointing at
+    # the default ./data/app.db - reset it so the app uses the tmp file
+    import app.db as app_db
+
+    app_db._engine = None
+    app_db._SessionLocal = None
     for suffix in ("", "-wal", "-shm"):
         _Path(f"/tmp/lan-playlist-test-wf-api.db{suffix}").unlink(missing_ok=True)
     engine = create_engine("sqlite:////tmp/lan-playlist-test-wf-api.db", connect_args={"check_same_thread": False})

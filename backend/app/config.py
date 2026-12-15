@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     # quota, otherwise the endpoint answers 403 permanently) or "daemon"
     # (loopback recording on the playback PC, D-471..D-473). Any other value
     # fails validation and aborts startup.
-    waveform_source: Literal["off", "api", "daemon"] = "api"
+    waveform_source: Literal["off", "api", "daemon"] = "daemon"  # D-490: daemon loopback is the default source
 
 
 @lru_cache

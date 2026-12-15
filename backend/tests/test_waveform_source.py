@@ -18,9 +18,10 @@ from app.config import Settings
 # --- settings validation ---
 
 
-def test_waveform_source_default_is_api(monkeypatch):
+def test_waveform_source_default_is_daemon(monkeypatch):
+    # D-490: daemon loopback recording is the default source
     monkeypatch.delenv("WAVEFORM_SOURCE", raising=False)
-    assert Settings().waveform_source == "api"
+    assert Settings().waveform_source == "daemon"
 
 
 def test_waveform_source_accepts_all_three_values(monkeypatch):
@@ -76,7 +77,7 @@ async def test_public_status_carries_waveform_source_without_event(db):
 
     res = await public_routes.public_status(db=db)
     assert res["event"] is None
-    assert res["waveform_source"] == "api"
+    assert res["waveform_source"] == "daemon"  # D-490: default
 
 
 async def test_public_status_carries_waveform_source_with_event(db, event):
@@ -84,4 +85,4 @@ async def test_public_status_carries_waveform_source_with_event(db, event):
 
     res = await public_routes.public_status(db=db)
     assert res["event"] is not None
-    assert res["waveform_source"] == "api"
+    assert res["waveform_source"] == "daemon"  # D-490: default

@@ -69,7 +69,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
   // D-453: one batched waveform request for all queue tracks (long staleTime);
   // D-470: in mode "off" no waveform fetch happens at all
-  const waveformMode = status.data?.waveform_source ?? "api";
+  const waveformMode = status.data?.waveform_source ?? "daemon"; // D-490: backend default is daemon
   const waveforms = useWaveforms(status.data?.queue?.map((q) => q.spotify_track_id) ?? [], waveformMode !== "off");
   const [copied, setCopied] = useState(false);
   // D-446/D-458: song detail dialog (queue covers + large current cover open it)

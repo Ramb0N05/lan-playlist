@@ -280,7 +280,9 @@ def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict
 
 def main() -> int:
     seed()
-    proc = start_backend()
+    # D-490: the backend default is now "daemon" - the main UI instance pins "api"
+    # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
+    proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})
     post_daemon_log()
     failures: list[str] = []
     try:

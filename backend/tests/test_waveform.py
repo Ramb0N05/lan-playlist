@@ -173,6 +173,10 @@ def test_maybe_schedule_waveform_fetch_no_loop_noop(monkeypatch):
 
 
 async def test_maybe_schedule_waveform_fetch_creates_task(monkeypatch):
+    from types import SimpleNamespace
+
+    # D-490: the api fetch gate needs mode "api" explicitly now (default is daemon)
+    monkeypatch.setattr("app.config.get_settings", lambda: SimpleNamespace(waveform_source="api"))
     monkeypatch.setattr(jobs, "_waveform_trigger_enabled", True)
     scheduled = []
 

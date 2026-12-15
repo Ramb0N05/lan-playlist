@@ -27,7 +27,7 @@ export function UserView() {
   // current-song highlight appears with the same latency as in the public queue
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   // D-453: batched waveform request for all own songs; D-470: no fetch in mode "off"
-  const waveformMode = status.data?.waveform_source ?? "api";
+  const waveformMode = status.data?.waveform_source ?? "daemon"; // D-490: backend default is daemon
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
   const progressMs = useSmoothProgress(status.data?.current ?? null);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
