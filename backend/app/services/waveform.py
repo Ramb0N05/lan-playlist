@@ -89,7 +89,7 @@ async def fetch_and_store_waveform(db: Session, spotify_client, track_id: str, t
     inside the 24 h retry lock. Quota cooldowns/throttles postpone cleanly (return
     None, no failed row). Never raises. Returns the TrackWaveform row or None."""
     from ..models import TrackWaveform
-    from ..spotify.client import QuotaActiveError, QuotaExceededError, ThrottleActiveError
+    from ..spotify.client import ForbiddenError, QuotaActiveError, QuotaExceededError, ThrottleActiveError
 
     now = now or datetime.now(timezone.utc)
     row = db.get(TrackWaveform, track_id)
@@ -108,12 +108,20 @@ async def fetch_and_store_waveform(db: Session, spotify_client, track_id: str, t
         # cooldown/throttle: postpone cleanly, do NOT mark failed (no 24 h lock)
         logger.info("waveform fetch postponed for %s (cooldown/throttle %s)", track_id, getattr(exc, "family", "?"))
         return None
+    except ForbiddenError:
+        # D-469: permanent 403 (e.g. audio-analysis without extended quota) - stored as
+        # failed with the 24 h retry lock, logged, no crash, no spam; the call itself was
+        # already counted via metrics (family audio_analysis) inside _request
+        logger.warning("waveform analysis forbidden (403) for %s - stored as failed with 24 h retry lock", track_id)
+        analysis = None
     except Exception as exc:
         logger.warning("waveform analysis fetch failed for %s: %s", track_id, exc)
         analysis = None
     segments = (analysis or {}).get("segments") or [] if isinstance(analysis, dict) else []
     buckets = compute_buckets(segments, _track_duration_ms(db, track_id, segments)) if analysis is not None else None
     status = "ok" if buckets is not None else "failed"
+    if status == "ok":
+        logger.info("waveform stored for %s (%d buckets)", track_id, len(buckets))  # D-469: success is visible in the backend log
     buckets_json = json.dumps(buckets) if buckets is not None else "[]"
     if row is None:
         row = TrackWaveform(

@@ -100,8 +100,12 @@ def maybe_schedule_waveform_fetch(spotify_track_id: str | None) -> bool:
 
 
 async def _waveform_fetch_task(spotify_track_id: str) -> None:
-    """D-453 background task: own DB session, admin token, waveform fetch+store.
-    All exceptions are caught and logged - never a crash, never blocking."""
+    """D-453/D-469 background task: own DB session, waveform fetch+store. The token comes
+    with a fallback (first "playback", then "admin" like the other scheduler jobs) so the
+    fetch really runs when the trigger fires; when neither account has a usable token the
+    skip is logged at INFO with the context. Every real attempt goes through the normal
+    _request pipeline (metrics family audio_analysis + backend log). All exceptions are
+    caught and logged - never a crash, never blocking."""
     from ..db import get_session_factory
     from ..services import waveform as waveform_svc
     from ..services.playback import get_valid_token
@@ -110,8 +114,14 @@ async def _waveform_fetch_task(spotify_track_id: str) -> None:
     db = get_session_factory()()
     try:
         client = SpotifyClient()
-        token = await get_valid_token(db, "admin", client)
+        token = await get_valid_token(db, "playback", client)
         if not token:
+            token = await get_valid_token(db, "admin", client)
+        if not token:
+            logger.info(
+                "waveform fetch skipped for %s: neither the playback nor the admin account has a usable access token",
+                spotify_track_id,
+            )
             return
         await waveform_svc.fetch_and_store_waveform(db, client, spotify_track_id, token)
         db.commit()
