@@ -834,6 +834,7 @@ def main() -> int:
             samples = []
             t0 = time.time()
             while time.time() - t0 < 4.5:
+                set_daemon_playback(True, 30000)  # keep the daemon report fresh (5 s freshness window)
                 samples.append((time.time() - t0, secs()))
                 time.sleep(0.7)
             assert len(samples) >= 4, f"not enough samples: {samples}"
@@ -845,10 +846,10 @@ def main() -> int:
                 assert samples[i][1] >= samples[i - 1][1], f"D-488: seconds went backwards: {samples}"
                 assert samples[i][1] - samples[i - 1][1] <= dt + 1.5, f"D-488: visible jump ahead: {samples}"
             # forward seek > 5 s -> snap to the new value (no multi-second ease)
-            set_daemon_playback(True, 120000)
-            deadline = time.time() + 5
+            deadline = time.time() + 9  # idle poll is 5 s (D-492, api mode) -> the seek arrives within one poll
             v = None
             while time.time() < deadline:
+                set_daemon_playback(True, 120000)  # apply the seek + keep the report fresh
                 v = secs()
                 if v >= 119:
                     break
@@ -3373,6 +3374,7 @@ def main() -> int:
                 time.sleep(2.5)  # must NOT fire again immediately (min gap 5 s, poll is 1 s)
                 calls2 = driver.execute_script("return window.__wfCalls")
                 assert calls2 - calls <= 1, f"D-493: refetch fired more often than the 5 s gate: {calls} -> {calls2}"
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)  # restore for d486
 
             check("d493-controlled-waveform-refetch", c_d493_controlled_waveform_refetch)
 

@@ -141,7 +141,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
 
   // one-shot refetch at the expected song end (or after 30 s at the latest), re-planned
   // after each refetch; based on the server position so the rAF progress tick (block 8)
-  // does not reset the timer every frame
+  // does not reset the timer every frame - deps are the primitive values + the stable
+  // refetch fn, NOT the whole query result object (its identity changes per render)
   useEffect(() => {
     if (!s?.current || !s.current.is_playing || s.current.duration_ms <= 0) return;
     const serverPos = s.current.position_ms ?? s.current.progress_ms ?? 0;
@@ -149,7 +150,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     if (remaining <= 0) return;
     const id = setTimeout(() => status.refetch(), Math.min(remaining, 30_000));
     return () => clearTimeout(id);
-  }, [s, status]);
+  }, [s?.current?.position_ms, s?.current?.progress_ms, s?.current?.is_playing, s?.current?.duration_ms, status.refetch]);
 
   const progressPct =
     s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
@@ -184,13 +185,14 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     if (st !== "growing" && st !== "partial") return;
     const blocks = cur.waveform_blocks_collected ?? 0;
     const now = Date.now();
-    if (wfGrowRef.current.blocks === -1) {
-      wfGrowRef.current = { at: now, blocks }; // first observation: just record, no fetch
-      return;
-    }
-    if (blocks > wfGrowRef.current.blocks && now - wfGrowRef.current.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
+    const ref = wfGrowRef.current;
+    if (blocks > ref.blocks && now - ref.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
       wfGrowRef.current = { at: now, blocks };
       queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+    } else if (blocks !== ref.blocks) {
+      // track growth even inside the 5 s gate so the next gate check compares against
+      // the latest block count
+      wfGrowRef.current = { at: ref.at, blocks };
     }
   }, [s?.current, waveformMode, queryClient]);
 

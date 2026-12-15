@@ -53,13 +53,12 @@ export function UserView() {
     if (st !== "growing" && st !== "partial") return;
     const blocks = cur.waveform_blocks_collected ?? 0;
     const now = Date.now();
-    if (wfGrowRef.current.blocks === -1) {
-      wfGrowRef.current = { at: now, blocks };
-      return;
-    }
-    if (blocks > wfGrowRef.current.blocks && now - wfGrowRef.current.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
+    const ref = wfGrowRef.current;
+    if (blocks > ref.blocks && now - ref.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
       wfGrowRef.current = { at: now, blocks };
       queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+    } else if (blocks !== ref.blocks) {
+      wfGrowRef.current = { at: ref.at, blocks };
     }
   }, [status.data?.current, waveformMode, queryClient]);
   useEffect(() => {
