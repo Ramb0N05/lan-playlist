@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
@@ -20,6 +21,34 @@ router = APIRouter(prefix="/api/device", tags=["device"])
 # D-508: a repeat of the same song (same title/artist/playing key) whose position
 # jumps back by more than this is a new play - the play frontier resets
 REPEAT_JUMP_BACK_MS = 5000
+
+# D-521: last measured transport delay per device (ms), computed from the heartbeat's
+# position_ts/rtt_ms/offset_ms and delivered in the SSE position event + status
+_last_latency_ms: dict[int, float] = {}
+
+
+def last_latency_ms() -> float | None:
+    """D-521: the most recently measured heartbeat transport delay (None before the first)."""
+    return next(reversed(_last_latency_ms.values())) if _last_latency_ms else None
+
+
+def _compute_latency_ms(position_ts, rtt_ms, offset_ms, received_at) -> float | None:
+    """D-521: transport delay of one beat in ms - the daemon's position observation
+    timestamp (its wall clock, corrected by the measured clock offset) to this handler's
+    receive time, minus half the RTT. Clamped to 0..5000 ms."""
+    try:
+        pos_ts = float(position_ts)
+    except (TypeError, ValueError):
+        return None
+    received_ts = received_at.timestamp()
+    try:
+        offset = float(offset_ms or 0.0) / 1000.0
+        rtt = float(rtt_ms or 0.0) / 2.0
+    except (TypeError, ValueError):
+        offset, rtt = 0.0, 0.0
+    latency = (received_ts - (pos_ts + offset)) * 1000.0 - rtt
+    return max(0.0, min(5000.0, latency))
+
 
 # D-497: in-memory per-play recording sessions, keyed (event_id, spotify_track_id).
 # A session opens when a matched track starts playing (song change to playing) and
@@ -63,6 +92,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         raise HTTPException(401, {"error": {"code": "bad_token", "message": "Device-Token ungültig (ANF-080)"}})
     if "playback" not in payload:
         raise HTTPException(422, {"error": {"code": "missing_playback", "message": "Heartbeat ohne playback-Feld (leichtes Payload muss playback enthalten)"}})
+    received_at = datetime.now(timezone.utc)
     device.last_seen = utcnow_iso()
     device.spotify_process_status = payload.get("spotify_process_status")
     if payload.get("daemon_version"):
@@ -81,6 +111,15 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     hb_track_key = payload.pop("track_key", None)
     hb_track_mode = payload.pop("track_mode", None)
     hb_bpm = payload.pop("bpm", None)
+    # D-521: latency measurement fields (position observation timestamp + previous beat's
+    # RTT/clock offset) - popped like the samples, used for the per-beat transport delay
+    hb_position_ts = payload.pop("position_ts", None)
+    hb_rtt_ms = payload.pop("rtt_ms", None)
+    hb_offset_ms = payload.pop("offset_ms", None)
+    # D-521: per-beat transport delay -> SSE position event + status latency_ms
+    latency_ms = _compute_latency_ms(hb_position_ts, hb_rtt_ms, hb_offset_ms, received_at)
+    if latency_ms is not None:
+        _last_latency_ms[device.id] = latency_ms
     # keep-last-known: heavy fields missing from a light beat keep their last values
     previous: dict = {}
     if device.last_report_json:
@@ -243,6 +282,9 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             # patch its position into the previous song's current object)
             "spotify_track_id": hb_song.spotify_track_id if hb_song is not None else None,
             "song_id": hb_song.id if hb_song is not None else None,
+            # D-521: measured transport delay of this beat - the frontend replaces the
+            # fixed lead with the smoothed value (EWMA, clamp 0..3000 ms)
+            "latency_ms": _last_latency_ms.get(device.id),
         })
         if wf_delta is not None:
             live_hub.publish("blocks", wf_delta)

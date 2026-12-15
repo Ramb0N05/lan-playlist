@@ -29,6 +29,7 @@ export interface PublicStatus {
     waveform_live?: Record<string, [number, number]>; // D-484: daemon mode, 100 ms slot -> [l, r] RMS values (0..1)
     waveform_bpm?: number | null; // D-499: daemon mode, live BPM of the current song (recorded parts so far)
     waveform_key?: { key: number; mode: number } | null; // D-515: daemon mode, tonality of the current song
+    latency_ms?: number | null; // D-521: measured transport delay of the last heartbeat beat
   } | null;
   queue: {
     position: number;

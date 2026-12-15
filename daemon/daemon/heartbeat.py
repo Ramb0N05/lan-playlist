@@ -78,7 +78,7 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
     D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
@@ -104,6 +104,16 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
             payload["track_mode"] = int(analysis["track_mode"])
         if analysis.get("bpm") is not None:
             payload["bpm"] = float(analysis["bpm"])
+    # D-521: latency measurement - position_ts is the daemon wall clock right AFTER
+    # control.get_state() returned (the position observation time); rtt_ms/offset_ms
+    # come from the previous beat's response (server_time) and let the backend compute
+    # the transport delay per beat
+    if position_ts is not None:
+        payload["position_ts"] = float(position_ts)
+    if rtt_ms is not None:
+        payload["rtt_ms"] = float(rtt_ms)
+    if offset_ms is not None:
+        payload["offset_ms"] = float(offset_ms)
     if include_heavy:
         audio_devices = _safe(devices.list_devices, [])
         payload["listener_address"] = f"{lan_ip()}:{config.listener_port}"
@@ -125,8 +135,11 @@ async def send_heartbeat(
     waveform_samples: list | None = None,
     loopback_available: bool | None = None,
     analysis: dict | None = None,
+    position_ts: float | None = None,
+    rtt_ms: float | None = None,
+    offset_ms: float | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available, analysis)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available, analysis, position_ts, rtt_ms, offset_ms)
     client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
     response = await client.post(
         f"{config.app_url}/api/device/heartbeat",
@@ -168,10 +181,16 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     last_key = None
     last_listener = None
     heavy_requested = False
+    # D-521: latency measurement state - wall-clock timestamp of the last get_state()
+    # (position observation) is sent with the beat; RTT + clock offset from the previous
+    # beat's response (server_time) ride along on the next beat
+    last_rtt_ms: float | None = None
+    last_offset_ms: float | None = None
     while True:
         now = monotonic()
         status = get_status()
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
+        position_ts = time.time()  # D-521: position observed right after get_state()
         key = (bool(playback.get("playing")), playback.get("title"), playback.get("artist"))
         track_changed = last_key is not None and key != last_key
         if capture is not None:
@@ -228,10 +247,26 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                         wf_kwargs["analysis"] = capture.analysis()
                     if include_heavy:
                         wf_kwargs["loopback_available"] = capture.loopback_available
+                # D-521: send the position observation timestamp + the previous beat's
+                # RTT/clock offset so the backend can compute the per-beat transport delay
+                sent_ts = time.time()
+                lat_kwargs = {"position_ts": position_ts, "rtt_ms": last_rtt_ms, "offset_ms": last_offset_ms}
                 if log_entries is not None:
-                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, log_entries=log_entries, **wf_kwargs)
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, log_entries=log_entries, **lat_kwargs, **wf_kwargs)
                 else:
-                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, **wf_kwargs)
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, **lat_kwargs, **wf_kwargs)
+                # D-521: RTT of this beat + clock offset (server_time vs daemon clock at
+                # the response midpoint) - carried by the NEXT beat
+                last_rtt_ms = (time.time() - sent_ts) * 1000.0
+                server_time = result.get("server_time") if isinstance(result, dict) else None
+                if server_time:
+                    try:
+                        from datetime import datetime
+
+                        srv = datetime.fromisoformat(str(server_time).replace("Z", "+00:00")).timestamp()
+                        last_offset_ms = (srv - (sent_ts + last_rtt_ms / 2000.0)) * 1000.0
+                    except Exception:
+                        pass
                 err_code = (result.get("error") or {}).get("code") if isinstance(result, dict) else None
                 heavy_requested = err_code == "heavy_payload_requested"
                 if log_buffer is not None and isinstance(result, dict) and isinstance(result.get("log_ack"), int):

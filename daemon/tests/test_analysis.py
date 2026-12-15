@@ -178,3 +178,73 @@ def test_build_payload_carries_only_evaluated_analysis_values():
     # no analysis -> no fields
     payload = build_payload(_Cfg(), _Control(), None, "running", False, analysis=None)
     assert "track_key" not in payload and "bpm" not in payload
+
+
+# --- D-521: latency measurement transport (position_ts + rtt/offset from server_time) ---
+
+
+def test_d521_heartbeat_carries_position_ts_and_previous_beat_rtt_offset():
+    import asyncio
+    import time
+    from datetime import datetime, timezone
+
+    from daemon.heartbeat import heartbeat_loop
+
+    class Cfg:
+        app_url = "http://x"
+        device_token = "t"
+        listener_port = 9753
+        heartbeat_interval_sec = 0.05
+
+    class Ctrl:
+        def get_state(self):
+            return {"playing": True, "title": "t", "artist": "a", "position_ms": 1000}
+
+    class Dev:
+        def list_devices(self):
+            return []
+
+    sends = []
+    # simulate a backend clock 120 ms ahead of the daemon clock (offset must be corrected)
+    skew = 0.120
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kw):
+        sends.append(kw)
+        server_time = datetime.fromtimestamp(time.time() + skew, tz=timezone.utc).isoformat()
+        return {"ok": True, "server_time": server_time}
+
+    class Clock:
+        def __init__(self):
+            self.t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+        async def sleep(self, s):
+            self.t += s
+            await asyncio.sleep(0)  # yield so the driver task can run
+
+    clock = Clock()
+
+    async def run():
+        task = asyncio.ensure_future(heartbeat_loop(Cfg(), Ctrl(), Dev(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic))
+        for _ in range(20000):
+            if len(sends) >= 3:
+                break
+            await asyncio.sleep(0)
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+    asyncio.run(run())
+    assert len(sends) >= 3
+    # every beat carries the position observation timestamp (wall clock after get_state)
+    assert all("position_ts" in s and s["position_ts"] > 0 for s in sends)
+    # the first beat has no previous RTT/offset; later beats carry both
+    assert "rtt_ms" not in sends[0] or sends[0].get("rtt_ms") is None
+    assert sends[1].get("rtt_ms") is not None and sends[1]["rtt_ms"] >= 0
+    # the offset corrects the simulated +120 ms backend clock skew (tolerance for RTT/2)
+    off = sends[1].get("offset_ms")
+    assert off is not None and abs(off - 120.0) < 60.0, f"D-521: offset must correct the skew: {off}"

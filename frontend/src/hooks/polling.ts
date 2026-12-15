@@ -44,6 +44,7 @@ export interface ProgressSource {
   is_playing: boolean;
   duration_ms: number;
   waveform_blocks_collected?: number | null; // D-498: daemon mode, confirmed 100 ms blocks of the current song
+  latency_ms?: number | null; // D-521: measured transport delay of the last beat (replaces the fixed lead)
 }
 
 // D-498/D-503: lower bound for the displayed position from the newest waveform info -
@@ -55,17 +56,38 @@ export function waveformFloorMs(track: ProgressSource | null | undefined): numbe
   return Math.max(0, blocks) * WAVEFORM_BLOCK_MS;
 }
 
-// D-510: the displayed position leads the server position by a constant so the
-// progress between SSE events / polls looks continuous; every SSE position event
-// resyncs the base (new position_ms + observed_at), so the lead never accumulates
+// D-510/D-521: the displayed position leads the server position so the progress between
+// SSE events / polls looks continuous; every SSE position event resyncs the base
+// (new position_ms + observed_at), so the lead never accumulates. D-521: instead of the
+// fixed POSITION_LEAD_MS the MEASURED end-to-end latency is used (EWMA-smoothed, clamped
+// to 0..3000 ms); POSITION_LEAD_MS is only the initial value until the first measurement
 export const POSITION_LEAD_MS = 500;
+export const LATENCY_CLAMP_MIN_MS = 0;
+export const LATENCY_CLAMP_MAX_MS = 3_000;
+// EWMA weight of a new latency measurement (updated with every SSE beat, so well below
+// the 5 s freshness requirement)
+const LATENCY_EWMA_ALPHA = 0.3;
 
-// displayed position = server position + lead + elapsed time since the client received
-// the response (client receive time avoids clock skew); frozen while paused,
+let measuredLatencyMs: number | null = null;
+
+export function noteMeasuredLatencyMs(ms: number): void {
+  if (!Number.isFinite(ms)) return;
+  const clamped = Math.min(LATENCY_CLAMP_MAX_MS, Math.max(LATENCY_CLAMP_MIN_MS, ms));
+  measuredLatencyMs = measuredLatencyMs === null ? clamped : measuredLatencyMs + LATENCY_EWMA_ALPHA * (clamped - measuredLatencyMs);
+  // test hook (ui_dom_check d521): the currently effective lead
+  (window as unknown as { __latencyLeadMs?: number }).__latencyLeadMs = currentPositionLeadMs();
+}
+
+export function currentPositionLeadMs(): number {
+  return measuredLatencyMs ?? POSITION_LEAD_MS;
+}
+
+// displayed position = server position + measured lead + elapsed time since the client
+// received the response (client receive time avoids clock skew); frozen while paused,
 // clamped to the song duration
 export function computeDisplayedMs(current: ProgressSource, receivedAt: number, now: number): number {
   const base = current.position_ms ?? current.progress_ms ?? 0;
-  let value = current.is_playing ? base + POSITION_LEAD_MS + (now - receivedAt) : base;
+  let value = current.is_playing ? base + currentPositionLeadMs() + (now - receivedAt) : base;
   if (current.duration_ms > 0) value = Math.min(value, current.duration_ms);
   return Math.max(0, value);
 }
@@ -131,11 +153,23 @@ export function useTrackProgress(track: ProgressSource | null | undefined): numb
     return () => clearInterval(id);
   }, [track, receivedAtRef]);
 
+  // D-521: a status poll answer can carry the measured latency too (fallback without SSE)
+  useEffect(() => {
+    if (typeof track?.latency_ms === "number") noteMeasuredLatencyMs(track.latency_ms);
+  }, [track?.latency_ms]);
+
   return displayedMs;
 }
 
 export function usePlaybackProgress(status: PublicStatus | undefined): number {
   return useTrackProgress(status?.current ?? null);
+}
+
+// D-521: shared latency note for the rAF-based smooth progress hook as well
+function useNoteLatency(track: ProgressSource | null | undefined) {
+  useEffect(() => {
+    if (typeof track?.latency_ms === "number") noteMeasuredLatencyMs(track.latency_ms);
+  }, [track?.latency_ms]);
 }
 
 // block 8 + D-488: frame-accurate local progress via requestAnimationFrame - the fill
@@ -172,6 +206,8 @@ export function useSmoothProgress(track: ProgressSource | null | undefined): num
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [track, receivedAtRef]);
+
+  useNoteLatency(track); // D-521: poll answers can carry the measured latency too
 
   return displayedMs;
 }

@@ -1160,3 +1160,42 @@ def test_d517_full_song_heartbeat_samples_complete_waveform_stable_across_reload
     assert len(r1["waveforms"][song.spotify_track_id]) == n_blocks
     assert sum(1 for v in r1["waveforms"][song.spotify_track_id] if v is not None) == n_blocks
     assert r2["waveforms"][song.spotify_track_id] == r1["waveforms"][song.spotify_track_id]
+
+
+def test_d521_heartbeat_latency_ms_flows_to_sse_position_and_status(db, event, song, device, monkeypatch):
+    """D-521: the heartbeat's position_ts/rtt_ms/offset_ms produce a per-beat transport
+    delay (latency_ms) that is published with the SSE position event and exposed in the
+    public status current block."""
+    import asyncio as _asyncio
+    import time as _time
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    device_routes._last_latency_ms.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    beat = _beat(PLAYING)
+    # position observed 350 ms ago (daemon clock), RTT 40 ms, no clock offset
+    beat["position_ts"] = _time.time() - 0.350
+    beat["rtt_ms"] = 40.0
+    beat["offset_ms"] = 0.0
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    pos = next(d for e, d in events if e == "position")
+    assert pos["latency_ms"] is not None
+    # expected: ~350 ms one-way minus half RTT (20 ms) -> ~330 ms, clamped >= 0
+    assert 250 <= pos["latency_ms"] <= 420, pos["latency_ms"]
+    assert "position_ts" not in json.loads(device.last_report_json)  # popped, not stored in the report
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["latency_ms"] is not None and abs(res["current"]["latency_ms"] - pos["latency_ms"]) < 1
+    # no latency fields -> no latency_ms anywhere (backward compatible)
+    device_routes._last_latency_ms.clear()
+    events.clear()
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 4000}), db=db, x_device_token="tok")
+    db.commit()
+    pos2 = next(d for e, d in events if e == "position")
+    assert pos2["latency_ms"] is None
+    device_routes._wf_sessions.clear()
+    device_routes._last_latency_ms.clear()

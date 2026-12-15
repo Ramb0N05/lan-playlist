@@ -8,6 +8,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PublicStatus } from "../api/types";
+import { noteMeasuredLatencyMs } from "./polling";
 
 let sseFallback = false;
 
@@ -41,6 +42,7 @@ export function useStatusStream(enabled: boolean) {
     const parse = (ev: Event) => JSON.parse((ev as MessageEvent).data);
     es.addEventListener("snapshot", (ev) => {
       const d = parse(ev);
+      if (typeof d.latency_ms === "number") noteMeasuredLatencyMs(d.latency_ms); // D-521
       applyCurrent({
         position_ms: d.position_ms,
         progress_ms: d.position_ms,
@@ -57,6 +59,9 @@ export function useStatusStream(enabled: boolean) {
     });
     es.addEventListener("position", (ev) => {
       const d = parse(ev);
+      // D-521: the measured transport delay of the beat replaces the fixed lead
+      // (EWMA-smoothed, clamp 0..3000 ms in noteMeasuredLatencyMs)
+      if (typeof d.latency_ms === "number") noteMeasuredLatencyMs(d.latency_ms);
       // D-509: apply only when the event's track identity matches the current song;
       // a stale event (song already changed) must not patch its position into the old
       // current object - refetch the status instead so the identity catches up

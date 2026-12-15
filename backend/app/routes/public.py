@@ -83,6 +83,7 @@ async def public_status(db: Session = Depends(get_db)):
     from ..services.playback import backfill_audio_features, backfill_cover_300, backfill_cover_urls, build_current_playback_state
 
     playback_state = build_current_playback_state(db)
+    from ..routes import device as _device_routes  # D-521: last_latency_ms for current.latency_ms
     # B4: lazy backfill of cover_url_300 for cache rows still NULL (one get_track per
     # affected track, quota/throttle-aware, mocked in tests); afterwards read the caches
     await backfill_cover_300(db, [s.spotify_track_id for s in songs] + [playback_state.get("track_id")])
@@ -133,6 +134,7 @@ async def public_status(db: Session = Depends(get_db)):
             "is_playing": playback_state["is_playing"],
             "paused": playback_state["paused"],
             "observed_at": playback_state["observed_at"],
+            "latency_ms": _device_routes.last_latency_ms(),  # D-521: measured transport delay of the last beat
             "source": playback_state["source"],
             "track_id": track_id,
             "cover_url": (covers.get(track_id) if track_id else None) or playback_state["cover_url"],
@@ -248,6 +250,7 @@ def _live_snapshot(db: Session) -> dict:
         "position_ms": state.get("position_ms"),
         "is_playing": bool(state.get("is_playing")),
         "observed_at": state.get("observed_at"),
+        "latency_ms": _device_routes.last_latency_ms(),  # D-521
         "track_id": state.get("track_id"),
         # D-509: track identity, same fields the position events carry
         "spotify_track_id": state.get("track_id"),

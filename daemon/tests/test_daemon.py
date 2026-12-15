@@ -486,7 +486,7 @@ class ScriptedControl:
 async def _drive_loop(clock, sends, cfg, control, max_beats, max_steps=10000):
     from daemon.heartbeat import heartbeat_loop
 
-    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None):
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
         sends.append({"t": clock.t, "include_heavy": include_heavy, "playback": playback})
         return {"ok": True}
 
@@ -568,7 +568,7 @@ async def test_heavy_beat_requested_via_409(monkeypatch):
     sends = []
     calls = {"n": 0}
 
-    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None):
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
         calls["n"] += 1
         sends.append({"t": clock.t, "include_heavy": include_heavy})
         if calls["n"] == 1:
@@ -1934,7 +1934,7 @@ async def test_heartbeat_loop_sends_log_delta_and_applies_ack():
         sends = []
         acks = iter([2, 2, 2, 2, 2])
 
-        async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, log_entries=None):
+        async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, log_entries=None, **kwargs):
             sends.append({"t": clock.t, "log": log_entries})
             return {"ok": True, "log_ack": next(acks)}
 

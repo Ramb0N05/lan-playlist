@@ -3667,6 +3667,51 @@ def main() -> int:
 
             check("d510-position-lead-resync", c_d510_position_lead_resyncs_on_sse)
 
+            def c_d521_measured_latency_replaces_fixed_lead():
+                # D-521: the fixed POSITION_LEAD_MS (500) is replaced by the measured,
+                # smoothed transport delay - a heartbeat with position_ts ~400 ms in the
+                # past (RTT 20 ms, no offset) must pull window.__latencyLeadMs to ~380 ms
+                # (EWMA from the first measurement, clamped 0..3000), and the display stays
+                # monotonic across SSE beats
+                import time as _t
+
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000})
+                driver.get(daemon_url)
+                time.sleep(1.5)
+
+                def secs():
+                    t = text_of("current-progress")
+                    head = t.split(" von ")[0]
+                    m, s = head.split(":")
+                    return int(m) * 60 + int(s)
+
+                samples = []
+                for _ in range(4):
+                    httpx.post(
+                        f"{daemon_url}/api/device/heartbeat",
+                        json={
+                            "spotify_process_status": "running",
+                            "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000},
+                            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                            "default_device": "d1",
+                            "position_ts": _t.time() - 0.400,
+                            "rtt_ms": 20.0,
+                            "offset_ms": 0.0,
+                        },
+                        headers={"X-Device-Token": "tok"},
+                        timeout=5,
+                    )
+                    time.sleep(0.6)
+                    samples.append(secs())
+                lead = driver.execute_script("return window.__latencyLeadMs ?? null;")
+                assert lead is not None, "D-521: measured lead must be set after SSE beats with latency_ms"
+                assert 250 <= lead <= 500, f"D-521: lead must reflect the ~380 ms measurement, not the fixed 500: {lead}"
+                assert all(v >= 30 for v in samples), f"D-521: display below the server base: {samples}"
+                assert all(b >= a for a, b in zip(samples, samples[1:])), f"D-521: backwards jump across SSE beats: {samples}"
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d521-measured-latency-lead", c_d521_measured_latency_replaces_fixed_lead)
+
             def c_d493_controlled_waveform_refetch():
                 # D-493: while t1 records (growing), growing block counts trigger a
                 # controlled waveforms refetch (at most every 5 s, not per 1 s poll) without reload
