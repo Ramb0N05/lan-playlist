@@ -3313,7 +3313,7 @@ def main() -> int:
                     "const svg = el ? el.querySelector('svg') : null;"
                     "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
                     "return {cls: el ? el.className : null, n: rects.length, vb: svg ? svg.getAttribute('viewBox') : null,"
-                    " lastRight: rects.length ? Number(rects[rects.length-1].getAttribute('x')) + 1 : null,"
+                    " lastRight: rects.length ? Number(rects[rects.length-1].getAttribute('x')) + Number(rects[rects.length-1].getAttribute('width')) : null,"
                     " title: el ? el.getAttribute('title') : null};"
                 )
 
@@ -3402,7 +3402,7 @@ def main() -> int:
                         "const last = rects[rects.length-1];"
                         "const vb = w.getAttribute('viewBox').split(' ').map(Number);"
                         "const fillPct = bar ? parseFloat(bar.style.width) : null;"
-                        "const lastRightFrac = (Number(last.getAttribute('x')) + 1) / vb[2] * 100;"
+                        "const lastRightFrac = (Number(last.getAttribute('x')) + Number(last.getAttribute('width'))) / vb[2] * 100;"
                         "return {fillPct, lastRightFrac};"
                     )
                     if geo["fillPct"] is not None and abs(geo["fillPct"] - geo["lastRightFrac"]) < 1.5:
@@ -3435,7 +3435,7 @@ def main() -> int:
                 assert stats and "waveform-active" in (stats["cls"] or ""), f"D-481: partial recording must render active: {stats}"
                 assert stats["n"] == 3000, f"D-504: 1500 raw blocks (300..1799) x 2 halves = 3000 bars expected after reload: {stats}"
                 assert stats["vb"] == "0 0 1800 100", f"D-504: viewBox stays ceil(180000/100) = 1800 raw blocks: {stats}"
-                assert stats["firstX"] == 300, f"D-481/D-504: first bar must sit at raw block x=300 (300 leading 100 ms gaps), got {stats['firstX']}"
+                assert abs(stats["firstX"] - 300.04) < 0.01, f"D-481/D-504/D-520: first bar must sit at raw block x=300 plus half gap (300.04), got {stats['firstX']}"
                 set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)  # pulse every 7 blocks -> ~86 BPM (D-505)  # restore
 
             check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
@@ -3481,6 +3481,41 @@ def main() -> int:
                     assert abs(got - exp) < 0.51, f"D-504: block {b} must render its own normalized value: got {got}, expected {exp}"
 
             check("d504-daemon-raw-blocks-channel-sync", c_d504_daemon_raw_blocks_and_channel_sync)
+
+            def c_d520_bar_gap_and_contrast():
+                # D-520: hair-thin constant gap between bars in BOTH render paths - bar i
+                # spans [i + g/2, i + 1 - g/2] with g = 0.08 viewBox units (x = i + 0.04,
+                # width = 0.92), so the wave reads as a nearly continuous curve; and the
+                # waveform contrast is raised to 40..60% opacity in every design while the
+                # text stays readable (waveform stays z-0 behind the text)
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                geo = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                    "const svg = el.querySelector('svg');"
+                    "const rects = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
+                    "const r0 = rects[0], r1 = rects[1];"
+                    "const gaps = [];"
+                    "for (let i = 1; i < Math.min(rects.length, 50); i++) {"
+                    "  const a = rects[i-1], b = rects[i];"
+                    "  gaps.push(Number(b.getAttribute('x')) - (Number(a.getAttribute('x')) + Number(a.getAttribute('width'))));"
+                    "}"
+                    "const op = parseFloat(getComputedStyle(el).opacity);"
+                    "const z = getComputedStyle(el).zIndex;"
+                    "return {x0: Number(r0.getAttribute('x')), w0: Number(r0.getAttribute('width')),"
+                    " gapMin: Math.min(...gaps), gapMax: Math.max(...gaps), opacity: op, z: z, n: rects.length};"
+                )
+                assert geo["n"] > 100, f"D-520: expected many bars: {geo}"
+                assert abs(geo["x0"] - 0.04) < 0.001 and abs(geo["w0"] - 0.92) < 0.001, f"D-520: bar 0 must span [0.04, 0.96]: {geo}"
+                assert abs(geo["gapMin"] - 0.08) < 0.001 and abs(geo["gapMax"] - 0.08) < 0.001, f"D-520: constant 0.08 gap between all bars: {geo}"
+                assert 0.4 <= geo["opacity"] <= 0.6, f"D-520: waveform opacity must be 40..60%: {geo}"
+                assert geo["z"] == "0", f"D-520: waveform stays z-0 behind the text: {geo}"
+                # the path render variant (beyond WAVEFORM_SVG_NODE_BUDGET) computes the
+                # same [i + g/2, i + 1 - g/2] span from WAVEFORM_BAR_GAP in QueueSongCard.tsx
+
+            check("d520-bar-gap-and-contrast", c_d520_bar_gap_and_contrast)
 
             def c_d506_status_poll_5s_with_sse():
                 # D-506: daemon mode with a growing recording (t1) -> live data arrives via

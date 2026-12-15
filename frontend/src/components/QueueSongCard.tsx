@@ -11,6 +11,11 @@ import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/
 // switch to path rendering (one path per channel half, same look, same testids)
 export const WAVEFORM_SVG_NODE_BUDGET = 50_000;
 
+// D-520: constant hair-thin gap between neighbouring bars, in viewBox units - bar i
+// covers [i + GAP/2, i + 1 - GAP/2], so the wave reads as a nearly continuous curve
+// (no grid impression, no sub-pixel artifact gaps) in both render paths
+export const WAVEFORM_BAR_GAP = 0.08;
+
 // Subtle waveform as a background over the whole card area (inset-0, behind the text,
 // low opacity - readability of the text is preserved). D-485: without data nothing
 // is rendered at all (no placeholder - the card looks exactly like mode "off"); with data
@@ -35,6 +40,7 @@ export function WaveformBackground({
   // per block (same geometry: bar i spans x i..i+1, top half anchored at the midline
   // growing up, bottom half growing down)
   if (values.length * 2 > WAVEFORM_SVG_NODE_BUDGET) {
+    const g2 = WAVEFORM_BAR_GAP / 2;
     let topD = "";
     let bottomD = "";
     for (let i = 0; i < values.length; i++) {
@@ -42,14 +48,19 @@ export function WaveformBackground({
       if (v === null || v === undefined) continue; // D-481: gap renders no bar
       const hl = Math.max(0.5, (v[0] * 50) / 255);
       const hr = Math.max(0.5, (v[1] * 50) / 255);
-      topD += `M${i} 50L${i} ${50 - hl}L${i + 1} ${50 - hl}L${i + 1} 50Z`;
-      bottomD += `M${i} 50L${i} ${50 + hr}L${i + 1} ${50 + hr}L${i + 1} 50Z`;
+      // D-520: bar i spans [i + g/2, i + 1 - g/2] - hair-thin constant gap, same in both paths
+      const x0 = i + g2;
+      const x1 = i + 1 - g2;
+      topD += `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`;
+      bottomD += `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`;
     }
     return (
       <span
         aria-hidden="true"
         data-testid={testId}
-        className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-25"
+        // D-520: contrast raised from opacity-25 to opacity-50 (40..60%) so the wave is
+        // clearly visible in every design; still z-0 behind the text, text colors unchanged
+        className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50"
       >
         <svg viewBox={`0 0 ${viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
           <path className="waveform-bar waveform-bar-top" d={topD} fill="currentColor" />
@@ -58,11 +69,13 @@ export function WaveformBackground({
       </span>
     );
   }
+  const g2 = WAVEFORM_BAR_GAP / 2;
   return (
     <span
       aria-hidden="true"
       data-testid={testId}
-      className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-25"
+      // D-520: opacity-50 (40..60%) - clearly visible in every design, still behind the text
+      className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50"
     >
       <svg viewBox={`0 0 ${viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
         {values.map((v, i) => {
@@ -74,8 +87,9 @@ export function WaveformBackground({
           const hr = Math.max(0.5, (v[1] * 50) / 255);
           return (
             <g key={i}>
-              <rect className="waveform-bar waveform-bar-top" x={i} y={50 - hl} width={1} height={hl} fill="currentColor" />
-              <rect className="waveform-bar waveform-bar-bottom" x={i} y={50} width={1} height={hr} fill="currentColor" />
+              {/* D-520: x = i + g/2, width = 1 - g -> hair-thin constant gap between bars */}
+              <rect className="waveform-bar waveform-bar-top" x={i + g2} y={50 - hl} width={1 - WAVEFORM_BAR_GAP} height={hl} fill="currentColor" />
+              <rect className="waveform-bar waveform-bar-bottom" x={i + g2} y={50} width={1 - WAVEFORM_BAR_GAP} height={hr} fill="currentColor" />
             </g>
           );
         })}
