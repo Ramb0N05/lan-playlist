@@ -257,6 +257,18 @@ def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict
         cwd=BACKEND_DIR, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
+    # drain the pipe continuously: uvicorn logs every request, and a full pipe would block
+    # the backend mid-run (with the 3 s status poll, D-482, that happens much sooner)
+    import threading
+
+    def _drain():
+        try:
+            for _line in proc.stdout:
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_drain, daemon=True).start()
     for _ in range(60):
         try:
             if httpx.get(f"{base}/api/public/status", timeout=1).status_code == 200:
