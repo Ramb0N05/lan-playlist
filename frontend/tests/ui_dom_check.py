@@ -95,8 +95,9 @@ def seed(db_path: Path | None = None) -> None:
     # MOD-387: privileged second row (assign button) + cache rows so the covers render
     db.add(Song(event_id=event.id, spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2))
     # B4: seeded 300px variants so the lazy backfill has nothing to do (no Spotify call in UI tests, S-03)
-    db.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/t1", cover_url_300="http://img/t1-300", fetched_at=to_iso(now)))
-    db.add(TrackCache(spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, cover_url="http://img/t2", cover_url_300="http://img/t2-300", fetched_at=to_iso(now)))
+    # D-513: seeded cover_urls too (all album images) - the large cover picks the 640px source
+    db.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, cover_url="http://img/t1", cover_url_300="http://img/t1-300", cover_urls=_json.dumps([{"url": "http://img/t1-640", "width": 640, "height": 640}, {"url": "http://img/t1-300", "width": 300, "height": 300}, {"url": "http://img/t1", "width": 64, "height": 64}]), fetched_at=to_iso(now)))
+    db.add(TrackCache(spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, cover_url="http://img/t2", cover_url_300="http://img/t2-300", cover_urls=_json.dumps([{"url": "http://img/t2-640", "width": 640, "height": 640}, {"url": "http://img/t2-300", "width": 300, "height": 300}, {"url": "http://img/t2", "width": 64, "height": 64}]), fetched_at=to_iso(now)))
     # D-453: seeded waveform for t1 only (300 buckets); t2 gets the placeholder
     db.add(TrackWaveform(spotify_track_id="t1", buckets=_json.dumps([(i * 7) % 256 for i in range(300)]), status="ok", last_attempt_at=to_iso(now), created_at=to_iso(now)))
     # B6 + E2: play history so the charts have entries; daemon-confirmed seconds make
@@ -433,6 +434,9 @@ def main() -> int:
             )
             assert abs(brect["width"] - brect["height"]) < 0.6, f"current-cover-large not square: {brect}"
             assert brect["width"] > 50, f"current-cover-large collapsed: {brect}"
+            # D-513: the large cover uses the 640px source (smallest > 300 px)
+            big_src = driver.execute_script("return document.querySelector(\"[data-testid='current-cover-large'] img, [data-testid='current-cover-large']\").getAttribute('src');")
+            assert big_src == "http://img/t1-640", f"D-513: current-cover-large must use the 640px source: {big_src!r}"
             assert abs(box["w"] - box["h"]) < 0.6, f"cover box not square: {box}"
             # B7: side = min(card inner height, 300px) - capped at 300x300
             assert abs(box["h"] - min(box["cardH"] - 32, 300)) < 2, f"cover height must equal min(cardH-32, 300): {box}"

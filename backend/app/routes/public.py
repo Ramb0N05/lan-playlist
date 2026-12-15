@@ -80,16 +80,21 @@ async def public_status(db: Session = Depends(get_db)):
     watchdog_raw = db.get(AppSetting, "watchdog_last")
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
     # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
-    from ..services.playback import backfill_cover_300, build_current_playback_state
+    from ..services.playback import backfill_cover_300, backfill_cover_urls, build_current_playback_state
 
     playback_state = build_current_playback_state(db)
     # B4: lazy backfill of cover_url_300 for cache rows still NULL (one get_track per
     # affected track, quota/throttle-aware, mocked in tests); afterwards read the caches
     await backfill_cover_300(db, [s.spotify_track_id for s in songs] + [playback_state.get("track_id")])
+    # D-513: same lazy backfill for cover_urls (all album images, source of the large cover)
+    await backfill_cover_urls(db, [s.spotify_track_id for s in songs] + [playback_state.get("track_id")])
     # MOD-383: full cache map for covers and the DB-only display fallback
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
     covers = {tid: c.cover_url for tid, c in caches.items()}
     covers_300 = {tid: c.cover_url_300 for tid, c in caches.items()}
+    from ..services.playlist import large_cover_url
+
+    covers_large = {tid: large_cover_url(c) for tid, c in caches.items()}
     from ..services.playback import compute_queue_state
 
     current = None
@@ -127,6 +132,7 @@ async def public_status(db: Session = Depends(get_db)):
             "track_id": track_id,
             "cover_url": (covers.get(track_id) if track_id else None) or playback_state["cover_url"],
             "cover_url_300": (covers_300.get(track_id) if track_id else None) or playback_state.get("cover_url_300"),  # block 6
+            "cover_url_large": (covers_large.get(track_id) if track_id else None) or playback_state.get("cover_url_large"),  # D-513
             "queue_state": compute_queue_state(db, playback_state, watchdog),  # MOD-364: identical classification as monitoring
         }
         # D-472/D-484: live waveform fields for the current song (mode "daemon" only) -
@@ -167,6 +173,7 @@ async def public_status(db: Session = Depends(get_db)):
             "added_at": s.added_at,  # B1: timestamp of the add, shown on the public queue
             "cover_url": covers.get(s.spotify_track_id),
             "cover_url_300": covers_300.get(s.spotify_track_id),  # D-458: 300px variant for the detail dialog cover
+            "cover_url_large": covers_large.get(s.spotify_track_id),  # D-513: large source (smallest > 300 px) for the large covers
         })
     from ..version import get_version
 

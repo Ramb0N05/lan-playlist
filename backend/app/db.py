@@ -75,6 +75,9 @@ def _migrate(engine) -> None:
         tc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
         if "cover_url_300" not in tc_cols:
             conn.execute(text("ALTER TABLE track_cache ADD COLUMN cover_url_300 TEXT"))
+        # D-513: all album images as JSON on track_cache (large-cover selection source)
+        if "cover_urls" not in tc_cols:
+            conn.execute(text("ALTER TABLE track_cache ADD COLUMN cover_urls TEXT"))
         # D-500: version of the reporting daemon on the device row
         pd_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(playback_devices)"))]
         if "daemon_version" not in pd_cols:

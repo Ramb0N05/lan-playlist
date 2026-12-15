@@ -95,6 +95,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     song_id?: number | null;
     cover_url?: string | null;
     cover_url_300?: string | null;
+    cover_url_large?: string | null;
   }) => {
     // D-458: plays/partial-plays/last_plays/eta are fetched by the dialog itself from
     // /api/public/songs/{song_id}/play-info (no more charts position match)
@@ -113,6 +114,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       spotify_track_id: q.spotify_track_id ?? null,
       cover_url: q.cover_url ?? null,
       cover_url_300: q.cover_url_300 ?? null,
+      cover_url_large: q.cover_url_large ?? null,
     });
   };
 
@@ -136,6 +138,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
         song_id: s.current.song_id,
         cover_url: s.current.cover_url,
         cover_url_300: s.current.cover_url_300,
+        cover_url_large: s.current.cover_url_large ?? null,
       }
     );
   };
@@ -329,10 +332,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 </div>
               )}
             </div>
-            {s.current && (s.current.cover_url_300 || s.current.cover_url) && (
+            {s.current && (s.current.cover_url_large || s.current.cover_url_300 || s.current.cover_url) && (
               // C3/C11: large square cover (300x300 source preferred); no placeholder without a song
               // D-446: clicking it opens the song detail dialog
-              <SquareCover src={s.current.cover_url_300 || s.current.cover_url || ""} testId="current-cover-large" onClick={openCurrentDetail} />
+              <SquareCover src={s.current.cover_url_large || s.current.cover_url_300 || s.current.cover_url || ""} testId="current-cover-large" onClick={openCurrentDetail} />
             )}
           </div>
         ) : (

@@ -486,11 +486,15 @@ def test_public_status_backfills_cover_300_and_serves_300_variant(client, mdb, m
     monkeypatch.setattr(pb, "get_valid_token", fake_token)
     monkeypatch.setattr("app.spotify.client.SpotifyClient", FakeSpotifyClient)
     pub = client.get("/api/public/status").json()
-    assert calls["n"] == 1  # one lazy get_track during the status read
+    # D-513: the status read lazily backfills cover_url_300 AND cover_urls - two
+    # get_track calls for the row that is NULL in both (no >300 image -> large = largest)
+    assert calls["n"] == 2
     assert pub["current"]["cover_url_300"] == "http://img/t1-300"
+    assert pub["current"]["cover_url_large"] == "http://img/t1-300"  # fallback: largest available
     pub2 = client.get("/api/public/status").json()
-    assert calls["n"] == 1  # second read served from the cache, no repeated API call
+    assert calls["n"] == 2  # second read served from the cache, no repeated API call
     assert pub2["current"]["cover_url_300"] == "http://img/t1-300"
+    assert pub2["current"]["cover_url_large"] == "http://img/t1-300"
 
 
 # --- MOD-354/MOD-355: monitoring current_track duration_ms + in_queue ---
@@ -788,3 +792,124 @@ def test_monitoring_shuffle_loop_nulls_without_any_source(client, mdb):
     sl = client.get("/api/admin/playback/status").json()["shuffle_loop"]
     assert sl["web_api"] == {"shuffle": None, "loop": None}
     assert sl["daemon"] == {"shuffle": None, "loop": None}
+
+
+# --- D-513: cover_urls (all album images) + large-cover selection (> 300 px) ---
+
+
+def test_d513_pick_cover_large_selection():
+    from app.services.playlist import large_cover_url, parse_cover_urls, pick_cover_large, serialize_cover_urls
+
+    images = [{"url": "u640", "width": 640, "height": 640}, {"url": "u300", "width": 300, "height": 300}, {"url": "u64", "width": 64, "height": 64}]
+    # smallest source with width > 300 (usually 640x640)
+    assert pick_cover_large(images) == "u640"
+    assert pick_cover_large([{"url": "u640", "width": 640}, {"url": "u600", "width": 600}]) == "u600"
+    # fallback: largest available when nothing is > 300
+    assert pick_cover_large([{"url": "u300", "width": 300}, {"url": "u64", "width": 64}]) == "u300"
+    assert pick_cover_large([]) is None
+    assert pick_cover_large([{"url": "u?", "width": None}]) == "u?"
+    # serialize/parse roundtrip, entries without url dropped
+    raw = serialize_cover_urls(images + [{"width": 10}])
+    assert parse_cover_urls(raw) == images
+    assert serialize_cover_urls([]) is None
+    assert parse_cover_urls(None) == []
+    assert parse_cover_urls("{broken") == []
+
+    class Row:
+        cover_urls = serialize_cover_urls(images)
+
+    assert large_cover_url(Row()) == "u640"
+    assert large_cover_url(None) is None
+
+
+def test_d513_migrate_adds_cover_urls_column_idempotent():
+    from sqlalchemy import create_engine, text
+
+    from app.db import _migrate
+    from app.models import TrackCache  # noqa: F401  (register tables)
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    # simulate an old track_cache table without cover_urls
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE track_cache DROP COLUMN cover_urls"))
+    _migrate(engine)
+    with engine.connect() as conn:
+        cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
+    assert "cover_urls" in cols
+    _migrate(engine)  # second run must be a no-op
+    with engine.connect() as conn:
+        cols2 = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
+    assert cols2 == cols
+
+
+def test_d513_backfill_cover_urls_fills_null_rows_exactly_once(mdb, monkeypatch):
+    import asyncio
+
+    from app.models import TrackCache
+    from app.services import playback as pb
+
+    mdb.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=1000,
+                      cover_url="http://img/t1-64", cover_url_300="http://img/t1-300", cover_urls=None,
+                      fetched_at=to_iso(datetime.now(timezone.utc))))
+    mdb.commit()
+    calls = {"n": 0}
+
+    class FakeSpotifyClient:
+        async def get_track(self, track_id, token):
+            calls["n"] += 1
+            return {"id": track_id, "name": "Testlied", "artists": [{"name": "K\u00fcnstler"}], "duration_ms": 1000,
+                    "album": {"images": [{"url": "http://img/t1-640", "width": 640}, {"url": "http://img/t1-300", "width": 300}, {"url": "http://img/t1-64", "width": 64}]}}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(pb, "get_valid_token", fake_token)
+    monkeypatch.setattr("app.spotify.client.SpotifyClient", FakeSpotifyClient)
+    asyncio.run(pb.backfill_cover_urls(mdb, ["t1"]))
+    assert calls["n"] == 1  # exactly one get_track per affected track (no bulk refetch storm)
+    row = mdb.get(TrackCache, "t1")
+    assert row.cover_urls is not None and "t1-640" in row.cover_urls
+    asyncio.run(pb.backfill_cover_urls(mdb, ["t1"]))  # filled now -> no second call
+    assert calls["n"] == 1
+    asyncio.run(pb.backfill_cover_urls(mdb, []))  # empty input: no-op, never raises
+    assert calls["n"] == 1
+
+
+def test_d513_public_status_serves_cover_url_large(client, mdb, monkeypatch):
+    import asyncio
+
+    from app.models import Song, TrackCache
+    from app.services import playback as pb
+    from app.services.playlist import serialize_cover_urls
+
+    now = to_iso(datetime.now(timezone.utc))
+    images = [{"url": "http://img/t1-640", "width": 640}, {"url": "http://img/t1-300", "width": 300}, {"url": "http://img/t1-64", "width": 64}]
+    mdb.add(Song(event_id=1, spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000, added_by_user_id=None, added_at=now, position_in_playlist=1))
+    mdb.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000,
+                      cover_url="http://img/t1-64", cover_url_300="http://img/t1-300", cover_urls=serialize_cover_urls(images), fetched_at=now))
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({"current_track": "t1", "progress_ms": 5, "warnings": []})))
+    mdb.commit()
+    pub = client.get("/api/public/status").json()
+    # D-513: current and queue carry the large source (smallest > 300 px = 640x640)
+    assert pub["current"]["cover_url_large"] == "http://img/t1-640"
+    assert pub["queue"][0]["cover_url_large"] == "http://img/t1-640"
+    assert pub["current"]["cover_url_300"] == "http://img/t1-300"
+
+
+def test_d513_monitoring_current_track_cover_url_large(client, mdb):
+    from app.models import TrackCache
+    from app.services.playlist import serialize_cover_urls
+
+    now = datetime.now(timezone.utc)
+    images = [{"url": "http://img/t1-640", "width": 640}, {"url": "http://img/t1-300", "width": 300}]
+    _seed_song(mdb)
+    mdb.add(TrackCache(spotify_track_id="t1", title="Testlied", artist="K\u00fcnstler", duration_ms=200000,
+                       cover_url="http://img/t1-64", cover_url_300="http://img/t1-300", cover_urls=serialize_cover_urls(images),
+                       fetched_at=to_iso(now)))
+    _seed_device(mdb, {"playing": True, "title": "Testlied", "artist": "K\u00fcnstler", "position_ms": 1000, "duration_ms": 200000}, age_sec=1)
+    mdb.commit()
+    _login_admin(client)
+    ct = client.get("/api/admin/playback/status").json()["current_track"]
+    assert ct["cover_url_large"] == "http://img/t1-640"
+    assert ct["cover_url_300"] == "http://img/t1-300"

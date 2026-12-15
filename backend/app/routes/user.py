@@ -10,7 +10,7 @@ from ..auth.dependencies import require_any_user
 from ..db import get_db
 from ..models import Event, EventConfig, Song, User, display_name_of
 from ..services import budget
-from ..services.playlist import PlaylistError, add_song, remove_song_async, resolve_track_id
+from ..services.playlist import PlaylistError, add_song, large_cover_url, remove_song_async, resolve_track_id
 from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api/me", tags=["me"])
@@ -67,6 +67,7 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
                 "removable": not song_played(db, s),
                 "cover_url": caches[s.spotify_track_id].cover_url if s.spotify_track_id in caches else None,
                 "cover_url_300": caches[s.spotify_track_id].cover_url_300 if s.spotify_track_id in caches else None,  # D-458
+                "cover_url_large": large_cover_url(caches[s.spotify_track_id]) if s.spotify_track_id in caches else None,  # D-513
                 "added_at": s.added_at,  # E6: timestamp shown on the queue-style cards
                 "spotify_track_id": s.spotify_track_id,  # D-453: waveform lookup key
                 # D-458: user/role fields for the detail dialog badge logic

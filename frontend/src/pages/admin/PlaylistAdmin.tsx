@@ -55,7 +55,7 @@ export function PlaylistAdmin() {
       privileged: s.privileged,
       added_at: s.added_at,
       spotify_track_id: s.spotify_track_id,
-      cover_url: s.cover_url_300 || s.cover_url,
+      cover_url: s.cover_url_large || s.cover_url_300 || s.cover_url,
     });
   };
 

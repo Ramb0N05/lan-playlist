@@ -57,7 +57,7 @@ export function MonitoringAdmin() {
       privileged: !!t.privileged,
       added_at: null,
       spotify_track_id: t.id,
-      cover_url: t.cover_url_300 || t.cover_url,
+      cover_url: t.cover_url_large || t.cover_url_300 || t.cover_url,
     });
   };
   const [newDeviceName, setNewDeviceName] = useState("");
@@ -299,10 +299,10 @@ export function MonitoringAdmin() {
             <div className="text-emerald-400">Keine Abweichungen.</div>
           )}
         </div>
-        {m?.current_track?.title && (m.current_track.cover_url_300 || m.current_track.cover_url) && (
+        {m?.current_track?.title && (m.current_track.cover_url_large || m.current_track.cover_url_300 || m.current_track.cover_url) && (
           // C3/C11: large square cover (300x300 source preferred); no placeholder without a song
           // D-458: clicking it opens the song detail dialog
-          <SquareCover src={m.current_track.cover_url_300 || m.current_track.cover_url || ""} testId="monitoring-cover-large" onClick={openCurrentDetail} />
+          <SquareCover src={m.current_track.cover_url_large || m.current_track.cover_url_300 || m.current_track.cover_url || ""} testId="monitoring-cover-large" onClick={openCurrentDetail} />
         )}
         </div>
       </Card>

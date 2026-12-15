@@ -46,6 +46,50 @@ def pick_cover_300(images: list) -> str | None:
     return best_url
 
 
+def serialize_cover_urls(images: list) -> str | None:
+    """D-513: store ALL available album images as a JSON list [{url, width, height}]
+    on TrackCache.cover_urls (the source for the large-cover selection)."""
+    entries = []
+    for img in images or []:
+        url = img.get("url")
+        if not url:
+            continue
+        entries.append({"url": url, "width": img.get("width") or 0, "height": img.get("height") or 0})
+    if not entries:
+        return None
+    return json.dumps(entries, ensure_ascii=False)
+
+
+def parse_cover_urls(raw: str | None) -> list:
+    """D-513: parse TrackCache.cover_urls back into a list (never raises)."""
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def pick_cover_large(images: list) -> str | None:
+    """D-513: large-cover selection - the SMALLEST source with width > 300 (usually
+    640x640), fallback the largest available source."""
+    usable = [img for img in images or [] if img.get("url")]
+    if not usable:
+        return None
+    over = [img for img in usable if (img.get("width") or 0) > 300]
+    if over:
+        return min(over, key=lambda img: img.get("width") or 0)["url"]
+    return max(usable, key=lambda img: img.get("width") or 0)["url"]
+
+
+def large_cover_url(cache) -> str | None:
+    """D-513: large cover of a TrackCache row - selection over the stored cover_urls list."""
+    if cache is None:
+        return None
+    return pick_cover_large(parse_cover_urls(cache.cover_urls))
+
+
 async def get_track_metadata(db: Session, spotify_client, track_id: str, admin_token: str) -> TrackCache:
     """Return cached track metadata or fetch it once via GET /v1/tracks/{id} (ANF-032)."""
     cached = db.get(TrackCache, track_id)
@@ -62,6 +106,7 @@ async def get_track_metadata(db: Session, spotify_client, track_id: str, admin_t
         duration_ms=data["duration_ms"],
         cover_url=cover,
         cover_url_300=pick_cover_300(images),
+        cover_urls=serialize_cover_urls(images),  # D-513: all album images for the large-cover selection
         fetched_at=utcnow_iso(),
     )
     db.add(entry)
@@ -515,6 +560,7 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
                     duration_ms=track.get("duration_ms", 0),
                     cover_url=images[-1]["url"] if images else None,
                     cover_url_300=pick_cover_300(images),
+                    cover_urls=serialize_cover_urls(images),  # D-513: all album images
                     fetched_at=utcnow_iso(),
                 ))
                 # MOD-383: flush so the Song-creation loop below sees the new cache row

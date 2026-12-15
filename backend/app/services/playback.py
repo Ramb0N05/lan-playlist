@@ -403,6 +403,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
         if track_id and watchdog.get("current_track") == track_id:
             cover_url = cover_url or watchdog.get("current_cover_url")
             cover_url_300 = cover_url_300 or watchdog.get("current_cover_url_300")
+        from .playlist import large_cover_url
         return {
             "track_id": track_id,
             "title": title,
@@ -412,6 +413,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             "added_by_user_id": song.added_by_user_id if song else None,
             "cover_url": cover_url,
             "cover_url_300": cover_url_300,  # block 6 + D-449 fallback
+            "cover_url_large": large_cover_url(cache),  # D-513: smallest source > 300 px (usually 640x640)
             "song_id": song.id if song else None,  # MOD-385: matched Song row for the queue highlight
             "position_ms": daemon_playback.get("position_ms"),
             "is_playing": bool(daemon_playback.get("playing")),
@@ -427,6 +429,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
     cache = db.get(TrackCache, track_id) if track_id else None
     cover_url = (resolved["cover_url"] if resolved else None) or (cache.cover_url if cache else None) or watchdog.get("current_cover_url")
     cover_url_300 = (resolved.get("cover_url_300") if resolved else None) or (cache.cover_url_300 if cache else None) or watchdog.get("current_cover_url_300")
+    from .playlist import large_cover_url
     return {
         "track_id": track_id if resolved else None,
         "title": resolved["title"] if resolved else None,
@@ -436,6 +439,7 @@ def build_current_playback_state(db: Session, now=None) -> dict:
         "added_by_user_id": resolved["added_by_user_id"] if resolved else None,
         "cover_url": cover_url,
         "cover_url_300": cover_url_300,  # block 6 + D-449 fallback
+        "cover_url_large": large_cover_url(cache),  # D-513
         "song_id": resolved["song_id"] if resolved else None,  # MOD-385: from resolve_track_db
         "position_ms": watchdog.get("progress_ms", 0),
         "is_playing": bool(watchdog.get("playing")),
@@ -483,6 +487,39 @@ async def backfill_cover_300(db: Session, track_ids) -> None:
             db.commit()
 
 
+async def backfill_cover_urls(db: Session, track_ids) -> None:
+    """D-513: lazy backfill of TrackCache.cover_urls (all album images as JSON) for rows
+    that are still NULL - same pattern as the B4 backfill_cover_300: per affected track
+    exactly one get_track, quota-/throttle-aware via SpotifyClient, stop on the first
+    blocked/failed call so there is no bulk refetch storm; never raises."""
+    from ..models import TrackCache
+
+    ids = [t for t in dict.fromkeys(track_ids) if t]
+    if not ids:
+        return
+    rows = db.execute(
+        select(TrackCache).where(TrackCache.spotify_track_id.in_(ids), TrackCache.cover_urls.is_(None))
+    ).scalars().all()
+    if not rows:
+        return
+    token = await get_valid_token(db, "admin")
+    if not token:
+        return
+    from ..spotify.client import SpotifyClient
+    from .playlist import serialize_cover_urls
+
+    client = SpotifyClient()
+    for row in rows:
+        try:
+            data = await client.get_track(row.spotify_track_id, token)
+        except Exception:
+            return  # quota/throttle/network failure: stop, the next read retries
+        raw = serialize_cover_urls((data.get("album") or {}).get("images") or [])
+        if raw:
+            row.cover_urls = raw
+            db.commit()
+
+
 async def resolve_current_track(db: Session, track_id: str | None) -> dict | None:
     """Resolve a track id to display metadata, identical for monitoring and public status.
 
@@ -512,7 +549,7 @@ async def resolve_current_track(db: Session, track_id: str | None) -> dict | Non
 
                 data = await SpotifyClient().get_track(track_id, token)
                 images = (data.get("album") or {}).get("images") or []
-                from .playlist import pick_cover_300
+                from .playlist import pick_cover_300, serialize_cover_urls
 
                 cache = TrackCache(
                     spotify_track_id=track_id,
@@ -521,6 +558,7 @@ async def resolve_current_track(db: Session, track_id: str | None) -> dict | Non
                     duration_ms=data.get("duration_ms", 0),
                     cover_url=images[-1]["url"] if images else None,
                     cover_url_300=pick_cover_300(images),
+                    cover_urls=serialize_cover_urls(images),  # D-513: all album images
                     fetched_at=utcnow_iso(),
                 )
                 db.add(cache)
@@ -704,6 +742,7 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
             "added_by": users.get(state["added_by_user_id"]) if state["added_by_user_id"] else None,  # MOD-365: display name like the public page
             "cover_url": state["cover_url"],  # block 6: large cover on the monitoring card
             "cover_url_300": state.get("cover_url_300"),  # block 6
+            "cover_url_large": state.get("cover_url_large"),  # D-513: large source for the monitoring cover
             # D-458: fields for the song detail dialog (DB-only, additive)
             "song_id": state["song_id"],
             "position": state["position"],

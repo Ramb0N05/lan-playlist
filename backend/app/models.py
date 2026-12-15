@@ -221,6 +221,7 @@ class TrackCache(Base):
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     cover_url: Mapped[str | None] = mapped_column(String, nullable=True)
     cover_url_300: Mapped[str | None] = mapped_column(String, nullable=True)  # block 6: ~300px variant for the large covers
+    cover_urls: Mapped[str | None] = mapped_column(String, nullable=True)  # D-513: JSON list of all album images [{url, width, height}]
     fetched_at: Mapped[str] = mapped_column(String, nullable=False)
 
 

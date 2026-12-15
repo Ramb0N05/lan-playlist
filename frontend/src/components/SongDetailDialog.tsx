@@ -33,6 +33,7 @@ export interface SongDetail {
   spotify_track_id: string | null;
   cover_url?: string | null;
   cover_url_300?: string | null;
+  cover_url_large?: string | null; // D-513
 }
 
 interface PlayInfo {
@@ -45,7 +46,8 @@ interface PlayInfo {
 export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const trackUrl = song.spotify_track_id ? `https://open.spotify.com/track/${song.spotify_track_id}` : null;
-  const cover = song.cover_url_300 || song.cover_url || null;
+  // D-513: large source first (smallest > 300 px), fallback cover_url_300 -> cover_url
+  const cover = song.cover_url_large || song.cover_url_300 || song.cover_url || null;
   // D-458: play stats come from the DB-only play-info endpoint (replaces the charts
   // position match of D-446); without a song_id the query stays disabled and the
   // play infos render as "-"

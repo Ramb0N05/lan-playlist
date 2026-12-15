@@ -74,11 +74,12 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
         default_role_name = "user"
     playlist_info = _get_playlist_meta(db, event.id) or {"name": None, "public": None, "total_tracks": None}
     # B4: lazy backfill of cover_url_300 for cache rows still NULL before reading the covers
-    from ..services.playback import backfill_cover_300
+    from ..services.playback import backfill_cover_300, backfill_cover_urls
 
     await backfill_cover_300(db, [s.spotify_track_id for s in songs])
+    await backfill_cover_urls(db, [s.spotify_track_id for s in songs])  # D-513: all album images for the large cover
     # MOD-383: covers from the TrackCache + DB-only display fallback (same as public queue)
-    from ..services.playlist import song_display_fields
+    from ..services.playlist import large_cover_url, song_display_fields
 
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
     song_rows = []
@@ -96,6 +97,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
             "spotify_track_id": s.spotify_track_id,  # D-458: Spotify link in the detail dialog
             "cover_url": cache.cover_url if cache else None,
             "cover_url_300": cache.cover_url_300 if cache else None,  # B4: ~300px variant, frontend falls back to cover_url
+            "cover_url_large": large_cover_url(cache),  # D-513: large source (smallest > 300 px)
         })
     return {
         "playlist_id": event.active_playlist_id,

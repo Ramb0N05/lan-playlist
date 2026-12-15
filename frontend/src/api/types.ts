@@ -22,6 +22,7 @@ export interface PublicStatus {
     track_id: string | null;
     cover_url: string | null;
     cover_url_300: string | null; // block 6: ~300px variant for the large cover
+    cover_url_large?: string | null; // D-513: large source (smallest > 300 px, usually 640x640)
     queue_state: "ok" | "foreign_playlist" | "manual_queue" | "unknown";
     waveform_recording_status?: "growing" | "complete" | "partial" | "invalidated" | null; // D-472/D-487: daemon mode, live recording state of the current song
     waveform_blocks_collected?: number; // D-484: daemon mode, confirmed 100 ms blocks so far
@@ -42,6 +43,7 @@ export interface PublicStatus {
     added_at: string; // B1: ISO timestamp of the add, shown in queue line 3
     cover_url: string | null;
     cover_url_300?: string | null; // D-458: 300px variant for the detail dialog cover
+    cover_url_large?: string | null; // D-513: large source for the large covers
   }[];
   total_duration_ms: number;
   next_reset_ts: string | null;
@@ -72,7 +74,7 @@ export interface MeOverview {
   gaming_done: boolean;
   bonus_claimed: boolean;
   next_reset_ts: string | null;
-  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null; cover_url_300?: string | null; added_at: string | null; spotify_track_id: string; added_by?: string | null; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }[]; // E6: added_at for the queue-style cards; D-453: waveform key; D-458: detail-dialog fields
+  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null; cover_url_300?: string | null; cover_url_large?: string | null; added_at: string | null; spotify_track_id: string; added_by?: string | null; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }[]; // E6: added_at for the queue-style cards; D-453: waveform key; D-458: detail-dialog fields
 }
 
 export interface Me {
@@ -99,6 +101,7 @@ export interface AdminSong {
   duration_ms: number;
   cover_url: string | null; // MOD-387
   cover_url_300: string | null; // B4: ~300px variant, preferred for the large covers
+  cover_url_large?: string | null; // D-513: large source, preferred for the large covers
   position: number;
   added_at: string;
   added_by: string | null;
@@ -149,7 +152,7 @@ export interface MonitoringStatus {
     web_api: { shuffle: boolean | null; loop: "off" | "track" | "playlist" | null };
     daemon: { shuffle: boolean | null; loop: "off" | "track" | "playlist" | null };
   };
-  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean; queue_state?: "ok" | "foreign_playlist" | "manual_queue" | "unknown"; added_by?: string | null; cover_url?: string | null; cover_url_300?: string | null; song_id?: number | null; position?: number; privileged?: boolean; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }; // D-458: detail-dialog fields
+  current_track: { title: string | null; artist: string | null; id: string | null; source?: string | null; observed_at?: string | null; position_ms?: number | null; duration_ms?: number | null; is_playing?: boolean; in_queue?: boolean; queue_state?: "ok" | "foreign_playlist" | "manual_queue" | "unknown"; added_by?: string | null; cover_url?: string | null; cover_url_300?: string | null; cover_url_large?: string | null; song_id?: number | null; position?: number; privileged?: boolean; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }; // D-458: detail-dialog fields
   devices: {
     id: number;
     name: string;
