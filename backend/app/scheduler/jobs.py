@@ -51,6 +51,39 @@ SHUFFLE_DISABLE_RETRY_SEC = 30
 # D-453: tests disable the waveform background trigger via this flag (S-03: no real Spotify call)
 _waveform_trigger_enabled = True
 
+# D-468: desync B via expected-next-track, in-memory (process-global, keyed by event_id).
+# On every watchdog tick with a known current song the track id of the expected next song
+# is stored (position + 1, wrap to position 1; without a current song: position 1); on an
+# observed track change the new track id is compared against the stored expectation.
+_desync_b_expected: dict[int, dict] = {}  # event_id -> {"track_id": str, "position": int}
+_desync_b_prev_track: dict[int, str | None] = {}  # event_id -> track id seen on the previous tick
+
+
+def _desync_b_reset(event_id: int) -> None:
+    """D-468: drop the stored expectation - after shuffles and syncs the new song positions
+    are transmitted first, then the expectation is rebuilt from them and checked again."""
+    _desync_b_expected.pop(event_id, None)
+    _desync_b_prev_track.pop(event_id, None)
+
+
+def _expected_next_track(db: Session, event_id: int, current_position: int | None) -> dict | None:
+    """D-468: the track id expected at the next song change - the song at position + 1
+    (wrap: the last position expects position 1); without a current song: position 1."""
+    songs = db.execute(
+        select(Song).where(Song.event_id == event_id).order_by(Song.position_in_playlist, Song.id)
+    ).scalars().all()
+    if not songs:
+        return None
+    by_pos = {s.position_in_playlist: s for s in songs}
+    n_max = max(by_pos)
+    if current_position is None:
+        nxt = by_pos.get(1)
+    else:
+        nxt = by_pos.get(current_position + 1 if current_position < n_max else 1)
+    if nxt is None:
+        return None
+    return {"track_id": nxt.spotify_track_id, "position": nxt.position_in_playlist}
+
 
 def maybe_schedule_waveform_fetch(spotify_track_id: str | None) -> bool:
     """D-453: after the first PlayHistory row of a song, start a non-blocking background
@@ -356,63 +389,30 @@ def _raw_queue_state(db: Session, state: dict | None, watchdog: dict | None) -> 
     return compute_queue_state(db, pseudo, wd)
 
 
-def _lowest_unplayed_position(db: Session, event_id: int, playing_song_id: int | None = None) -> int | None:
-    """D-101/D-459 desync B: lowest position among songs without a PlayHistory row;
-    songs added after the started_at of the playing song's current PlayHistory row
-    are excluded (they cannot be the expected next song); when every song was
-    already played (or the exclusion empties the pool), the lowest position of the
-    unplayed pool / overall is used."""
-    songs = db.execute(
-        select(Song).where(Song.event_id == event_id).order_by(Song.position_in_playlist, Song.id)
-    ).scalars().all()
-    if not songs:
-        return None
-    played_ids = {
-        ph.song_id
-        for ph in db.execute(select(PlayHistory).where(PlayHistory.event_id == event_id)).scalars().all()
-    }
-    unplayed = [s for s in songs if s.id not in played_ids]
-    pool = unplayed or songs
-    if unplayed and playing_song_id is not None:
-        current_ph = db.execute(
-            select(PlayHistory)
-            .where(PlayHistory.event_id == event_id, PlayHistory.song_id == playing_song_id)
-            .order_by(PlayHistory.id.desc())
-        ).scalars().first()
-        if current_ph is not None:
-            started = parse_iso(current_ph.started_at)
-            filtered = [s for s in unplayed if parse_iso(s.added_at) <= started]
-            if filtered:
-                pool = filtered
-    return min(s.position_in_playlist for s in pool)
-
-
 async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, admin_token: str, state: dict | None, daemon_playback: dict | None, now: datetime) -> list[dict]:
-    """D-101: event-driven playlist sync decision for one watchdog tick. First
+    """D-101/D-468: event-driven playlist sync decision for one watchdog tick. First
     match wins, decided purely from DB + the already-fetched playback state:
       1. shuffle_pending marker -> resume_pending_shuffle; afterwards case 2 runs
-         once when its flag is also set.
+         once when its flag is also set. Desync-B recognition is suspended until the
+         new positions are transmitted, then rebuilt (D-468).
       2. playlist_sync_pending_{event_id} == "1" (set by every successful write)
-         -> one full reconcile, store snapshot + meta, clear the flag.
+         -> one full reconcile, store snapshot + meta, clear the flag; same suspension.
       3. event has no Song rows -> initial sync.
       4. desync A: context is the event playlist and the playing track id has no
          Song row -> full reconcile.
-      5. desync B: a track plays, context is the event playlist, shuffle inactive
-         (Web API shuffle_state == false and fresh daemon shuffle is not true),
-         and the playing track's Song position is not the lowest unplayed position
-         -> full reconcile, at most once per hour per event.
+      5. desync B (D-468): a known track plays in the event playlist context; on an
+         observed track change the new track id differs from the stored expected-next
+         track id, the song is playing and shuffle is inactive (Web API shuffle_state
+         == false and fresh daemon shuffle is not true) -> full reconcile, at most
+         once per hour per event.
     Otherwise this tick makes zero playlists-family calls.
     E7: returns warning entries for detected desyncs A and B (codes
-    playlist_desync_a / playlist_desync_b); desync B warns on every tick, also
-    while the auto-sync cooldown is still running."""
+    playlist_desync_a / playlist_desync_b)."""
     from ..services.playlist import (
-        _clear_desync_b_marker,
         _clear_sync_pending,
-        _get_desync_b_marker,
         _get_initial_sync_done,
         _get_shuffle_marker,
         _get_sync_pending,
-        _set_desync_b_marker,
         _set_initial_sync_done,
         resume_pending_shuffle,
         sync_event_playlist,
@@ -426,11 +426,13 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
             await sync_event_playlist(db, spotify_client, event, admin_token)
             _clear_sync_pending(db, event.id)
             db.commit()
+        _desync_b_reset(event.id)  # D-468: rebuild the expectation from the new positions
         return warnings
     if _get_sync_pending(db, event.id):
         await sync_event_playlist(db, spotify_client, event, admin_token)
         _clear_sync_pending(db, event.id)
         db.commit()
+        _desync_b_reset(event.id)  # D-468: positions retransmitted -> rebuild expectation
         return warnings
     song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
     if song_count == 0:
@@ -438,6 +440,7 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
             await sync_event_playlist(db, spotify_client, event, admin_token)  # initial sync, once per event
             _set_initial_sync_done(db, event.id)
             db.commit()
+        _desync_b_reset(event.id)
         return warnings
     state = state or {}
     context = state.get("context") or {}
@@ -445,7 +448,14 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
     playlist_uri = f"spotify:playlist:{event.active_playlist_id}"
     current = state.get("item") or {}
     track_id = current.get("id")
-    if context_uri == playlist_uri and track_id:
+    if context_uri == playlist_uri:
+        if not track_id:
+            # D-468: no current song -> the expected next track is the one at position 1
+            _desync_b_prev_track[event.id] = None
+            nxt = _expected_next_track(db, event.id, None)
+            if nxt is not None:
+                _desync_b_expected[event.id] = nxt
+            return warnings
         known = db.execute(
             select(Song.id).where(Song.event_id == event.id, Song.spotify_track_id == track_id)
         ).first() is not None
@@ -461,53 +471,55 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
             # E7: desync A is always surfaced as a monitoring warning
             warnings.append({"code": "playlist_desync_a", "message": "Playlist-Desync A: laufender Song nicht in der Veranstaltungs-Playlist – Auto-Sync läuft"})
             await sync_event_playlist(db, spotify_client, event, admin_token)  # desync A
+            _desync_b_reset(event.id)  # positions changed by the sync -> rebuild expectation
             return warnings
-        # desync B (order violation)
-        if not state.get("is_playing"):
-            return warnings
-        web_shuffle = state.get("shuffle_state")
-        daemon_shuffle = (daemon_playback or {}).get("shuffle")
-        if web_shuffle is not False or daemon_shuffle is True:
-            return warnings  # shuffle active: order heuristics do not apply
+        # desync B (D-468): track-change vs the stored expected-next track id
         song = db.execute(
             select(Song).where(Song.event_id == event.id, Song.spotify_track_id == track_id)
         ).scalar_one_or_none()
-        lowest = _lowest_unplayed_position(db, event.id, song.id if song else None)
-        if song is not None and lowest is not None and song.position_in_playlist != lowest:
-            base = f"Playlist-Desync B: Song an Position {song.position_in_playlist} gespielt, erwartet Position {lowest}"
-            # D-459 auto-sync gate (same classification as desync A)
-            queue_state = _raw_queue_state(db, state, _watchdog_snapshot(db))
-            if queue_state == "manual_queue":
-                warnings.append({"code": "playlist_desync_b", "message": f"{base} – Auto-Sync unterdrückt: manuelle Warteschlange erkannt"})
-                return warnings
-            if queue_state == "foreign_playlist":
-                return warnings  # no auto-sync; wrong_context warning already present
-            # D-459 debounce: the same position mismatch must persist across two
-            # consecutive ticks before an auto-sync flows
-            marker = _get_desync_b_marker(db, event.id)
-            same_mismatch = bool(marker) and marker.get("position") == song.position_in_playlist and marker.get("expected") == lowest
-            last = _get_setting(db, f"last_desync_sync_{event.id}")
-            cooldown_active = last is not None and (now - parse_iso(last)).total_seconds() < 3600
-            if not same_mismatch:
-                _set_desync_b_marker(db, event.id, {"position": song.position_in_playlist, "expected": lowest, "ts": to_iso(now)})
-                db.commit()
-            if same_mismatch and not cooldown_active:
-                _clear_desync_b_marker(db, event.id)
-                _set_setting(db, f"last_desync_sync_{event.id}", to_iso(now))
-                db.commit()
-                warnings.append({"code": "playlist_desync_b", "message": f"{base} – Auto-Sync läuft"})
-                await sync_event_playlist(db, spotify_client, event, admin_token)  # at most once per hour
-                return warnings
-            if cooldown_active:
-                # D-459: desync warning carries the expected next auto-sync time (event timezone, de-DE)
-                from zoneinfo import ZoneInfo
+        if song is not None:
+            prev = _desync_b_prev_track.get(event.id)
+            expected = _desync_b_expected.get(event.id)
+            changed = prev is not None and prev != track_id
+            web_shuffle = state.get("shuffle_state")
+            daemon_shuffle = (daemon_playback or {}).get("shuffle")
+            shuffle_active = web_shuffle is not False or daemon_shuffle is True
+            desync = bool(
+                changed
+                and expected is not None
+                and track_id != expected["track_id"]
+                and state.get("is_playing")
+                and not shuffle_active
+            )
+            if desync:
+                base = f"Playlist-Desync B: Song an Position {song.position_in_playlist} gespielt, erwartet Position {expected['position']}"
+                # D-459 auto-sync gate (same classification as desync A)
+                queue_state = _raw_queue_state(db, state, _watchdog_snapshot(db))
+                if queue_state == "manual_queue":
+                    warnings.append({"code": "playlist_desync_b", "message": f"{base} – Auto-Sync unterdrückt: manuelle Warteschlange erkannt"})
+                elif queue_state == "foreign_playlist":
+                    pass  # no auto-sync; wrong_context warning already present
+                else:
+                    last = _get_setting(db, f"last_desync_sync_{event.id}")
+                    cooldown_active = last is not None and (now - parse_iso(last)).total_seconds() < 3600
+                    if not cooldown_active:
+                        _set_setting(db, f"last_desync_sync_{event.id}", to_iso(now))
+                        db.commit()
+                        warnings.append({"code": "playlist_desync_b", "message": f"{base} – Auto-Sync läuft"})
+                        await sync_event_playlist(db, spotify_client, event, admin_token)  # at most once per hour
+                        _desync_b_reset(event.id)
+                    else:
+                        # D-459: desync warning carries the expected next auto-sync time (event timezone, de-DE)
+                        from zoneinfo import ZoneInfo
 
-                next_sync = parse_iso(last) + timedelta(seconds=3600)
-                next_local = next_sync.astimezone(ZoneInfo(event.timezone)).strftime("%H:%M")
-                warnings.append({"code": "playlist_desync_b", "message": f"{base} · nächster Auto-Sync voraussichtlich {next_local}"})
-            else:
-                # E7: desync B warns on every tick, also during the auto-sync cooldown
-                warnings.append({"code": "playlist_desync_b", "message": f"{base} – Auto-Sync prüft"})
+                        next_sync = parse_iso(last) + timedelta(seconds=3600)
+                        next_local = next_sync.astimezone(ZoneInfo(event.timezone)).strftime("%H:%M")
+                        warnings.append({"code": "playlist_desync_b", "message": f"{base} · nächster Auto-Sync voraussichtlich {next_local}"})
+            # store the expectation for the next change: position + 1, wrap to 1
+            _desync_b_prev_track[event.id] = track_id
+            nxt = _expected_next_track(db, event.id, song.position_in_playlist)
+            if nxt is not None:
+                _desync_b_expected[event.id] = nxt
     return warnings
 
 
@@ -587,8 +599,8 @@ def record_play_observation(
     One PlayHistory row per recognized playback start (track change): while the same
     track keeps playing, no new row is written (marker last_play_start_{event_id});
     when the track changes away and back, the song counts again. song_played()
-    (removal lock) and _lowest_unplayed_position (desync B) keep working unchanged,
-    both only rely on the existence of at least one row per song."""
+    (removal lock) keeps working unchanged - it only relies on the existence of at
+    least one row per song."""
     song = db.execute(
         select(Song).where(Song.event_id == event_id, Song.spotify_track_id == spotify_track_id)
     ).scalar_one_or_none()

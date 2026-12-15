@@ -25,7 +25,7 @@ os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-d459.db"
 from app.models import AppSetting, PlayHistory, PlaybackDevice, Song, SpotifyAccount, TrackCache  # noqa: E402
 from app.scheduler import jobs  # noqa: E402
 from app.services.playback import build_current_playback_state  # noqa: E402
-from app.services.playlist import _get_desync_b_marker, _set_sync_pending  # noqa: E402
+from app.services.playlist import _set_sync_pending  # noqa: E402
 from app.timeutil import to_iso  # noqa: E402
 
 
@@ -118,21 +118,10 @@ def test_desync_a_suppressed_for_manual_queue(db, event):
     assert msgs and "Auto-Sync unterdrückt: manuelle Warteschlange erkannt" in msgs[0], msgs
 
 
-def test_desync_b_suppressed_for_manual_queue(db, event):
+def test_desync_b_gate_classification_helpers(db, event):
+    # the D-459a gates (manual_queue / foreign_playlist) classify via the shared helper
     _accounts(db)
-    s1 = _song(db, event, "t1", 1, name="Bekannt")
-    _song(db, event, "t2", 2)
-    _seed_played(db, event, s1)  # lowest unplayed = 2
-    client = TickClient(items=[_item("t1"), _item("t2")])
-    # playing t1 (pos 1 != expected 2) but the raw title matches no song row? t1 IS known,
-    # so classification is ok -> sync allowed; use a track whose id is known but whose
-    # title matches nothing and is not the watchdog track: construct via unknown id but
-    # then desync A path applies. For desync B suppression we need a KNOWN song id with
-    # mismatching metadata: t1's id with a wrong title.
-    client.state = _state(event, "t1", name="Ganz anderer Titel", artist="Unbekannt")
-    # classification: track_id t1 is in the song table -> ok (rule 1 wins) -> not suppressed;
-    # to hit manual_queue for desync B the id must be unknown but then desync A fires.
-    # So desync B suppression is exercised via the shared gate helper directly:
+    _song(db, event, "t1", 1, name="Bekannt")
     from app.scheduler.jobs import _raw_queue_state
 
     wd = {"context_uri": f"spotify:playlist:{event.active_playlist_id}", "current_track": None}
@@ -141,49 +130,132 @@ def test_desync_b_suppressed_for_manual_queue(db, event):
     st_foreign = {"item": {"id": "zzz", "name": "Neu", "artists": [{"name": "X"}]}}
     wd_foreign = {"context_uri": "spotify:playlist:other", "current_track": None}
     assert _raw_queue_state(db, st_foreign, wd_foreign) == "foreign_playlist"
-    r = _tick(db, client)
-    # t1 id known -> gate passes -> debounce: first tick no sync
-    assert client.playlist_calls == 0
-    _tick(db, client)
-    assert client.playlist_calls == 1  # second consecutive mismatch -> auto-sync
 
 
-# --- 5c: expected position excludes songs added after the current play started ---
+# --- D-468: desync B via expected-next-track (in-memory), replacing the position heuristic ---
 
 
-def test_desync_b_expected_position_excludes_late_added_songs(db, event):
+def _three_songs(db, event):
     _accounts(db)
-    now = datetime.now(timezone.utc)
-    s1 = _song(db, event, "t1", 1, added_at=to_iso(now - timedelta(minutes=10)))
-    _song(db, event, "t2", 2, added_at=to_iso(now - timedelta(minutes=9)))
-    _song(db, event, "t3", 3, added_at=to_iso(now + timedelta(minutes=5)))  # added AFTER the play started
-    _seed_played(db, event, s1, started_at=to_iso(now - timedelta(minutes=5)))
-    # unplayed: t2 (pos 2), t3 (pos 3); t3 added after started_at -> excluded -> expected 2
-    assert jobs._lowest_unplayed_position(db, event.id, s1.id) == 2
-    # without the playing song context the exclusion does not apply
-    assert jobs._lowest_unplayed_position(db, event.id) == 2  # t2 is still the lowest unplayed anyway
-
-
-def test_desync_b_debounce_reset_on_playlist_write(db, event):
-    _accounts(db)
-    s1 = _song(db, event, "t1", 1)
+    _song(db, event, "t1", 1)
     _song(db, event, "t2", 2)
-    _seed_played(db, event, s1)
-    client = TickClient(items=[_item("t1"), _item("t2")])
-    client.state = _state(event, "t1", playing=True)
-    now = datetime.now(timezone.utc)
-    _tick(db, client, now=now)
-    assert _get_desync_b_marker(db, event.id) is not None  # first tick stored the marker
-    _set_sync_pending(db, event.id)  # a playlist write resets the debounce
-    db.commit()
-    assert _get_desync_b_marker(db, event.id) is None
-    _tick(db, client, now=now)  # pending sync runs once, clears flag
-    assert client.playlist_calls >= 1
-    client.playlist_calls = 0
-    _tick(db, client, now=now)  # mismatch again -> new marker, no sync yet
+    _song(db, event, "t3", 3)
+    jobs._desync_b_reset(event.id)
+
+
+def _desync_b_warnings(result):
+    return [w for w in result["warnings"] if w["code"] == "playlist_desync_b"]
+
+
+def test_desync_b_expected_change_no_desync(db, event):
+    _three_songs(db, event)
+    client = TickClient(items=[_item("t1"), _item("t2"), _item("t3")])
+    client.state = _state(event, "t1")
+    r = _tick(db, client)  # first tick only sets the expectation (t2)
+    assert _desync_b_warnings(r) == []
+    client.state = _state(event, "t2")  # expected change t1 -> t2
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == [], _desync_b_warnings(r)
+    assert client.playlist_calls == 0  # no auto-sync
+
+
+def test_desync_b_deviating_change_warns_and_syncs(db, event):
+    _three_songs(db, event)
+    client = TickClient(items=[_item("t1"), _item("t2"), _item("t3")])
+    client.state = _state(event, "t1")
+    _tick(db, client)
+    client.state = _state(event, "t3")  # deviation: expected t2, got t3
+    r = _tick(db, client)
+    msgs = [w["message"] for w in _desync_b_warnings(r)]
+    assert msgs and "erwartet Position 2" in msgs[0] and "Auto-Sync läuft" in msgs[0], msgs
+    assert client.playlist_calls == 1  # auto-sync ran (no cooldown yet)
+
+
+def test_desync_b_wrap_last_to_first_no_desync(db, event):
+    _three_songs(db, event)
+    client = TickClient(items=[_item("t1"), _item("t2"), _item("t3")])
+    client.state = _state(event, "t3")  # last position -> expected next is position 1 (t1)
+    _tick(db, client)
+    client.state = _state(event, "t1")  # wrap t3 -> t1 is the expected change
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == [], _desync_b_warnings(r)
     assert client.playlist_calls == 0
-    _tick(db, client, now=now)  # second consecutive -> sync
+
+
+def test_desync_b_suspended_while_sync_pending(db, event):
+    _three_songs(db, event)
+    client = TickClient(items=[_item("t1"), _item("t2"), _item("t3")])
+    client.state = _state(event, "t1")
+    _tick(db, client)
+    # a playlist write marks sync pending: recognition is suspended until the new
+    # positions are transmitted
+    _set_sync_pending(db, event.id)
+    db.commit()
+    client.state = _state(event, "t3")  # deviation, but suspended
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == [], _desync_b_warnings(r)
+    assert client.playlist_calls == 1  # the pending sync itself ran once
+    # expectation rebuilt from the (unchanged) positions: t3 -> expects t1
+    client.state = _state(event, "t3")
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == []
+    client.state = _state(event, "t1")  # t3 -> t1 matches the rebuilt expectation (wrap)
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == []
+
+
+def test_desync_b_suspended_during_shuffle_pending(db, event, monkeypatch):
+    _three_songs(db, event)
+    from app.services import playlist as playlist_svc
+
+    async def fake_resume(db_, client, event_, token):
+        return True
+
+    monkeypatch.setattr(playlist_svc, "resume_pending_shuffle", fake_resume)
+    playlist_svc._set_shuffle_marker(db, event.id, {"uris": [], "done_chunks": 0})
+    db.commit()
+    client = TickClient(items=[_item("t1"), _item("t2"), _item("t3")])
+    client.state = _state(event, "t1")
+    _tick(db, client)  # shuffle marker set before -> suspended branch, no expectation
+    client.state = _state(event, "t3")  # deviation while shuffle pending
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == [], _desync_b_warnings(r)
+    assert client.playlist_calls == 0
+
+
+def test_desync_b_no_expectation_no_desync(db, event):
+    _three_songs(db, event)  # resets the in-memory expectation
+    client = TickClient(items=[_item("t1"), _item("t2"), _item("t3")])
+    client.state = _state(event, "t2")  # very first tick after process start
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == [], _desync_b_warnings(r)
+    assert client.playlist_calls == 0
+
+
+def test_desync_b_cooldown_warns_with_outlook_without_second_sync(db, event):
+    _three_songs(db, event)
+    client = TickClient(items=[_item("t1"), _item("t2"), _item("t3")])
+    client.state = _state(event, "t1")
+    _tick(db, client)
+    client.state = _state(event, "t3")
+    r = _tick(db, client)  # desync + auto-sync (sets the hourly cooldown)
     assert client.playlist_calls == 1
+    client.state = _state(event, "t1")
+    r = _tick(db, client)  # t3 -> t1 is the expected wrap change now: no new desync
+    assert _desync_b_warnings(r) == []
+    client.state = _state(event, "t2")  # t1 -> t2 deviation? expected after t1 is t2 -> no
+    r = _tick(db, client)
+    assert _desync_b_warnings(r) == []
+    # force another deviation inside the cooldown window
+    client.state = _state(event, "t3")
+    r = _tick(db, client)  # t2 -> t3 is expected... use direct jump instead
+    client.state = _state(event, "t1")
+    _tick(db, client)
+    client.state = _state(event, "t3")
+    r = _tick(db, client, now=datetime.now(timezone.utc))
+    msgs = [w["message"] for w in _desync_b_warnings(r)]
+    assert msgs and "nächster Auto-Sync voraussichtlich" in msgs[0], msgs
+    assert client.playlist_calls == 1  # still only the first sync (max once per hour)
 
 
 # --- 5b: cover fallback - one get_track + TrackCache upsert, watchdog title/artist ---
