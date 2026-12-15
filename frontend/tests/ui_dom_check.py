@@ -3197,20 +3197,27 @@ def main() -> int:
                         break
                     time.sleep(0.5)
                 assert n1 == 52, f"D-485: growing waveform must grow to 26 buckets x 2 = 52 bars over the next polls: {n1}"
-                # playhead (progress fill) sits on the last rendered bar
-                geo = driver.execute_script(
-                    "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
-                    "const bar = li.querySelector(\"[data-testid='progress-bar']\");"
-                    "const w = li.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
-                    "const rects = Array.from(w.querySelectorAll('rect.waveform-bar'));"
-                    "const last = rects[rects.length-1];"
-                    "const vb = w.getAttribute('viewBox').split(' ').map(Number);"
-                    "const fillPct = bar ? parseFloat(bar.style.width) : null;"
-                    "const lastRightFrac = (Number(last.getAttribute('x')) + 1) / vb[2] * 100;"
-                    "return {fillPct, lastRightFrac};"
-                )
+                # playhead (progress fill) sits on the last rendered bar - D-488 eases the
+                # correction over ~1.5 s, so wait for the smoothed fill to converge
+                geo = None
+                deadline = time.time() + 6
+                while time.time() < deadline:
+                    geo = driver.execute_script(
+                        "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                        "const bar = li.querySelector(\"[data-testid='progress-bar']\");"
+                        "const w = li.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
+                        "const rects = Array.from(w.querySelectorAll('rect.waveform-bar'));"
+                        "const last = rects[rects.length-1];"
+                        "const vb = w.getAttribute('viewBox').split(' ').map(Number);"
+                        "const fillPct = bar ? parseFloat(bar.style.width) : null;"
+                        "const lastRightFrac = (Number(last.getAttribute('x')) + 1) / vb[2] * 100;"
+                        "return {fillPct, lastRightFrac};"
+                    )
+                    if geo["fillPct"] is not None and abs(geo["fillPct"] - geo["lastRightFrac"]) < 1.5:
+                        break
+                    time.sleep(0.3)
                 assert geo["fillPct"] is not None, f"D-473: playhead fill must exist on the current row: {geo}"
-                assert abs(geo["fillPct"] - geo["lastRightFrac"]) < 1.5, f"D-473: playhead must sit on the last bar: {geo}"
+                assert abs(geo["fillPct"] - geo["lastRightFrac"]) < 1.5, f"D-473/D-488: playhead must converge onto the last bar: {geo}"
 
             check("d473-growing-two-polls-playhead", c_d473_growing_over_two_polls_and_playhead)
 
