@@ -213,7 +213,7 @@ export function PlaylistAdmin() {
       <img
         src={s.cover_url}
         alt=""
-        className="h-12 w-12 cursor-pointer rounded object-cover"
+        className="cover-img h-12 w-12 cursor-pointer rounded object-cover"
         data-testid={`cover-${s.id}`}
         onClick={() => openDetail(s)}
       />

@@ -33,7 +33,7 @@ export function SquareCover({ src, testId, className = "", onClick }: { src: str
       // B7: capped at 300x300 via max-width/max-height, still square (aspect-ratio)
       <div className={`aspect-square w-full max-h-[300px] max-w-[300px] ${className}`}>
         {/* D-446: the large cover opens the song detail dialog on the public home */}
-        <img src={src} alt="" className={`h-full w-full rounded object-cover ${onClick ? "cursor-pointer" : ""}`} data-testid={testId} onClick={onClick} />
+        <img src={src} alt="" className={`cover-img h-full w-full rounded object-cover ${onClick ? "cursor-pointer" : ""}`} data-testid={testId} onClick={onClick} />
       </div>
     );
   }
@@ -45,7 +45,7 @@ export function SquareCover({ src, testId, className = "", onClick }: { src: str
       className={`max-h-[300px] max-w-[300px] shrink-0 self-start ${className}`}
       style={size > 0 ? { width: size, height: size } : undefined}
     >
-      <img src={src} alt="" className={`h-full w-full rounded object-cover ${onClick ? "cursor-pointer" : ""}`} data-testid={testId} onClick={onClick} />
+      <img src={src} alt="" className={`cover-img h-full w-full rounded object-cover ${onClick ? "cursor-pointer" : ""}`} data-testid={testId} onClick={onClick} />
     </div>
   );
 }

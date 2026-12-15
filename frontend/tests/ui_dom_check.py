@@ -483,9 +483,31 @@ def main() -> int:
             # block 8: the fill ticks per animation frame, so compare pattern-wise (the two
             # reads can straddle a second boundary)
             assert re.search(r"\d+:\d{2} von 3:20", lines1[2].text), repr(lines1[2].text)
-            # B1+B6: line 3 order is duration \u00b7 add timestamp (de-DE) \u00b7 user, separator "\u00b7"
-            assert re.search(r" \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} \u00b7 bob$", lines1[2].text), repr(lines1[2].text)
+            # B1+B6 + D-463: line 3 order is duration \u00b7 user, separator "\u00b7" - no add timestamp anymore
+            assert re.search(r" \u00b7 bob$", lines1[2].text), repr(lines1[2].text)
+            assert not re.search(r"\d{2}\.\d{2}\.\d{4}", lines1[2].text), f"D-463: line 3 must not contain a date: {lines1[2].text!r}"
             assert " - " not in lines1[2].text, f"B6: old ' - ' separator still present: {lines1[2].text!r}"
+            # D-463: all three text lines truncate at every breakpoint (ellipsis, single line)
+            for i, ln in enumerate(lines1):
+                cls = ln.get_attribute("class") or ""
+                assert "truncate" in cls and "max-md:truncate" not in cls, f"D-463: line {i} must truncate at all breakpoints: {cls!r}"
+                st = driver.execute_script("const e = arguments[0]; const s = getComputedStyle(e); return {ov: s.overflow, to: s.textOverflow, ws: s.whiteSpace};", ln)
+                assert st["ov"] == "hidden" and st["to"] == "ellipsis" and st["ws"] == "nowrap", f"D-463: line {i} styles: {st}"
+            # D-463: artist line is neutral-400 at every breakpoint (desktop 1280 here)
+            artist_color = driver.execute_script("return getComputedStyle(arguments[0]).color;", lines1[1])
+            assert artist_color == "rgb(163, 163, 163)", f"D-463: artist line color at md+: {artist_color!r}"
+            # D-463: horizontal gap from the cover leftwards to the position text equals
+            # the gap from the cover rightwards to the text block
+            gaps = driver.execute_script(
+                "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                "const pos = li.querySelector('span.shrink-0');"
+                "const cov = li.querySelector(\"[data-testid='cover-1']\");"
+                "const txt = li.querySelector('span.min-w-0');"
+                "const pr = pos.getBoundingClientRect(); const cr = cov.getBoundingClientRect(); const tr = txt.getBoundingClientRect();"
+                "return {gapLeft: cr.x - pr.right, gapRight: tr.x - cr.right, posCls: pos.className};"
+            )
+            assert "text-right" in gaps["posCls"] and "w-12" in gaps["posCls"], f"D-463: position span classes: {gaps['posCls']!r}"
+            assert abs(gaps["gapLeft"] - gaps["gapRight"]) < 0.6, f"D-463: gap left of cover must equal gap right: {gaps}"
             assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
             # non-current privileged row: plain m:ss duration, "\u00b7", Privileged badge in the user slot
             item2 = has("queue-item-2")
@@ -493,7 +515,9 @@ def main() -> int:
             assert len(lines2) == 3, f"queue-item-2 must have 3 lines, got {len(lines2)}"
             assert lines2[0].text == "Adminsong", repr(lines2[0].text)
             assert lines2[1].text == "Admin-Band", repr(lines2[1].text)
-            assert re.match(r"3:00 \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2} \u00b7 ", lines2[2].text), repr(lines2[2].text)
+            # D-463: no add timestamp in line 3 - duration \u00b7 Privileged badge only
+            assert re.match(r"3:00 \u00b7 ", lines2[2].text) and "Privileged" in lines2[2].text, repr(lines2[2].text)
+            assert not re.search(r"\d{2}\.\d{2}\.\d{4}", lines2[2].text), f"D-463: no date in line 3: {lines2[2].text!r}"
             assert has("privileged-badge-2")
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-progress-2']")
             # cover still left of the text block, spanning all lines
@@ -1070,7 +1094,8 @@ def main() -> int:
             lines = row.find_elements(By.XPATH, "./span[contains(@class,'relative')]/div")
             assert len(lines) == 3, f"E6: my-song card must have 3 lines: {len(lines)}"
             assert lines[0].text == "Testlied" and lines[1].text == "K\u00fcnstler", f"E6: lines: {[l.text for l in lines]}"
-            assert re.search(r" \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}$", lines[2].text), f"E6: line 3 = duration \u00b7 timestamp, no user: {lines[2].text!r}"
+            # E6 + D-463: line 3 = duration only (no user, no timestamp on my-songs)
+            assert re.fullmatch(r"(\d+:\d{2} von )?3:20", lines[2].text.strip()), f"E6/D-463: line 3 = duration only: {lines[2].text!r}"
             # D-453: "Meine Songs" cards carry the waveform background too (t1 is seeded ok)
             wcls = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='my-song-item-1-waveform']\"); return el ? el.className : null;"
@@ -1172,6 +1197,67 @@ def main() -> int:
             assert "dark" in cls, f"D-452: reset to dark: {cls!r}"
 
         check("d452-user-theme", c_d452_theme)
+
+        # --- D-463: light theme gives every cover a subtle symmetric shadow; dark/black none ---
+        def c_d463_cover_shadow_per_theme():
+            def cover_shadows():
+                return driver.execute_script(
+                    "return {"
+                    " queue: getComputedStyle(document.querySelector(\"[data-testid='cover-1']\")).boxShadow,"
+                    " large: getComputedStyle(document.querySelector(\"[data-testid='current-cover-large']\")).boxShadow,"
+                    " my: getComputedStyle(document.querySelector(\"[data-testid='my-song-cover-1']\")).boxShadow"
+                    "};"
+                )
+            driver.get(BACKEND_URL)
+            time.sleep(1.2)
+            has("nav-user").click()
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-light']"):
+                time.sleep(0.25)
+            has("theme-light").click()
+            time.sleep(0.8)
+            has("nav-public").click()
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
+                time.sleep(0.25)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"), "cover-1 missing"
+            time.sleep(0.5)
+            # light: symmetric shadow (zero offsets) on queue + large covers
+            sh = cover_shadows()
+            for key in ("queue", "large"):
+                v = sh[key]
+                assert v and v != "none", f"D-463: light theme must give {key} cover a shadow: {v!r}"
+                assert "0px 0px" in v, f"D-463: shadow must be symmetric (no offset): {v!r}"
+            # user view: my-song cover shadow too
+            has("nav-user").click()
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-cover-1']"):
+                time.sleep(0.25)
+            time.sleep(0.4)
+            sh2 = cover_shadows()
+            assert sh2["my"] and sh2["my"] != "none" and "0px 0px" in sh2["my"], f"D-463: my-song cover shadow in light: {sh2['my']!r}"
+            # dark and black: no shadow at all
+            for theme in ("theme-dark", "theme-black"):
+                has("theme-dark").click() if theme == "theme-dark" else has("theme-black").click()
+                time.sleep(0.8)
+                has("nav-public").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
+                    time.sleep(0.25)
+                time.sleep(0.4)
+                sh3 = cover_shadows()
+                assert sh3["queue"] == "none" and sh3["large"] == "none", f"D-463: {theme} must have no cover shadow: {sh3}"
+            # back to dark for the remaining checks
+            has("nav-user").click()
+            time.sleep(0.6)
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
+                time.sleep(0.25)
+            has("theme-dark").click()
+            time.sleep(0.8)
+            assert "dark" in driver.execute_script("return document.documentElement.className")
+
+        check("d463-cover-shadow-per-theme", c_d463_cover_shadow_per_theme)
 
         # --- MOD-381/D-076: search debounce (400 ms), minimum length 3, identical-query cache, pagination ---
         def type_in_search(text: str) -> None:

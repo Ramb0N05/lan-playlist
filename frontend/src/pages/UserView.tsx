@@ -165,7 +165,7 @@ export function UserView() {
                   {/* MOD-396 (D-086): cover left of the text, same 32x32 pattern as the queue covers */}
                   <span className="flex items-center gap-2">
                     {t.cover_url && (
-                      <img src={t.cover_url} alt="" className="h-8 w-8 shrink-0 rounded object-cover" data-testid={`search-cover-${t.id}`} />
+                      <img src={t.cover_url} alt="" className="cover-img h-8 w-8 shrink-0 rounded object-cover" data-testid={`search-cover-${t.id}`} />
                     )}
                     <span>
                       {t.title} · {t.artist} ({formatDuration(t.duration_ms)})

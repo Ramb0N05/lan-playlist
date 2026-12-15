@@ -1,6 +1,6 @@
 // E6: shared queue-song card (D-429 markup) used by the public queue (PublicHome)
 // and by "Meine Songs" (UserView) - identical look: position, 48x48 cover, three
-// text lines (title / artist / duration \u00b7 timestamp \u00b7 optional trailing),
+// text lines (title / artist / duration \u00b7 optional trailing; D-463: no add timestamp),
 // current-song highlight with progress fill and the 300 ms queue-wipe-in/out animation.
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -118,7 +118,7 @@ export function QueueSongCard({
       data-testid={testIds.row}
       // B6: every queue row is its own card; E8: no border (aendert D-429), the position
       // span gets a fixed width (room for three-digit positions) so the rest never shifts
-      className={`relative flex items-center gap-2 overflow-hidden rounded-lg px-2 py-1 ${
+      className={`relative flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 ${
         isCurrent ? "font-semibold text-emerald-300" : ""
       }`}
     >
@@ -140,14 +140,16 @@ export function QueueSongCard({
         />
       )}
       {/* B6 + E8: position number vertically centered in front of the cover, fixed
-          width (w-12 fits three-digit positions) so the remaining content never shifts */}
-      <span className="relative z-10 w-12 shrink-0 self-center text-neutral-400">#{item.position}</span>
+          width (w-12 fits three-digit positions) so the remaining content never shifts;
+          D-463: right-aligned so the gap from the position text to the cover equals
+          the gap from the cover to the text block */}
+      <span className="relative z-10 w-12 shrink-0 self-center text-right text-neutral-400">#{item.position}</span>
       {item.cover_url && (
         // MOD-398 (D-088): queue covers are 48x48 (h-12 w-12); relative + z-10 above the progress fill
         <img
           src={item.cover_url}
           alt=""
-          className={`relative z-10 h-12 w-12 rounded object-cover ${onCoverClick ? "cursor-pointer" : ""}`}
+          className={`cover-img relative z-10 h-12 w-12 rounded object-cover ${onCoverClick ? "cursor-pointer" : ""}`}
           data-testid={testIds.cover}
           onClick={onCoverClick ? () => onCoverClick(item) : undefined}
         />
@@ -155,10 +157,11 @@ export function QueueSongCard({
       {/* D-108: three text lines next to the cover (cover spans all lines);
           all three lines always render so row heights stay stable; z-10 above the waveform */}
       <span className="relative z-10 min-w-0 flex-1">
-        {/* E8: below md title and artist truncate; the artist line is neutral-400 like in the admin playlist cards */}
-        <div className="max-md:truncate">{item.title}</div>
-        <div className="max-md:truncate max-md:text-neutral-400">{item.artist}</div>
-        <div>
+        {/* E8 + D-463: all three lines truncate at every breakpoint; the artist line is
+            neutral-400 in every view and at every breakpoint like in the admin playlist cards */}
+        <div className="truncate">{item.title}</div>
+        <div className="truncate text-neutral-400">{item.artist}</div>
+        <div className="truncate">
           {isCurrent ? (
             // current row: the duration slot carries the interpolated "m:ss von m:ss"
             <span data-testid={testIds.progress}>
@@ -166,12 +169,6 @@ export function QueueSongCard({
             </span>
           ) : (
             formatDuration(item.duration_ms)
-          )}
-          {item.added_at && (
-            <>
-              {" · "}
-              {new Date(item.added_at).toLocaleString("de-DE")}
-            </>
           )}
           {trailing && (
             <>

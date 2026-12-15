@@ -60,8 +60,15 @@ html.light {
   --text-faint: #78716c; /* stone-500 */
   --chart-tick: #57534e;
   --chart-axis: #a8a29e;
+  --bg-row-alt: rgb(0 0 0 / 0.045); /* D-467: alternating table row background */
   background-color: var(--bg-page);
   color: var(--text);
+}
+
+/* D-463: in the light design every cover image gets a subtle, symmetric shadow
+   (no offset, even on all sides, low opacity); dark and black stay unchanged */
+html.light .cover-img {
+  box-shadow: 0 0 8px 2px rgb(0 0 0 / 0.18);
 }
 
 body {
