@@ -3209,7 +3209,22 @@ def main() -> int:
                 # track change to t2 + t1 finalized as partial (same 130 blocks = 13 s)
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "partial", 200000)
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
-                deadline = time.time() + 9  # status poll is 2 s (D-483), invalidation refetch follows
+                # wait until t2 is the highlighted current row (status poll is 2 s, D-483) -
+                # only then is t1's card on the recordings path instead of the live override
+                deadline = time.time() + 9
+                cur = None
+                while time.time() < deadline:
+                    cur = driver.execute_script(
+                        "const li = document.querySelector(\"[data-testid='queue-item-2']\");"
+                        "return li ? li.className : null;"
+                    )
+                    if cur and "text-emerald-300" in cur:
+                        break
+                    time.sleep(0.5)
+                assert cur and "text-emerald-300" in cur, f"D-486: t2 must become the highlighted current row: {cur!r}"
+                # without the D-486 invalidation the waveform query (30 min staleTime, t1 was
+                # still growing at load) would have no t1 entry -> the card would render nothing
+                deadline = time.time() + 9
                 stats = None
                 while time.time() < deadline:
                     stats = driver.execute_script(
@@ -3222,15 +3237,9 @@ def main() -> int:
                         break
                     time.sleep(0.5)
                 assert stats and stats["present"] and stats["n"] == 52, (
-                    f"D-486: after the song change t1's card must still show the finalized recording "
+                    f"D-486: after the song change t1's card must show the finalized recording "
                     f"(26 buckets x 2 = 52 bars) without a reload: {stats}"
                 )
-                # the new current song (t2) is highlighted and shows its complete recording
-                cur = driver.execute_script(
-                    "const li = document.querySelector(\"[data-testid='queue-item-2']\");"
-                    "return {cls: li ? li.className : null};"
-                )
-                assert cur["cls"] and "text-emerald-300" in cur["cls"], f"D-486: t2 must be the highlighted current row: {cur}"
 
             check("d486-song-change-waveform-no-reload", c_d486_waveform_after_song_change_without_reload)
 
