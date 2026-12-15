@@ -49,6 +49,7 @@ export interface PublicStatus {
   foreign_context: boolean;
   sunrise_source: string;
   reset_mode_label: string; // block 10/12: label of the configured reset mode
+  waveform_source?: "off" | "api" | "daemon"; // D-470: configured waveform source (backend default "api")
 }
 
 export interface PublicStats {

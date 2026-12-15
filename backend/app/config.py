@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -45,6 +46,13 @@ class Settings(BaseSettings):
     # least this ratio of the song duration (default 0.98); >= 1 confirmed second
     # below the threshold counts as partially played
     play_confirmed_ratio_threshold: float = 0.98
+
+    # D-470: waveform source - "off" (no waveform at all), "api" (Spotify
+    # audio-analysis, D-453; needs a Spotify business account with extended
+    # quota, otherwise the endpoint answers 403 permanently) or "daemon"
+    # (loopback recording on the playback PC, D-471..D-473). Any other value
+    # fails validation and aborts startup.
+    waveform_source: Literal["off", "api", "daemon"] = "api"
 
 
 @lru_cache

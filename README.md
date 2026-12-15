@@ -127,6 +127,16 @@ Monitoring shows the current song on both the public start page and the admin mo
 - [ ] Sunrise source selected (api with local fallback, or local, ANF-013)
 - [ ] Event window, budgets, gaming/bonus config reviewed (ANF-070, ANF-071)
 
+## Waveform sources (D-470)
+
+Song cards can show a waveform background. The source is configured via `WAVEFORM_SOURCE` (see `.env.example`):
+
+- `api` (default): fetched from Spotify `GET /v1/audio-analysis/{track_id}` (D-453). **Only works with a Spotify business account with extended quota** - with a normal Premium account this endpoint answers a permanent 403, waveforms stay empty and are retried after 24 h.
+- `daemon`: recorded by the daemon via loopback capture of the default output on the playback PC (D-471..D-473), transported inside the heartbeat. No Spotify quota needed; requires loopback access (WASAPI loopback on Windows). Without loopback access or an offline daemon the cards show a flat placeholder wave plus a hint.
+- `off`: no waveforms at all - the frontend renders neither wave nor placeholder.
+
+`/api/public/status` reports the active mode as `waveform_source`.
+
 ## Backup
 
 SQLite only (NFR-003): stop the container and copy the volume file:

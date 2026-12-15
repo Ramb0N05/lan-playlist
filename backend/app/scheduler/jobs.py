@@ -88,8 +88,14 @@ def _expected_next_track(db: Session, event_id: int, current_position: int | Non
 def maybe_schedule_waveform_fetch(spotify_track_id: str | None) -> bool:
     """D-453: after the first PlayHistory row of a song, start a non-blocking background
     waveform fetch (asyncio task with its own DB session). No-op when disabled or when
-    there is no running event loop (sync test contexts)."""
+    there is no running event loop (sync test contexts). D-470: the audio-analysis
+    fetch only exists in waveform_source mode "api" (in "daemon" mode the waveform is
+    recorded via loopback, in "off" there is no waveform at all)."""
     if not _waveform_trigger_enabled or not spotify_track_id:
+        return False
+    from ..config import get_settings
+
+    if get_settings().waveform_source != "api":
         return False
     try:
         loop = asyncio.get_running_loop()

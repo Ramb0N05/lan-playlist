@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..db import get_db
 from ..models import AppSetting, Event, Role, Song, TrackCache, User, display_name_of
 from ..services import budget, stats
@@ -34,7 +35,7 @@ async def public_status(db: Session = Depends(get_db)):
         from ..version import get_version
 
         # D-462: day_index 0 without an active event (drives the logo motif rotation)
-        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version()}
+        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version(), "waveform_source": get_settings().waveform_source}  # D-470
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
@@ -152,6 +153,7 @@ async def public_status(db: Session = Depends(get_db)):
         "sunrise_source": cfg.sunrise_source if cfg else "sunrise",  # block 12: reset mode key kept
         "reset_mode_label": _reset_mode_label(cfg),  # block 10: label of the configured reset mode
         "server_version": get_version(),
+        "waveform_source": get_settings().waveform_source,  # D-470: off|api|daemon, frontend picks the render mode
     }
 
 
