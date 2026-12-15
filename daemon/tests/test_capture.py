@@ -144,6 +144,10 @@ class StubCapture:
         for k in [k for k in self.pending if k <= max_idx]:
             del self.pending[k]
 
+    def discard_pending(self):
+        self.discarded = getattr(self, "discarded", 0) + 1
+        self.pending.clear()
+
 
 async def _drive(clock, sends, responses, capture, max_beats=3):
     async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
@@ -215,6 +219,19 @@ async def test_heartbeat_loop_resends_until_ack():
     assert sends[2]["waveform_samples"] == [[0, 0.5], [1, 0.7], [2, 0.9]]  # ack of beat 2 arrives with its response
     assert sends[3]["waveform_samples"] == [[2, 0.9]]  # only unacked samples afterwards
     assert cap.pending == {2: 0.9}
+
+
+def test_capture_discard_pending_clears_unacked_samples():
+    # D-480: on a track change all not-yet-acked samples are dropped (they belong to
+    # the previous track and must never be merged into the new track's row)
+    cap = WaveformCapture()
+    cap.ingest_block([0.1, 0.2], 0)
+    cap.ingest_block([0.3, 0.4], 180000)  # second 180 of the previous track
+    assert cap.samples_since(-1) == [[0, cap.samples_since(-1)[0][1]], [180, cap.samples_since(-1)[1][1]]]
+    cap.discard_pending()
+    assert cap.samples_since(-1) == []
+    cap.ingest_block([0.1], 0)  # the new track records from second 0 again
+    assert [k for k, _ in cap.samples_since(-1)] == [0]
 
 
 def test_build_payload_waveform_fields():

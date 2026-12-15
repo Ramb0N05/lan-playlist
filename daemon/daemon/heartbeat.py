@@ -114,6 +114,8 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     interval = float(config.heartbeat_interval_sec)
     last_log_ack = 0
     last_waveform_ack = -1
+    last_wf_request_track: str | None = None
+    wf_reset_key = None
     poll = min(interval, MIN_IMMEDIATE_BEAT_GAP_SEC)
     beat_count = 0
     last_sent = monotonic() - interval  # first beat goes out immediately
@@ -125,6 +127,16 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         status = get_status()
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
         key = (bool(playback.get("playing")), playback.get("title"), playback.get("artist"))
+        track_changed = last_key is not None and key != last_key
+        if capture is not None and track_changed and wf_reset_key != key:
+            # D-480: the old waveform_ack is a second index of the PREVIOUS track (e.g.
+            # its last second 180) - with it, samples_since(ack) would never deliver the
+            # new track's seconds 0..179. Reset the ack to -1 and drop the previous
+            # track's unconfirmed samples so they are never merged into the new row.
+            # Once per key change, so a failed beat does not discard fresh samples.
+            last_waveform_ack = -1
+            capture.discard_pending()
+            wf_reset_key = key
         scheduled = (now - last_sent) >= interval
         immediate = key != last_key and (now - last_sent) >= MIN_IMMEDIATE_BEAT_GAP_SEC
         if scheduled or immediate:
@@ -154,6 +166,16 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                         last_waveform_ack = max(last_waveform_ack, result["waveform_ack"])
                         capture.ack(result["waveform_ack"])  # D-471: confirmed -> delete locally
                     if "waveform_record_requested" in result:
+                        req = result["waveform_record_requested"]
+                        req_track = req.get("spotify_track_id") if isinstance(req, dict) else None
+                        if req_track is not None and last_wf_request_track is not None and req_track != last_wf_request_track and not track_changed:
+                            # D-480: the requested track changed without a playback-key change
+                            # (e.g. backend restart mid-song) - same reset, but never on a beat
+                            # that already reset above (would drop the new track's samples)
+                            last_waveform_ack = -1
+                            capture.discard_pending()
+                        if req_track is not None:
+                            last_wf_request_track = req_track
                         capture.set_requested(True)
                         capture.ensure_started()
                     else:

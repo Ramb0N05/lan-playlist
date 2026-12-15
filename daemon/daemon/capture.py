@@ -187,6 +187,12 @@ class WaveformCapture:
             for k in [k for k in self._pending if k <= max_idx]:
                 del self._pending[k]
 
+    def discard_pending(self) -> None:
+        """D-480: drop all not-yet-acked samples - called on a track change, they belong
+        to the previous track and must never be merged into the new track's row."""
+        with self._lock:
+            self._pending.clear()
+
     # --- loopback thread ---
 
     def ensure_started(self) -> None:

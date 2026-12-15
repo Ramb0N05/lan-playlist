@@ -593,6 +593,88 @@ async def test_heavy_beat_requested_via_409(monkeypatch):
     assert sends[1]["include_heavy"] is True  # 409 requested heavy payload (PLA-012)
 
 
+async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
+    # D-480: song A was acked up to second 100 and still has an unacked sample at second
+    # 180; song B starts at second 0. Without the reset, samples_since(100) would never
+    # deliver B's small indices and A's unconfirmed sample could land in B's row.
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 180000}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500}
+
+    class StubCapture:
+        def __init__(self):
+            self.pending = {180: 0.9}  # unacked sample of song A at its last second
+            self.discarded = 0
+            self.requested = False
+            self.loopback_available = True
+            self.playback = None
+
+        def sync_playback(self, playback):
+            self.playback = playback
+
+        def set_requested(self, requested):
+            self.requested = requested
+
+        def ensure_started(self):
+            pass
+
+        def samples_since(self, ack_max):
+            return [[k, self.pending[k]] for k in sorted(self.pending) if k > ack_max]
+
+        def ack(self, max_idx):
+            for k in [k for k in self.pending if k <= max_idx]:
+                del self.pending[k]
+
+        def discard_pending(self):
+            self.discarded += 1
+            self.pending.clear()
+
+    cap = StubCapture()
+    sends = []
+    reqA = {"spotify_track_id": "A", "duration_ms": 200000}
+    reqB = {"spotify_track_id": "B", "duration_ms": 100000}
+    responses = [
+        {"ok": True, "waveform_ack": 100, "waveform_record_requested": reqA},  # beat 0 (A): ack 100 -> 180 stays unacked
+        {"ok": True, "waveform_record_requested": reqA},  # beat 1 (A): no ack
+        {"ok": True, "waveform_record_requested": reqB},  # beat 2 (B at t=1001.5): track change -> reset
+        {"ok": True, "waveform_record_requested": reqB},  # beat 3 (B)
+    ]
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        idx = len(sends) - 1
+        if idx == 2:
+            cap.pending = {0: 0.4, 1: 0.5}  # capture thread ingested B's seconds 0 and 1
+        return responses[idx] if idx < len(responses) else {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 4:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert sends[0]["waveform_samples"] == [[180, 0.9]]  # A's unacked sample sent while A plays
+    assert sends[1]["waveform_samples"] == [[180, 0.9]]  # still unacked (ack stayed 100)
+    assert cap.discarded >= 1  # A's pending sample discarded exactly at the track change
+    assert "waveform_samples" not in sends[2]  # reset beat: pending was discarded before collection
+    assert sends[3]["waveform_samples"] == [[0, 0.4], [1, 0.5]]  # B delivers small indices despite the old ack 100
+    assert all(s.get("waveform_samples") != [[180, 0.9]] for s in sends[2:])  # no A sample in B's beats
+
+
 async def test_send_heartbeat_light_payload_has_no_heavy_fields():
     from daemon.heartbeat import send_heartbeat
 
