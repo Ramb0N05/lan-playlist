@@ -73,12 +73,20 @@ export function cardWaveform(
   if (mode === "daemon") {
     // D-504: viewBox width = ceil(durationMs / 100 ms) - one display slot per raw block
     const viewBoxWidth = Math.max(1, Math.ceil(durationMs / WAVEFORM_BLOCK_MS));
-    // growing: only the confirmed 100 ms blocks of the current song, live from the status poll
-    const live = current && current.spotify_track_id === trackId ? current.waveform_live : undefined;
-    if (live && Object.keys(live).length > 0) {
-      const idxs = Object.keys(live).map(Number).sort((a, b) => a - b);
+    // live override for the current song: only the confirmed 100 ms blocks, live from the
+    // status poll / SSE blocks deltas
+    const isCurrent = !!current && current.spotify_track_id === trackId;
+    const live = isCurrent ? current.waveform_live : undefined;
+    // D-522: while a recording of the current song is ACTIVE (status "growing"), the live
+    // override wins even when still empty - a fresh recording of an invalidated song must
+    // not fall back to the stored old wave (the backend drops it at recording start)
+    const recordingActive = isCurrent && (current.waveform_recording_status === "growing" || (live != null && Object.keys(live).length > 0));
+    if (recordingActive) {
+      const keys = Object.keys(live ?? {});
+      if (keys.length === 0) return { values: null, viewBoxWidth };
+      const idxs = keys.map(Number).sort((a, b) => a - b);
       const sparse: RawWaveValue[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
-      for (const k of idxs) sparse[k] = live[String(k)];
+      for (const k of idxs) sparse[k] = (live as Record<string, RawWaveValue>)[String(k)];
       return { values: normalizeWaveValues(sparse), viewBoxWidth };
     }
     // complete/partial recordings come via the batched waveforms endpoint (100 ms stereo blocks)

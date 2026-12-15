@@ -195,6 +195,11 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 if repeat_play:
                     # D-508: the previous play of this track ends before the repeat starts
                     _end_wf_play(db, wf_event.id, wf_track, wf_duration)
+                if wf_row is not None and wf_row.status == "invalidated":
+                    # D-522: a new recording of an invalidated song begins -> the old wave
+                    # is dropped NOW (recordings_map/live_waveform stop serving it), the
+                    # card shows only the new blocks from the next status read on
+                    waveform_recording.reset_recording_for_rerecord(db, wf_event.id, wf_track)
                 # D-497: a new play of this track begins -> open its recording session
                 # D-503: "frontier" tracks the highest block index delivered in THIS
                 # play + 1 - the position floor of the status endpoint is derived from
@@ -209,23 +214,23 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 }
             if isinstance(waveform_samples, list) and waveform_samples:
                 sess = _wf_sessions.get((wf_event.id, wf_track))
-                if sess is not None and sess["mode"] == "full_revalidation":
-                    # D-497: hold the samples; they are compared against the stored
-                    # values block-by-block when the play ends (apply_revalidation)
+                if sess is not None:
                     for idx, pair in waveform_recording.parse_samples(waveform_samples):
-                        sess["samples"].append([idx, pair])
+                        if idx not in sess["existing"]:
+                            sess["new"].add(idx)
+                        if sess["mode"] == "full_revalidation":
+                            # D-497: additionally hold the raw samples; they are compared
+                            # against the stored values block-by-block at play end
+                            sess["samples"].append([idx, pair])
                         sess["levels"][idx] = waveform_recording.block_level(pair)
                         sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
-                else:
-                    if sess is not None:
-                        for idx, pair in waveform_recording.parse_samples(waveform_samples):
-                            if idx not in sess["existing"]:
-                                sess["new"].add(idx)
-                            sess["levels"][idx] = waveform_recording.block_level(pair)
-                            sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
-                    waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_track, wf_duration, waveform_samples)
-                    if sess is not None:
-                        wf_delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
+                # D-522: EVERY mode merges into the row immediately and acks - live wave
+                # grows during the play, the SSE blocks delta is published and the daemon
+                # deletes confirmed samples (full_revalidation previously held everything
+                # in the session only: no merge, no ack, no delta until play end)
+                waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_track, wf_duration, waveform_samples)
+                if sess is not None:
+                    wf_delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
             if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
                 # D-519: store the daemon-reported evaluated values on the recording row
                 # and publish them with the blocks delta so the frontend updates live

@@ -1199,3 +1199,177 @@ def test_d521_heartbeat_latency_ms_flows_to_sse_position_and_status(db, event, s
     assert pos2["latency_ms"] is None
     device_routes._wf_sessions.clear()
     device_routes._last_latency_ms.clear()
+
+
+# --- D-522: waveform recording completion (reported: recording stops after ~3 blocks) ---
+#
+# Root cause: the A3 noise clause (p90-p10 <= 0.03 AND mean >= 0.03) classified loud
+# mastered songs (small but nonzero 100 ms RMS dynamic range) as "flat noise" and
+# discarded the COMPLETE play at play end (0 of N blocks kept, plays not counted);
+# additionally full_revalidation held all samples in the session only - no merge, no
+# waveform_ack, no SSE blocks delta until play end, so no new bars reached the cards.
+# Fixes: NOISE_DYN_RANGE tightened to 0.01 (only essentially flat loud signals count as
+# noise), every mode merges/acks/publishes live, invalidated rows reset at recording start.
+
+D522_BLOCKS = 250  # 25 s song -> 250 blocks of 100 ms
+D522_DURATION_MS = D522_BLOCKS * 100
+
+
+def _d522_mastered(b: int) -> list[float]:
+    """Loud mastered level profile: mean ~0.5, p90-p10 = 0.02 (above the new 0.01 noise
+    threshold, at/below the old 0.03 one)."""
+    return [0.5 + 0.01 * (b % 3), 0.5 + 0.01 * (b % 3)]
+
+
+def _d522_play(db, device, n_blocks=D522_BLOCKS, step=5, sample_fn=_d522_mastered, only_missing=False):
+    """Simulate one full play: 0.5 s beats with `step` new blocks each (daemon at 10
+    blocks/s), then the stop beat. only_missing=True emulates the daemon's
+    partial_refetch target filter (only blocks inside the missing_blocks window)."""
+    device_routes._wf_sessions.clear()
+    for i in range(1, n_blocks // step + 1):
+        pos = i * step * 100
+        if only_missing:
+            missing = wr.missing_blocks(db, 1, "trk-rec", pos // 100)
+            samples = [[b, sample_fn(b)] for b in missing]
+        else:
+            samples = [[b, sample_fn(b)] for b in range((i - 1) * step, i * step)]
+        device_routes.heartbeat(_beat({**PLAYING, "position_ms": pos}, samples=samples), db=db, x_device_token="tok")
+        db.commit()
+    device_routes.heartbeat(_beat({**PLAYING, "playing": False, "position_ms": n_blocks * 100}), db=db, x_device_token="tok")
+    db.commit()
+    device_routes._wf_sessions.clear()
+
+
+def _d522_song(db, event):
+    s = Song(event_id=event.id, spotify_track_id="trk-rec", title="Testlied", artist="Künstler",
+             duration_ms=D522_DURATION_MS, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+             position_in_playlist=1)
+    db.add(s)
+    db.commit()
+    return s
+
+
+def test_d522_full_play_initial_mastered_levels_complete(db, event, device, monkeypatch):
+    """initial mode, mastered (flat loud) levels: the play must NOT be discarded - at
+    play end >= 95% of the 250 blocks are merged and the status is complete."""
+    _daemon_mode(monkeypatch)
+    _d522_song(db, event)
+    assert not wr.is_silent_or_noise([0.5 + 0.01 * (b % 3) for b in range(D522_BLOCKS)])
+    _d522_play(db, device)
+    row = wr.get_recording(db, event.id, "trk-rec")
+    blocks = wr._load_blocks(row)
+    assert len(blocks) >= 0.95 * D522_BLOCKS, f"initial mastered play discarded: {len(blocks)}/{D522_BLOCKS}"
+    assert row.status in ("complete", "partial") and row.status == "complete"
+    assert row.recording_plays == 1  # the play counts (not silent/noise)
+
+
+def test_d522_full_play_full_revalidation_merges_live_and_acks(db, event, device, monkeypatch):
+    """full_revalidation (row with recording_plays=1): samples must merge into the row
+    DURING the play (live wave + waveform_ack + SSE blocks delta), and at play end
+    >= 95% of the 250 blocks are stored with a correct status."""
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    _d522_song(db, event)
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    # play 1 -> partial with 100 blocks, plays = 1
+    wr.merge_samples(db, event.id, "trk-rec", D522_DURATION_MS, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", D522_DURATION_MS)
+    wr.get_recording(db, event.id, "trk-rec").recording_plays = 1
+    db.commit()
+    device_routes._wf_sessions.clear()
+    # play 2 starts (song change) and delivers blocks 100..124 (beyond the stored 0..99)
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 12500}, samples=[[b, _d522_mastered(b)] for b in range(100, 125)]), db=db, x_device_token="tok")
+    db.commit()
+    assert res["waveform_record_requested"]["mode"] == "full_revalidation"
+    assert isinstance(res.get("waveform_ack"), int) and res["waveform_ack"] == 124, "full_revalidation must ack during the play"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert len(wr._load_blocks(row)) >= 125, "full_revalidation must merge live during the play (100 old + 25 new)"
+    blocks_events = [d for e, d in events if e == "blocks"]
+    assert blocks_events and blocks_events[-1]["blocks_collected"] == 125, "SSE blocks delta must be published during the play"
+    # finish the play (remaining blocks), then stop
+    for i in range(26, D522_BLOCKS // 5 + 1):
+        pos = i * 500
+        samples = [[b, _d522_mastered(b)] for b in range((i - 1) * 5, i * 5)]
+        device_routes.heartbeat(_beat({**PLAYING, "position_ms": pos}, samples=samples), db=db, x_device_token="tok")
+        db.commit()
+    device_routes.heartbeat(_beat({**PLAYING, "playing": False, "position_ms": D522_DURATION_MS}), db=db, x_device_token="tok")
+    db.commit()
+    device_routes._wf_sessions.clear()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    blocks = wr._load_blocks(row)
+    assert len(blocks) >= 0.95 * D522_BLOCKS, f"full_revalidation end: {len(blocks)}/{D522_BLOCKS}"
+    assert row.status in ("complete", "partial") and row.status == "complete"
+    assert row.recording_plays == 2
+
+
+def test_d522_full_play_partial_refetch_fills_gaps(db, event, device, monkeypatch):
+    """partial_refetch (row with recording_plays=2 and gaps): the daemon captures only
+    the missing blocks of the sweeping window; at play end >= 95% of the 250 expected
+    blocks are merged and the status is correct."""
+    _daemon_mode(monkeypatch)
+    _d522_song(db, event)
+    now = to_iso(datetime.now(timezone.utc))
+    seed_blocks = {i: [0.5, 0.5] for i in range(D522_BLOCKS) if i % 25 not in (7, 13)}  # 20 gaps
+    db.add(TrackWaveformRecording(event_id=event.id, spotify_track_id="trk-rec",
+                                  seconds=json.dumps({str(k): v for k, v in seed_blocks.items()}),
+                                  duration_ms=D522_DURATION_MS, status="partial", block_ms=100,
+                                  recording_plays=2, created_at=now, updated_at=now))
+    db.commit()
+    _d522_play(db, device, only_missing=True)
+    row = wr.get_recording(db, event.id, "trk-rec")
+    blocks = wr._load_blocks(row)
+    assert len(blocks) >= 0.95 * D522_BLOCKS, f"partial_refetch end: {len(blocks)}/{D522_BLOCKS}"
+    assert row.status in ("complete", "partial") and row.status == "complete"
+    assert row.recording_plays == 3
+
+
+def test_d522_invalidated_row_reset_at_recording_start(db, event, song, device, monkeypatch):
+    """D-522 (error 4): when a new recording of an invalidated song begins, the old wave
+    is dropped immediately - recordings_map stops serving it and only the new blocks
+    appear afterwards (no reload needed)."""
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    import asyncio
+
+    from app.routes import admin_playlist as ap
+
+    asyncio.run(ap.invalidate_song_waveform(song.id, db=db, actor=_actor(db)))
+    db.commit()
+    assert wr.get_recording(db, event.id, "trk-rec").status == "invalidated"
+    # the old wave is still served while no new recording has started (D-487)
+    res = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert len(res["waveforms"]["trk-rec"]) == 100
+    # a play of the song starts (song change to playing) -> the row resets at once
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    device_routes._wf_sessions.clear()
+    device_routes.heartbeat(_beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100}), db=db, x_device_token="tok")
+    db.commit()
+    device_routes.heartbeat(_beat({"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 100}, samples=[[0, [0.9, 0.9]], [1, [0.8, 0.8]]]), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "growing", f"invalidated row must reset to growing at recording start: {row.status}"
+    assert wr._load_blocks(row) == {0: [0.9, 0.9], 1: [0.8, 0.8]}, "only the new blocks stay, the old wave is gone"
+    # growing rows are not served by the complete read path -> the card cannot show old bars
+    res = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert "trk-rec" not in res["waveforms"] or res["waveforms"]["trk-rec"] in ([], None)
+    live = wr.live_waveform(db, event.id, "trk-rec")
+    assert live["values"] == {"0": [0.9, 0.9], "1": [0.8, 0.8]}
+    device_routes._wf_sessions.clear()
+
+
+def test_d522_noise_threshold_keeps_mastered_keeps_flat_noise(db, event, song):
+    # essentially flat loud signal -> still noise (p90-p10 = 0 <= 0.01)
+    assert wr.is_silent_or_noise([0.5] * 100)
+    # mastered profile p90-p10 = 0.02 > 0.01 -> NOT noise anymore (old threshold 0.03 discarded it)
+    assert not wr.is_silent_or_noise([0.5 + 0.01 * (i % 3) for i in range(100)])
+    # just above the threshold (p90-p10 = 1/64 > 0.01) -> kept
+    assert not wr.is_silent_or_noise([0.5, 0.5 + 1 / 64] * 50)
+    # dynamics above the threshold -> kept
+    assert not wr.is_silent_or_noise([0.3 + 0.5 * ((i % 10) / 9) for i in range(100)])

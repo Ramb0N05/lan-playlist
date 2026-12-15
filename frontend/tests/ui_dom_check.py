@@ -3594,6 +3594,103 @@ def main() -> int:
 
             check("d506-sse-fallback-poll-1s", c_d506_sse_fallback_poll_1s)
 
+            def c_d522_bar_count_non_falling_over_snapshots():
+                # D-522: the rendered waveform bar count of the current song's card must be
+                # non-falling over consecutive snapshots while the recording grows (SSE
+                # blocks deltas + status polls)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                    time.sleep(0.25)
+
+                def bar_count():
+                    return driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                        "return el ? el.querySelector('svg').querySelectorAll('rect.waveform-bar').length : 0;"
+                    )
+
+                seen = [bar_count()]
+                # grow the recording in three steps via heartbeat sample deltas (80 -> 110 -> 150 blocks)
+                for start, upto in ((80, 110), (110, 150)):
+                    httpx.post(
+                        f"{daemon_url}/api/device/heartbeat",
+                        json={
+                            "spotify_process_status": "running",
+                            "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": upto * 100},
+                            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                            "default_device": "d1",
+                            "waveform_samples": [[i, [0.3 + 0.05 * (i % 5), 0.3 + 0.05 * (i % 5)]] for i in range(start, upto)],
+                        },
+                        headers={"X-Device-Token": "tok"},
+                        timeout=5,
+                    )
+                    deadline = time.time() + 5
+                    while time.time() < deadline:
+                        n = bar_count()
+                        seen.append(n)
+                        if n >= upto * 2:
+                            break
+                        time.sleep(0.25)
+                    seen.append(bar_count())
+                assert all(seen[i + 1] >= seen[i] for i in range(len(seen) - 1)), f"D-522: bar count must be non-falling over snapshots: {seen}"
+                assert seen[-1] >= 150 * 2, f"D-522: card must show at least 150 blocks x 2 = 300 bars at the end: {seen}"
+                # restore the seed state (t1 growing with 130 blocks)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d522-bar-count-non-falling", c_d522_bar_count_non_falling_over_snapshots)
+
+            def c_d522_invalidated_rerecord_clears_old_wave():
+                # D-522 (error 4): t1 invalidated with an old 80-block wave; when a new recording
+                # of t1 begins (song change to t1 + samples), the card must show ONLY the new
+                # blocks by the second status poll, without a reload
+                set_recording(daemon_db, "t1", {i: 0.9 if i % 3 == 0 else 0.7 for i in range(80)}, "invalidated", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
+                driver.get(daemon_url)
+                time.sleep(1.5)
+                # old invalidated wave is still served before the new recording starts (D-487)
+                n_old = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                    "return el ? el.querySelector('svg').querySelectorAll('rect.waveform-bar').length : 0;"
+                )
+                assert n_old == 160, f"D-522 seed: invalidated wave visible before re-record (80 blocks x 2 = 160 bars): {n_old}"
+                # new recording of t1 begins: song change to Testlied + 12 new blocks (0..11)
+                httpx.post(
+                    f"{daemon_url}/api/device/heartbeat",
+                    json={
+                        "spotify_process_status": "running",
+                        "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1200},
+                        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                        "default_device": "d1",
+                        "waveform_samples": [[i, [0.2 + 0.05 * (i % 4), 0.2 + 0.05 * (i % 4)]] for i in range(12)],
+                    },
+                    headers={"X-Device-Token": "tok"},
+                    timeout=5,
+                )
+                # by the second status poll at the latest the card shows exclusively the new blocks
+                deadline = time.time() + 12  # status poll 5 s with SSE -> second poll <= ~10 s
+                ok = False
+                last = None
+                while time.time() < deadline:
+                    last = driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                        "const svg = el ? el.querySelector('svg') : null;"
+                        "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
+                        "return {n: rects.length, firstX: rects.length ? Number(rects[0].getAttribute('x')) : null};"
+                    )
+                    if last["n"] == 24 and last["firstX"] is not None and abs(last["firstX"] - 0.04) < 0.01:
+                        ok = True
+                        break
+                    time.sleep(0.5)
+                assert ok, f"D-522: after recording start the card must show only the 12 new blocks (24 bars, firstX=0.04): {last}"
+                # restore the seed state
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d522-invalidated-rerecord-clears-old-wave", c_d522_invalidated_rerecord_clears_old_wave)
+
             def c_d509_sse_position_identity_mismatch_keeps_old_song():
                 # D-509: a heartbeat for the NEXT song publishes a position event with the
                 # new track's identity while the UI still shows the old song - the event

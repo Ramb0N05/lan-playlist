@@ -36,7 +36,12 @@ LEGACY_BLOCK_MS = 1000
 # "mostly silence or noise" - all samples of such a play are discarded
 SILENCE_FLOOR = 0.02  # block level (mean of l, r) below this counts as silent
 SILENCE_SHARE = 0.90  # share of silent blocks at/above which a play is "mostly silent"
-NOISE_DYN_RANGE = 0.03  # p90 - p10 of block levels at/below which a play is flat
+# D-522 (aendert D-497 A3): the noise clause must not catch mastered songs - a loud,
+# heavily compressed master still shows a small but nonzero 100 ms RMS dynamic range
+# (p90 - p10 in the 0.01..0.03 band), so only an essentially FLAT loud signal
+# (p90 - p10 <= 0.01) counts as noise now; the former 0.03 threshold discarded the
+# complete play of most mastered songs and the wave never completed
+NOISE_DYN_RANGE = 0.01  # p90 - p10 of block levels at/below which a play is flat
 NOISE_MEAN_LEVEL = 0.03  # ...and the mean level at/above which flat = noise
 # D-497: a revalidation block deviating more than this (absolute, per channel, 0..1)
 # from the stored value marks the revalidation as pending
@@ -222,11 +227,12 @@ def _percentile(sorted_vals: list[float], q: float) -> float:
 
 
 def is_silent_or_noise(levels: list[float]) -> bool:
-    """D-497 (A3 criteria): a play whose block levels are mostly below SILENCE_FLOOR
-    (share >= SILENCE_SHARE) is 'mostly silent'; a play whose dynamic range
-    (p90 - p10) is <= NOISE_DYN_RANGE while its mean level is >= NOISE_MEAN_LEVEL is
-    flat noise. A quiet sung passage (low mean but real dynamic range, or mean below
-    the noise floor) is NOT classified as silence/noise."""
+    """D-497 (A3 criteria, aendert D-522): a play whose block levels are mostly below
+    SILENCE_FLOOR (share >= SILENCE_SHARE) is 'mostly silent'; a play whose dynamic
+    range (p90 - p10) is <= NOISE_DYN_RANGE (0.01 - essentially flat) while its mean
+    level is >= NOISE_MEAN_LEVEL is flat noise. Mastered songs with a small but real
+    dynamic range (p90 - p10 > 0.01) are NOT noise; a quiet sung passage (low mean but
+    real dynamic range, or mean below the noise floor) is NOT classified either."""
     vals = sorted(float(v) for v in levels if v is not None)
     if not vals:
         return True  # no audio at all -> discard
@@ -475,6 +481,23 @@ def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str
     for row in rows:
         out[row.spotify_track_id] = recording_values(row)
     return out
+
+
+def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now: datetime | None = None) -> bool:
+    """D-522 (aendert D-487): a new recording of an invalidated song has STARTED - drop
+    the old stored wave immediately (not only on the first delivered sample), so the
+    old values stop being served by recordings_map/live_waveform from the next status
+    read on. Returns True when a row was reset."""
+    now = now or _now()
+    row = get_recording(db, event_id, track_id)
+    if row is None or row.status != "invalidated":
+        return False
+    row.seconds = "{}"
+    row.block_ms = BLOCK_MS
+    row.status = "growing"
+    row.updated_at = to_iso(now)
+    db.flush()
+    return True
 
 
 def invalidate_all(db: Session, event_id: int, now: datetime | None = None) -> int:
