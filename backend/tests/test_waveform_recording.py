@@ -1175,3 +1175,29 @@ def test_d511_live_and_total_bpm_reach_status_and_waveforms(db, event, song, dev
     wf = public_routes.public_waveforms(ids="trk-rec", db=db)
     assert wf["bpms"]["trk-rec"] is not None and abs(wf["bpms"]["trk-rec"] - 120) <= 3
     device_routes._wf_sessions.clear()
+
+
+# --- D-516: waveform_record pushed actively per /command on a play start ---
+
+
+def test_d516_heartbeat_pushes_record_request_on_play_start(db, event, song, device, monkeypatch):
+    from app.scheduler import jobs
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    pushes = []
+    monkeypatch.setattr(jobs, "request_waveform_record_push", lambda *a: pushes.append(a) or True)
+    # no recording row -> needs_recording -> record_request; song change -> push
+    device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    db.commit()
+    assert len(pushes) == 1 and pushes[0][0] == device.id
+    assert pushes[0][1]["spotify_track_id"] == "trk-rec" and pushes[0][1]["mode"] == "initial" and "duration_ms" in pushes[0][1]
+    # same song again (no play start) -> heartbeat refreshes the field but no new push
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 9000}), db=db, x_device_token="tok")
+    db.commit()
+    assert len(pushes) == 1, f"D-516: no push without a play start: {pushes}"
+    # repeat (position jumps back > 5 s, D-508) counts as a play start -> push again
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 200}), db=db, x_device_token="tok")
+    db.commit()
+    assert len(pushes) == 2, f"D-516: repeat play start must push again: {pushes}"
+    device_routes._wf_sessions.clear()

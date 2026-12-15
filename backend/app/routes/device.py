@@ -121,6 +121,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # finalize on track change/stop, request recording when data is missing
     waveform_ack = None
     record_request = None
+    wf_record_push = None  # D-516: (device_id, args) to push actively per /command on a play start
     wf_delta = None  # D-506: (samples, frontier) published to the SSE stream after commit
     if get_settings().waveform_source == "daemon":
         from ..services import waveform_recording
@@ -206,6 +207,10 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 }
                 if wf_mode == "partial_refetch":
                     record_request["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)
+                if song_changed or repeat_play:
+                    # D-516: a play start with a recording-needed waveform -> push the
+                    # record request actively to the daemon (fire-and-forget after commit)
+                    wf_record_push = (device.id, dict(record_request))
     db.commit()
     # D-506: publish live events to all open SSE connections (thread-safe; the route
     # runs in a worker thread, the stream generators live on the event loop)
@@ -234,6 +239,12 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         from ..scheduler.jobs import request_watchdog_tick
 
         request_watchdog_tick()
+    if wf_record_push is not None:
+        # D-516: play start with a recording-needed waveform -> push waveform_record to
+        # the daemon now (fire-and-forget background task, never blocks the heartbeat)
+        from ..scheduler.jobs import request_waveform_record_push
+
+        request_waveform_record_push(*wf_record_push)
     # C5: a fresh daemon report with shuffle=true triggers the immediate auto-disable
     # in the background (same non-blocking pattern as MOD-357); the due-check (global
     # flag on + at most one attempt per 30 s) runs here, the heartbeat never blocks

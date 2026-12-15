@@ -200,6 +200,43 @@ def _shuffle_disable_foreign_gate(db: Session) -> bool:
     return compute_queue_state(db, pseudo, wd) == "foreign_playlist"
 
 
+_record_push_lock = threading.Lock()
+
+
+def request_waveform_record_push(device_id: int, args: dict) -> bool:
+    """D-516: fire-and-forget push of a waveform_record command to the daemon listener
+    (MOD-357 pattern): the backend detected a play start with a recording-needed
+    waveform and pushes the request actively per /command instead of waiting for the
+    next heartbeat beat. Non-blocking for the heartbeat handler: own DB session in a
+    background thread, in-flight guarded. The heartbeat field waveform_record_requested
+    stays as refresh/fallback, the ack semantics (waveform_ack) are unchanged."""
+    if not _record_push_lock.acquire(blocking=False):
+        return False
+
+    def _run() -> None:
+        try:
+            import asyncio
+
+            from ..db import get_session_factory
+            from ..services.playback import daemon_action
+
+            async def _push() -> None:
+                db = get_session_factory()()
+                try:
+                    await daemon_action(db, device_id, "waveform_record", None, args)
+                finally:
+                    db.close()
+
+            asyncio.run(_push())
+        except Exception:
+            logger.exception("waveform_record push to device %s failed", device_id)
+        finally:
+            _record_push_lock.release()
+
+    threading.Thread(target=_run, daemon=True, name="waveform-record-push").start()
+    return True
+
+
 def request_shuffle_disable() -> bool:
     """C5: run the shuffle auto-disable in the background (own DB session, in-flight
     guarded), so the heartbeat response never blocks. The global flag + the 30 s

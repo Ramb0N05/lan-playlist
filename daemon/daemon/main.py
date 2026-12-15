@@ -50,7 +50,7 @@ async def run() -> None:
     control, devices = load_platform_modules()
 
     from . import supervisor
-    from .heartbeat import heartbeat_loop
+    from .heartbeat import close_http_client, heartbeat_loop
     from .listener import create_listener
     from .logbuffer import LogRingBuffer
 
@@ -61,7 +61,12 @@ async def run() -> None:
     log_buffer = LogRingBuffer(secrets=(config.device_token,))
     logging.getLogger().addHandler(log_buffer)
 
-    app = create_listener(config, control, devices)
+    # D-471: loopback capture for daemon-mode waveforms; started lazily on the first
+    # waveform_record_requested from the backend (own thread, lazy audio import)
+    from .capture import WaveformCapture
+
+    capture = WaveformCapture(control)
+    app = create_listener(config, control, devices, capture=capture)  # D-516: capture reachable for the waveform_record command
     server_config = uvicorn.Config(app, host="0.0.0.0", port=config.listener_port, log_level="warning")
     server = uvicorn.Server(server_config)
 
@@ -74,16 +79,14 @@ async def run() -> None:
         "daemon starting on port %s (platform=%s, version=%s, dbus_backend=%s)",
         config.listener_port, sys.platform, get_version(), dbus_backend_name(control),
     )
-    # D-471: loopback capture for daemon-mode waveforms; started lazily on the first
-    # waveform_record_requested from the backend (own thread, lazy audio import)
-    from .capture import WaveformCapture
-
-    capture = WaveformCapture(control)
-    await asyncio.gather(
-        server.serve(),
-        supervision_loop(),
-        heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer, capture=capture),
-    )
+    try:
+        await asyncio.gather(
+            server.serve(),
+            supervision_loop(),
+            heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer, capture=capture),
+        )
+    finally:
+        await close_http_client()  # D-516: close the persistent heartbeat client on shutdown
 
 
 def main() -> None:

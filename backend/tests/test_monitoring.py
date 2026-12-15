@@ -31,6 +31,17 @@ from app.services import playback as playback_svc  # noqa: E402
 from app.timeutil import to_iso  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _reset_daemon_http_client():
+    # D-516: the persistent daemon client is a module global - reset it around every
+    # test so monkeypatched httpx.AsyncClient classes always take effect
+    import app.services.playback as pb
+
+    pb._daemon_http_client = None
+    yield
+    pb._daemon_http_client = None
+
+
 @pytest.fixture()
 def mdb():
     for suffix in ("", "-wal", "-shm"):
@@ -240,12 +251,16 @@ def test_daemon_route_forwards_device_volume(client, mdb, monkeypatch):
     import app.services.playback as pb
 
     monkeypatch.setattr(pb.httpx, "AsyncClient", FakeClient)
-    _login_admin(client)
-    r = client.post(f"/api/admin/playback/daemon/{device.id}/device_volume", json={"args": {"percent": 65}})
-    assert r.status_code == 200
-    assert r.json()["ok"] is True
-    assert captured["url"] == "http://10.0.0.9:9753/command"
-    assert captured["json"] == {"command": "device_volume", "args": {"percent": 65}}  # MOD-310
+    pb._daemon_http_client = None  # D-516: force construction through the patched class
+    try:
+        _login_admin(client)
+        r = client.post(f"/api/admin/playback/daemon/{device.id}/device_volume", json={"args": {"percent": 65}})
+        assert r.status_code == 200
+        assert r.json()["ok"] is True
+        assert captured["url"] == "http://10.0.0.9:9753/command"
+        assert captured["json"] == {"command": "device_volume", "args": {"percent": 65}}  # MOD-310
+    finally:
+        pb._daemon_http_client = None
 
 
 def test_daemon_route_rejects_spotify_volume(client, mdb):
@@ -1092,3 +1107,83 @@ def test_d515_waveforms_endpoint_keys_and_status_waveform_key(client, mdb, monke
     assert pub["current"]["waveform_key"] == {"key": 0, "mode": 1}  # C-Dur -> 8B
     wf = client.get("/api/public/waveforms?ids=t1").json()
     assert wf["keys"]["t1"] == {"key": 0, "mode": 1}
+
+
+# --- D-516: persistent daemon client, waveform_record whitelist + record push ---
+
+
+def test_d516_daemon_action_reuses_one_http_client(client, mdb, monkeypatch):
+    import app.services.playback as pb
+
+    device = PlaybackDevice(
+        name="pc", device_token_hash=playback_svc.hash_token("tok"),
+        last_seen=to_iso(datetime.now(timezone.utc)), listener_address="10.0.0.9:9753",
+        spotify_process_status="running", restart_on_exit=1, created_at=to_iso(datetime.now(timezone.utc)),
+    )
+    mdb.add(device)
+    mdb.commit()
+    playback_svc.remember_device_token(device.id, "tok")
+    created = {"n": 0}
+
+    class CountingClient:
+        def __init__(self, *a, **kw):
+            created["n"] += 1
+            self.is_closed = False
+
+        async def post(self, url, json=None, headers=None):
+            class R:
+                status_code = 200
+
+                def json(self):
+                    return {"ok": True}
+
+            return R()
+
+    monkeypatch.setattr(pb.httpx, "AsyncClient", CountingClient)
+    pb._daemon_http_client = None
+    try:
+        import asyncio
+
+        for _ in range(3):
+            asyncio.run(pb.daemon_action(mdb, device.id, "list_devices", None, None))
+        assert created["n"] == 1, f"D-516: expected ONE persistent daemon client, got {created['n']}"
+    finally:
+        pb._daemon_http_client = None
+
+
+def test_d516_daemon_route_whitelists_waveform_record(client, mdb):
+    _login_admin(client)
+    # waveform_record passes the whitelist (reaches daemon_action -> no_device, not 422)
+    r = client.post("/api/admin/playback/daemon/1/waveform_record", json={"args": {"spotify_track_id": "t1", "duration_ms": 1000, "mode": "initial"}})
+    assert r.status_code == 200
+    assert r.json()["error"]["code"] == "no_device"
+    assert client.post("/api/admin/playback/daemon/1/bogus", json={}).status_code == 422
+
+
+def test_d516_request_waveform_record_push_calls_daemon_action(monkeypatch):
+    import time as _time
+
+    from app.scheduler import jobs
+
+    calls = []
+
+    async def fake_daemon_action(db, device_id, action, actor_id, args=None):
+        calls.append((device_id, action, args))
+        return {"ok": True}
+
+    import app.services.playback as pb
+
+    monkeypatch.setattr(pb, "daemon_action", fake_daemon_action)
+    # the push resolves daemon_action via the jobs module import inside _run -> patch there
+    monkeypatch.setattr("app.scheduler.jobs.daemon_action", fake_daemon_action, raising=False)
+    args = {"spotify_track_id": "t1", "duration_ms": 1000, "mode": "initial"}
+    assert jobs.request_waveform_record_push(7, args) is True
+    # wait for the background thread (in-flight lock released again)
+    deadline = _time.time() + 5
+    while _time.time() < deadline and not calls:
+        _time.sleep(0.05)
+    assert calls and calls[0][0] == 7 and calls[0][1] == "waveform_record" and calls[0][2] == args
+    # a second immediate call while in flight is skipped, afterwards possible again
+    deadline = _time.time() + 5
+    while _time.time() < deadline and jobs._record_push_lock.locked():
+        _time.sleep(0.05)

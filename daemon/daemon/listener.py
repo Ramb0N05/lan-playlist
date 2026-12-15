@@ -47,7 +47,26 @@ ALLOWED_COMMANDS = {
     "open_playlist", "client_start", "client_restart", "list_devices", "set_device",
     # D-103: skip + client shuffle/loop control
     "next", "set_shuffle", "set_loop",
+    # D-516: proactive waveform record push from the backend (args identical to the
+    # heartbeat field waveform_record_requested)
+    "waveform_record",
 }
+
+
+def _apply_waveform_record(capture, args: dict) -> bool:
+    """D-516: apply a pushed waveform_record command - same semantics as the
+    waveform_record_requested handling in the heartbeat loop: in mode
+    "partial_refetch" the missing_blocks list limits the capture to exactly those
+    blocks, in every other mode the whole track is captured; then request + start."""
+    if capture is None:
+        return False
+    if args.get("mode") == "partial_refetch":
+        capture.set_target_blocks(args.get("missing_blocks"))
+    else:
+        capture.set_target_blocks(None)
+    capture.set_requested(True)
+    capture.ensure_started()
+    return True
 
 
 def _unsupported_platform() -> dict:
@@ -111,8 +130,9 @@ def _session_error() -> dict | None:
     return None
 
 
-def create_listener(config, control, devices) -> FastAPI:
-    """Build the listener app; control/devices are the platform modules."""
+def create_listener(config, control, devices, capture=None) -> FastAPI:
+    """Build the listener app; control/devices are the platform modules.
+    D-516: capture is the WaveformCapture the waveform_record command drives."""
     app = FastAPI(title="lan-playlist-daemon-listener", version=get_version())
     token_hash = hashlib.sha256(config.device_token.encode()).hexdigest()
 
@@ -188,6 +208,12 @@ def create_listener(config, control, devices) -> FastAPI:
                 if isinstance(result, dict) and result.get("ok") and "percent" in result:
                     return {"ok": True, "state": {"percent": result["percent"]}}
                 return result if isinstance(result, dict) else {"ok": True, "state": {"percent": result}}
+            elif cmd == "waveform_record":
+                # D-516: proactive record push from the backend (fire-and-forget from the
+                # heartbeat handler); the heartbeat field stays as refresh/fallback
+                if not _apply_waveform_record(capture, args):
+                    return {"ok": False, "error": {"code": "no_capture", "message": "Kein Waveform-Capture verfügbar"}}
+                return {"ok": True, "state": {"waveform_record": {"spotify_track_id": args.get("spotify_track_id"), "mode": args.get("mode")}}}
             elif cmd == "list_devices":
                 return {"ok": True, "state": {"devices": devices.list_devices()}}
             elif cmd == "set_device":

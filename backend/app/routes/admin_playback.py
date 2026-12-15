@@ -36,7 +36,7 @@ async def webapi_control(action: str, payload: dict | None = None, db: Session =
 
 @router.post("/playback/daemon/{device_id}/{action}")
 async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
-    if action not in ("play", "pause", "volume", "device_volume", "get_volume", "get_device_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device", "next", "set_shuffle", "set_loop"):  # D-103 adds next/set_shuffle/set_loop
+    if action not in ("play", "pause", "volume", "device_volume", "get_volume", "get_device_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device", "next", "set_shuffle", "set_loop", "waveform_record"):  # D-103 adds next/set_shuffle/set_loop; D-516 adds waveform_record
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
     result = await daemon_action(db, device_id, action, admin.id, payload.get("args") if payload else None)
     # MOD-352: keep the stored daemon report in sync with the device state that

@@ -38,6 +38,25 @@ HEARTBEAT_RECORDING_SEC = 0.5
 HEARTBEAT_IDLE_SEC = 5.0
 
 
+# D-516: one persistent httpx.AsyncClient per process (keep-alive) for the heartbeat
+# instead of a new client per beat; closed on shutdown via close_http_client()
+_http_client: httpx.AsyncClient | None = None
+
+
+def get_http_client() -> httpx.AsyncClient:
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(timeout=10.0)
+    return _http_client
+
+
+async def close_http_client() -> None:
+    global _http_client
+    if _http_client is not None:
+        await _http_client.aclose()
+        _http_client = None
+
+
 def lan_ip() -> str:
     """Best-effort LAN address of this machine (loopback-only fallback)."""
     try:
@@ -99,12 +118,12 @@ async def send_heartbeat(
     loopback_available: bool | None = None,
 ) -> dict:
     payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available)
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            f"{config.app_url}/api/device/heartbeat",
-            json=payload,
-            headers={"X-Device-Token": config.device_token},
-        )
+    client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
+    response = await client.post(
+        f"{config.app_url}/api/device/heartbeat",
+        json=payload,
+        headers={"X-Device-Token": config.device_token},
+    )
     if response.status_code == 409:
         # backend asks for the heavy payload on the next beat
         try:

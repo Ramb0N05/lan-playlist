@@ -706,9 +706,13 @@ async def test_send_heartbeat_light_payload_has_no_heavy_fields():
             super().__init__(*a, **kw)
 
     hb.httpx.AsyncClient = PatchedClient
+    hb._http_client = None  # D-516: force construction through the patched class
     try:
         await send_heartbeat(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False)
     finally:
+        if hb._http_client is not None:
+            await hb._http_client.aclose()
+        hb._http_client = None
         hb.httpx.AsyncClient = original
     assert "playback" in captured["body"] and "spotify_process_status" in captured["body"]
     assert "audio_devices" not in captured["body"] and "listener_address" not in captured["body"]  # PLA-012
@@ -2869,3 +2873,77 @@ async def test_heartbeat_anchor_ts_after_varying_get_state_latency_d507():
     for (pos, ts), (t_before, t_after) in zip(cap.anchors, control.spans):
         assert ts is not None and abs(ts - t_after) < 1e-9, f"anchor ts {ts} must be post-get_state {t_after} (pre-call {t_before}): {cap.anchors}"
         assert ts > t_before
+
+
+async def test_d516_persistent_heartbeat_client_reused_and_closed():
+    # D-516a: one persistent httpx.AsyncClient per process for all heartbeat beats
+    # (keep-alive) instead of a new client per beat; close_http_client closes it
+    import daemon.heartbeat as hb
+    from daemon.heartbeat import send_heartbeat
+
+    created = {"n": 0}
+    original = httpx.AsyncClient
+
+    class CountingClient(original):
+        def __init__(self, *a, **kw):
+            created["n"] += 1
+            kw["transport"] = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+            super().__init__(*a, **kw)
+
+    hb.httpx.AsyncClient = CountingClient
+    hb._http_client = None
+    try:
+        await send_heartbeat(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False)
+        await send_heartbeat(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False)
+        await send_heartbeat(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=True)
+        assert created["n"] == 1, f"D-516: expected ONE persistent client, got {created['n']}"
+        assert hb._http_client is not None and not hb._http_client.is_closed
+        await hb.close_http_client()
+        assert hb._http_client is None
+    finally:
+        hb._http_client = None
+        hb.httpx.AsyncClient = original
+
+
+async def test_d516_listener_waveform_record_command():
+    # D-516b: the new listener command waveform_record is whitelisted and drives the
+    # capture exactly like the heartbeat field (args identical); without a capture it
+    # is a defined error, unknown commands stay rejected
+    from daemon.listener import ALLOWED_COMMANDS, create_listener
+
+    assert "waveform_record" in ALLOWED_COMMANDS
+
+    class StubCapture:
+        def __init__(self):
+            self.requested = False
+            self.started = False
+            self.targets = "unset"
+
+        def set_target_blocks(self, blocks):
+            self.targets = None if blocks is None else set(blocks)
+
+        def set_requested(self, requested):
+            self.requested = requested
+
+        def ensure_started(self):
+            self.started = True
+
+    cap = StubCapture()
+    app = create_listener(FakeConfig(), FakeControl(), FakeDevices(), capture=cap)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    headers = {"X-Device-Token": FakeConfig().device_token}
+    # partial_refetch -> missing_blocks become the target set
+    r = client.post("/command", json={"command": "waveform_record", "args": {"spotify_track_id": "t1", "duration_ms": 1000, "mode": "partial_refetch", "missing_blocks": [3, 4]}}, headers=headers)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert cap.requested is True and cap.started is True and cap.targets == {3, 4}
+    # other modes -> capture everything (target None)
+    r = client.post("/command", json={"command": "waveform_record", "args": {"spotify_track_id": "t1", "duration_ms": 1000, "mode": "initial"}}, headers=headers)
+    assert r.json()["ok"] is True and cap.targets is None
+    # no capture -> defined error, unknown command still rejected
+    app2 = create_listener(FakeConfig(), FakeControl(), FakeDevices(), capture=None)
+    r = TestClient(app2).post("/command", json={"command": "waveform_record", "args": {"spotify_track_id": "t1"}}, headers=headers)
+    assert r.json()["ok"] is False and r.json()["error"]["code"] == "no_capture"
+    r = client.post("/command", json={"command": "bogus"}, headers=headers)
+    assert r.json()["ok"] is False and r.json()["error"]["code"] == "unknown_command"

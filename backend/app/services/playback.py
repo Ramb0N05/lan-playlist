@@ -165,6 +165,18 @@ async def webapi_action(db: Session, action: str, spotify_client, actor_id: int 
     return {"ok": True, "state": {"action": action, "device_id": device_id}}
 
 
+_daemon_http_client: httpx.AsyncClient | None = None
+
+
+def _get_daemon_client() -> httpx.AsyncClient:
+    """D-516: one persistent AsyncClient (keep-alive) for all daemon commands instead
+    of a new client per command; recreated when closed."""
+    global _daemon_http_client
+    if _daemon_http_client is None or getattr(_daemon_http_client, "is_closed", False):
+        _daemon_http_client = httpx.AsyncClient(timeout=10.0)
+    return _daemon_http_client
+
+
 async def daemon_action(db: Session, device_id: int, action: str, actor_id: int | None, args: dict | None = None) -> dict:
     """Forward a command to the daemon listener with the device token (ANF-106).
 
@@ -196,8 +208,7 @@ async def daemon_action(db: Session, device_id: int, action: str, actor_id: int 
             args["context_track_uri"] = f"spotify:track:{first.spotify_track_id}?context=spotify:playlist:{event.active_playlist_id}"
     host, _, port = device.listener_address.partition(":")
     url = f"http://{host}:{port}/command"
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(url, json={"command": action, "args": args or {}}, headers={"X-Device-Token": plain})
+    response = await _get_daemon_client().post(url, json={"command": action, "args": args or {}}, headers={"X-Device-Token": plain})
     audit.log_action(db, "playback_command", {"channel": "daemon", "device_id": device_id, "action": action, "args": args}, actor_user_id=actor_id)
     db.commit()
     try:
