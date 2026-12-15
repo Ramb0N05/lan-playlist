@@ -93,6 +93,15 @@ Heartbeat protocol (ANF-107, every `heartbeat_interval_sec`): the light beat car
 pairs since the last `waveform_ack`, acknowledged via `waveform_ack` in the response),
 and the backend answers with `waveform_record_requested` when it wants the daemon to
 record the current track; `loopback_available` rides along in the heavy payload.
+Loopback capture (D-471/D-477): Windows via WASAPI loopback (sounddevice); Linux via a
+subprocess chain of system tools - `pactl get-default-sink` resolves the default sink,
+`parecord --raw --format=s16le --rate=44100 --channels=1 --device=<sink>.monitor` (or
+`@DEFAULT_MONITOR@`) records its monitor as raw PCM. This needs `pulseaudio-utils`
+(PulseAudio) or `pipewire-pulse` (PipeWire, which speaks the Pulse protocol incl.
+pactl/parecord); without those tools, without an audio server or without a monitor the
+daemon stays in the defined no-loopback state (WARNING log, no waveform data sent).
+Pure ALSA setups are not a loopback source on their own (snd-aloop would need explicit
+routing). No additional Python dependency.
 
 The install script installs the console entry point into a venv that is
 executable by the service user (`[project.scripts]` in
@@ -139,7 +148,7 @@ Monitoring shows the current song on both the public start page and the admin mo
 Song cards can show a waveform background. The source is configured via `WAVEFORM_SOURCE` (see `.env.example`):
 
 - `api` (default): fetched from Spotify `GET /v1/audio-analysis/{track_id}` (D-453). **Only works with a Spotify business account with extended quota** - with a normal Premium account this endpoint answers a permanent 403, waveforms stay empty and are retried after 24 h.
-- `daemon`: recorded by the daemon via loopback capture of the default output on the playback PC (D-471..D-473), transported inside the heartbeat. No Spotify quota needed; requires loopback access (WASAPI loopback on Windows). Without loopback access or an offline daemon the cards show a flat placeholder wave plus a hint.
+- `daemon`: recorded by the daemon via loopback capture of the default output on the playback PC (D-471..D-473, D-477), transported inside the heartbeat. No Spotify quota needed; requires loopback access: WASAPI loopback on Windows, on Linux `parecord`/`pactl` from `pulseaudio-utils` (or `pipewire-pulse` on PipeWire systems) recording the default sink's monitor. Without loopback access or an offline daemon the cards show a flat placeholder wave plus a hint.
 - `off`: no waveforms at all - the frontend renders neither wave nor placeholder.
 
 `/api/public/status` reports the active mode as `waveform_source`.

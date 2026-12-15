@@ -228,3 +228,120 @@ def test_build_payload_waveform_fields():
     payload = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=True,
                             playback={"playing": True, "title": "T"}, loopback_available=False)
     assert payload["loopback_available"] is False
+
+
+# --- D-477: Linux loopback via the Pulse/PipeWire subprocess chain (no audio device, S-03) ---
+
+import io
+import logging
+import shutil
+import struct
+import subprocess
+import sys
+
+from daemon.capture import _LinuxLoopbackStream
+
+
+def _pcm_block(amplitude: float, seconds: int = 1, rate: int = 44100) -> bytes:
+    """One 1 s block of raw s16le mono PCM (rate * 2 = 88200 bytes at 44100 Hz)."""
+    n = rate * seconds
+    return struct.pack("<%dh" % n, *([int(amplitude * 32767)] * n))
+
+
+class _FakeProc:
+    """Subprocess stand-in: stdout is a BytesIO with scripted PCM, no real process."""
+
+    def __init__(self, data: bytes):
+        self.stdout = io.BytesIO(data)
+        self.terminated = False
+        self.killed = False
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        self.killed = True
+
+
+def test_linux_reader_s16le_rms_and_block_boundaries():
+    rate = 44100
+    data = _pcm_block(0.5) + _pcm_block(0.25)  # two 1 s blocks = 2 * 88200 bytes
+    stream = _LinuxLoopbackStream(_FakeProc(data), rate)
+    samples1, overflowed = stream.read(frames=rate)
+    assert overflowed is False
+    assert len(samples1) == rate  # exactly one 1 s block (88200 bytes) per read
+    assert rms_value(samples1) == pytest.approx(0.5, abs=1e-3)
+    samples2, _ = stream.read(frames=rate)
+    assert len(samples2) == rate
+    assert rms_value(samples2) == pytest.approx(0.25, abs=1e-3)
+    with pytest.raises(RuntimeError):
+        stream.read(frames=rate)  # EOF -> defined stream-ended error, no partial block
+
+
+def test_linux_default_monitor_device_resolution(monkeypatch):
+    cap = WaveformCapture()
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    class _Ok:
+        returncode = 0
+        stdout = "alsa_output.pci-0000_00_1f.3.analog-stereo\n"
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Ok())
+    assert cap._default_monitor_device() == "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
+
+    class _Fail:
+        returncode = 1
+        stdout = ""
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Fail())
+    assert cap._default_monitor_device() == "@DEFAULT_MONITOR@"  # pactl fails -> generic selector
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "pactl" else f"/usr/bin/{name}")
+    assert cap._default_monitor_device() == "@DEFAULT_MONITOR@"  # no pactl -> generic selector
+
+
+def test_linux_missing_tools_stay_no_loopback(monkeypatch, caplog):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda name: None)  # no parecord/pactl/pw-record anywhere
+    cap = WaveformCapture()
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 0})
+    with caplog.at_level(logging.WARNING):
+        cap._run()
+    assert cap.loopback_available is False  # defined no-loopback state, no error path
+    assert cap.samples_since(-1) == []  # nothing recorded -> no waveform_samples are ever sent
+    assert any("no-loopback" in r.getMessage() for r in caplog.records)
+
+
+def test_linux_run_ingests_via_progress_ms_seek_and_no_double_bucket(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    blocks = _pcm_block(0.8) + _pcm_block(0.4) + _pcm_block(0.1)  # three 1 s blocks
+    proc = _FakeProc(blocks)
+    factory_calls = []
+
+    def factory(cmd, **kwargs):
+        factory_calls.append(cmd)
+        return proc
+
+    positions = iter([5000, 1000, 5000])  # third block seeks back to second 5
+
+    class _Ctrl:
+        def get_state(self):
+            return {"playing": True, "title": "T", "position_ms": next(positions)}
+
+    cap = WaveformCapture(control=_Ctrl(), process_factory=factory)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 5000})
+    cap._run()  # ingests 3 blocks, the 4th read hits EOF -> stream-ended warning, run returns
+    cmd = factory_calls[0]
+    assert cmd[0] == "parecord"
+    assert "--raw" in cmd and "--format=s16le" in cmd and "--rate=44100" in cmd and "--channels=1" in cmd
+    assert any(a.startswith("--device=") for a in cmd)
+    samples = cap.samples_since(-1)
+    assert [s[0] for s in samples] == [1, 5]  # second index mapped via progress_ms, never the wall clock
+    assert samples[0][1] == pytest.approx(0.4, abs=1e-3)  # second 1 from the second block
+    assert samples[1][1] == pytest.approx(0.8, abs=1e-3)  # second 5; the seek back did NOT overwrite it
+    assert proc.terminated is True  # stream closed on exit

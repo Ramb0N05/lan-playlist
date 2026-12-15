@@ -2,8 +2,41 @@
 
 Windows: WASAPI loopback via sounddevice (lazy import - the module must import
 cleanly on headless CI and on machines without the dependency; the defined
-no-loopback state then simply records nothing). Linux without a PulseAudio monitor
-stays in the no-loopback state as well.
+no-loopback state then simply records nothing).
+
+Linux (D-477, aendert D-471): subprocess chain of system tools instead of
+sounddevice, because PortAudio's Linux host API is ALSA-only and does not
+reliably list Pulse/PipeWire monitor sources (python-sounddevice issue #609;
+Debian builds PortAudio without Pulse support). Under PulseAudio AND under
+PipeWire (via pipewire-pulse, which implements the Pulse protocol including
+pactl/parecord) the monitor of the default output is a source named
+"<sink>.monitor"; `pactl get-default-sink` yields the sink name and
+`parecord --device=@DEFAULT_MONITOR@` selects the default monitor directly
+(pacat(1)). `parecord --raw --format=s16le --rate=44100 --channels=1` writes
+raw PCM to stdout, read from the subprocess pipe in 88200-byte blocks (one 1 s
+block at 44100 Hz s16le mono). pw-record (PipeWire tools) would be an
+alternative target selector, but the Pulse path already covers PipeWire systems
+via pipewire-pulse, so it is not wired in separately. Plain ALSA is NOT a
+solution on its own: snd-aloop is a kernel loopback card that playback must be
+explicitly routed into (alsa-project.org Matrix:Module-aloop) - it is only the
+layer underneath. Missing tools, no audio server or no monitor -> defined
+no-loopback state with a WARNING, no error path, nothing recorded.
+
+D-477 sources:
+- pacat(1) / pacat examples (ArchWiki PulseAudio): record the default monitor with
+  `parecord --device=@DEFAULT_MONITOR@`; monitor sources are named "<sink>.monitor";
+  `pactl get-default-sink` prints the default sink name.
+  https://man.archlinux.org/man/pacat.1
+  https://wiki.archlinux.org/title/PulseAudio/Examples
+- pipewire-pulse implements the PulseAudio protocol (incl. pactl/parecord/pacat):
+  https://docs.pipewire.org/page_module_protocol_pulse.html
+- pw-record (PipeWire tools) as the native PipeWire recorder alternative:
+  https://docs.pipewire.org/page_man_pw-record_1.html
+- ALSA alone cannot capture other applications' output; snd-aloop needs explicit
+  routing: https://alsa-project.org/wiki/Matrix:Module-aloop
+- python-sounddevice issue #609 (PortAudio/ALSA does not list Pulse monitor sources
+  reliably on Linux):
+  https://github.com/python-sounddevice/python-sounddevice/issues/609
 
 Rules: recording happens only while the backend requested it (waveform_record_requested
 in the heartbeat response) AND a track is currently playing. Exactly one RMS value
@@ -17,11 +50,53 @@ from __future__ import annotations
 
 import logging
 import math
+import shutil
+import subprocess
+import sys
 import threading
+from array import array
 
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 44100
+BYTES_PER_SAMPLE = 2  # s16le
+
+
+class _LinuxLoopbackStream:
+    """Stream facade over a `parecord --raw` subprocess so the capture loop treats
+    Windows (sounddevice InputStream) and Linux (subprocess pipe) identically:
+    context manager + read(frames) -> (samples, overflowed). One read of
+    `sample_rate` frames consumes exactly sample_rate * 2 bytes of s16le PCM
+    (88200 bytes = one 1 s block at 44100 Hz). No audio device is touched by the
+    tests: the process factory is injectable (S-03)."""
+
+    def __init__(self, proc, sample_rate: int):
+        self._proc = proc
+        self._sample_rate = int(sample_rate)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self._proc.terminate()
+            self._proc.wait(timeout=2)
+        except Exception:
+            try:
+                self._proc.kill()
+            except Exception:
+                pass
+        return False
+
+    def read(self, frames: int):
+        want = int(frames) * BYTES_PER_SAMPLE
+        chunk = self._proc.stdout.read(want)
+        if len(chunk) < want:
+            raise RuntimeError("loopback stream ended (no PulseAudio/PipeWire server or monitor gone)")
+        pcm = array("h", chunk)  # s16le
+        if sys.byteorder == "big":
+            pcm.byteswap()
+        return [s / 32768.0 for s in pcm], False
 
 
 def rms_value(samples) -> float:
@@ -50,9 +125,12 @@ class WaveformCapture:
     inside _open_stream, so importing this module never requires sounddevice or
     an audio device (headless CI, S-03)."""
 
-    def __init__(self, control=None, sample_rate: int = SAMPLE_RATE):
+    def __init__(self, control=None, sample_rate: int = SAMPLE_RATE, process_factory=None):
         self._control = control
         self._sample_rate = int(sample_rate)
+        # D-477: injectable subprocess factory for the Linux path (tests, S-03);
+        # defaults to subprocess.Popen. Signature: factory(cmd, stdout=..., stderr=...)
+        self._process_factory = process_factory
         self._lock = threading.Lock()
         self._pending: dict[int, float] = {}
         self._requested = False
@@ -121,9 +199,17 @@ class WaveformCapture:
             self._thread.start()
 
     def _open_stream(self):
-        """Open the loopback input stream of the default output device. Lazy import:
-        without sounddevice or without a usable device this raises and the caller
-        stays in the no-loopback state."""
+        """Open the loopback input stream of the default output device, per platform
+        (platform switch like control/devices via sys.platform). Any failure raises and
+        the caller stays in the defined no-loopback state."""
+        if sys.platform == "win32":
+            return self._open_stream_windows()
+        return self._open_stream_linux()
+
+    def _open_stream_windows(self):
+        """Windows: WASAPI loopback via sounddevice. Lazy import: without sounddevice
+        or without a usable device this raises and the caller stays in the
+        no-loopback state."""
         import sounddevice as sd  # lazy: headless CI never imports this (S-03)
 
         output_device = sd.default.device[1]
@@ -140,6 +226,41 @@ class WaveformCapture:
         if extra is not None:
             kwargs["extra_settings"] = extra
         return sd.InputStream(**kwargs)
+
+    def _default_monitor_device(self) -> str:
+        """D-477: resolve the Pulse/PipeWire monitor source of the default output:
+        "<sink>.monitor" via `pactl get-default-sink` (works under PipeWire through
+        pipewire-pulse as well), or the generic "@DEFAULT_MONITOR@" selector when
+        pactl is unavailable or fails (pacat(1))."""
+        if shutil.which("pactl"):
+            try:
+                out = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True, timeout=5)
+                sink = (out.stdout or "").strip()
+                if out.returncode == 0 and sink:
+                    return f"{sink}.monitor"
+            except Exception:
+                pass
+        return "@DEFAULT_MONITOR@"
+
+    def _open_stream_linux(self):
+        """D-477: Linux loopback via the system-tool subprocess chain - `parecord
+        --raw` (pulseaudio-utils, or pipewire-pulse on PipeWire systems) reading the
+        default monitor as raw s16le/44100/mono on stdout. No new Python dependency.
+        Missing tools raise and the caller stays in the no-loopback state."""
+        if not shutil.which("parecord"):
+            raise RuntimeError("parecord not found - install pulseaudio-utils (PulseAudio) or pipewire-pulse (PipeWire)")
+        device = self._default_monitor_device()
+        cmd = [
+            "parecord",
+            "--raw",
+            "--format=s16le",
+            f"--rate={self._sample_rate}",
+            "--channels=1",
+            f"--device={device}",
+        ]
+        factory = self._process_factory or subprocess.Popen
+        proc = factory(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return _LinuxLoopbackStream(proc, self._sample_rate)
 
     def _run(self) -> None:
         try:
@@ -165,7 +286,10 @@ class WaveformCapture:
                         playback = self._control.get_state() if self._control is not None else {}
                     except Exception:
                         playback = {}
-                    self.ingest_block(data.flatten().tolist(), (playback or {}).get("position_ms"))
+                    # Windows sounddevice returns a numpy array; the Linux subprocess
+                    # stream returns a plain list of normalized floats
+                    samples = data.flatten().tolist() if hasattr(data, "flatten") else list(data)
+                    self.ingest_block(samples, (playback or {}).get("position_ms"))
         except Exception as exc:
             logger.warning("waveform loopback capture stopped: %s", exc)
             self.loopback_available = False
