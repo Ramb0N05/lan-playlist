@@ -3886,26 +3886,38 @@ def main() -> int:
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
                     "return el ? el.textContent : null;"
                 )
+
+                def wait_badge(url, timeout=8.0):
+                    driver.get(url)
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        badge = driver.execute_script(badge_js)
+                        if badge is not None:
+                            return badge
+                        time.sleep(0.3)
+                    return driver.execute_script(badge_js)
+
                 set_track_key("ui-test.db", "t1", 9, 0)
                 try:
-                    driver.get(BACKEND_URL)  # main instance runs in api mode
-                    time.sleep(2.0)
-                    badge = driver.execute_script(badge_js)
+                    # backend pre-check: api mode serves the TrackCache key in the keys map
+                    wf = httpx.get(f"{BACKEND_URL}/api/public/waveforms?ids=t1", timeout=5).json()
+                    assert wf["keys"].get("t1") == {"key": 9, "mode": 0}, f"D-518: api keys map must carry the TrackCache key: {wf['keys']}"
+                    badge = wait_badge(BACKEND_URL)  # main instance runs in api mode
                     assert badge == "9A", f"D-518: api mode shows the TrackCache key 9A: {badge}"
                 finally:
                     set_track_key("ui-test.db", "t1", None, None)
                 # daemon mode: TrackCache key alone renders no badge (D-518 gating)
                 set_track_key(daemon_db, "t1", 9, 0)
                 try:
-                    driver.get(daemon_url)
-                    time.sleep(2.0)
-                    badge = driver.execute_script(badge_js)
+                    wf = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t1", timeout=5).json()
+                    assert wf["keys"].get("t1") is None, f"D-518: daemon mode keys map must not carry a TrackCache key: {wf['keys']}"
+                    badge = wait_badge(daemon_url)
                     assert badge is None, f"D-518: daemon mode must ignore the TrackCache key: {badge}"
                     # with the daemon-reported value on the recording row the badge appears
                     set_recording_analysis(daemon_db, "t1", 0, 1)
-                    driver.get(daemon_url)
-                    time.sleep(2.0)
-                    badge = driver.execute_script(badge_js)
+                    wf = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t1", timeout=5).json()
+                    assert wf["keys"].get("t1") == {"key": 0, "mode": 1}, f"D-519: daemon keys map from the recording row: {wf['keys']}"
+                    badge = wait_badge(daemon_url)
                     assert badge == "8B", f"D-519: daemon-reported key 8B on the recording row: {badge}"
                 finally:
                     set_track_key(daemon_db, "t1", None, None)
