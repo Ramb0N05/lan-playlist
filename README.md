@@ -90,12 +90,16 @@ The daemon reads its config as TOML (`DAEMON_CONFIG` env var, or
 the old `DAEMON_*` environment variables still work as fallback.
 
 Heartbeat protocol (ANF-107, every `heartbeat_interval_sec`): the light beat carries
-`playback` and optional `log` entries (acknowledged via `log_ack`). In waveform mode
+`playback`, `daemon_version` (the daemon's own version from `daemon/VERSION`, shown in
+the admin daemon log as "Daemon-Version", D-500) and optional `log` entries
+(acknowledged via `log_ack`). In waveform mode
 `daemon` (D-471/D-472) it additionally carries `waveform_samples` ((block_index, [l, r])
 stereo pairs per 100 ms block since the last `waveform_ack`, acknowledged via
 `waveform_ack` in the response, D-484), and the backend answers with
 `waveform_record_requested` when it wants the daemon to record the current track - the
-request also carries `missing_blocks`, the block indices the recording still lacks in the
+request carries the recording `mode` (`initial` / `full_revalidation` /
+`partial_refetch`, D-497) and, only in `partial_refetch` mode, also `missing_blocks`,
+the block indices the recording still lacks in the
 window [current block, current block + 100] (10 s), so the daemon captures exactly those
 gaps (D-493); `loopback_available` rides along in the heavy payload.
 Loopback capture (D-471/D-477): Windows via WASAPI loopback (sounddevice); Linux via a
@@ -161,6 +165,10 @@ Song cards can show a waveform background. The source is configured via `WAVEFOR
 Card rendering (D-485): the upper card half shows the left channel, the lower half the right channel over the same bucket indices (synchronized stereo halves, each mapped to 0..50 of the 100-high viewBox). The 100 ms capture blocks are merged into 500 ms display buckets (per-channel maximum of the 5 blocks, `WAVEFORM_DISPLAY_BUCKET_MS`); the api mode keeps its 300 buckets upmixed to both halves. Newly appearing bars grow in over 300 ms (`waveform-bar-in` keyframe, anchored at the card midline), growing bars are smoothed by the height/y transition; without data the card renders no waveform at all - identical to mode `off` (no placeholder wave, no hint).
 
 In `daemon` mode an admin can mark a song's stored waveform for re-recording: the ⟳ button per song in the playlist admin (visible only in `daemon` mode) calls `POST /api/admin/playlist/songs/{song_id}/waveform/invalidate` (permission `playlist.edit`, audit action `waveform_invalidate`, D-487). The row gets status `invalidated` - the old wave stays stored and visible until the song plays again; the next recording request resets it and starts at block 0, and the live view on the current card shows the new recording.
+
+Recording passes (D-497): each track is recorded in up to four passes, counted in `recording_plays`: play 1 `initial` (full capture), play 2 `full_revalidation` (full re-capture; per block the new values are compared against the stored ones - deviations <= 0.25 are corrected, larger deviations or still-missing blocks set `revalidation_pending`, which keeps the track at this stage), play 3 `partial_refetch` (only the missing blocks via `missing_blocks`), from 3 finished plays on the recording is frozen (no more record requests). A play that is mostly silence (>= 90% of blocks below the 0.02 RMS floor) or noise (dynamic range p90-p10 <= 0.03 at a mean level >= 0.03) is discarded entirely and does not count as a recording play; quiet but structured music is kept.
+
+BPM (D-499): the backend estimates the tempo from the 100 ms RMS block series (onset energy + autocorrelation over 300-1000 ms, 60-200 BPM, no extra dependency) and stores it per recording (`bpm`), live during recording and at finalize. The status poll exposes it as `waveform_bpm` for the current song; the cards show it at the right end of the waveform on desktop (`{row}-waveform-bpm`), the song detail dialog shows the total BPM (`song-detail-bpm`). The displayed song position never falls behind the newest waveform information: it is clamped to at least `waveform_blocks_collected * 100` ms (D-498). In the song detail dialog the waveform sits directly under the cover (D-500).
 
 ## Backup
 
