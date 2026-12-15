@@ -120,6 +120,11 @@ def _migrate(engine) -> None:
         # D-499: estimated BPM of the recording
         if "bpm" not in twr_cols:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN bpm REAL"))
+        # D-519: daemon-reported key/mode of the recording (evaluated in the daemon)
+        if "track_key" not in twr_cols:
+            conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN track_key INTEGER"))
+        if "track_mode" not in twr_cols:
+            conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN track_mode INTEGER"))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

@@ -63,6 +63,10 @@ import threading
 import time
 from array import array
 
+import numpy as np
+
+from . import analysis as audio_analysis
+
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 44100
@@ -160,7 +164,10 @@ class WaveformCapture:
     inside _open_stream, so importing this module never requires sounddevice or
     an audio device (headless CI, S-03)."""
 
-    def __init__(self, control=None, sample_rate: int = SAMPLE_RATE, process_factory=None, monotonic=None):
+    def __init__(self, control=None, sample_rate: int = SAMPLE_RATE, process_factory=None, monotonic=None,
+                 analysis_window_sec: float = audio_analysis.WINDOW_SEC,
+                 analysis_min_sec: float = audio_analysis.MIN_ANALYSIS_SEC,
+                 analysis_interval_sec: float = audio_analysis.ANALYSIS_INTERVAL_SEC):
         self._control = control
         self._sample_rate = int(sample_rate)
         # D-477: injectable subprocess factory for the Linux path (tests, S-03);
@@ -168,6 +175,14 @@ class WaveformCapture:
         self._process_factory = process_factory
         # D-501: injectable monotonic clock for tests (defaults to time.monotonic)
         self._monotonic = monotonic or time.monotonic
+        # D-519: rolling PCM window for the evaluated analysis (key/BPM), numpy-based
+        self._analysis_window_sec = float(analysis_window_sec)
+        self._analysis_min_sec = float(analysis_min_sec)
+        self._analysis_interval_sec = float(analysis_interval_sec)
+        self._pcm_blocks: list[np.ndarray] = []
+        self._analysis_samples = 0
+        self._last_analysis_samples = 0
+        self._analysis: dict = {"track_key": None, "track_mode": None, "bpm": None}
         self._lock = threading.Lock()
         self._pending: dict[int, list[float]] = {}  # block_index -> [l, r] (D-484)
         # D-501: anchor (position_ms, monotonic_ts) set by the heartbeat loop after
@@ -302,6 +317,47 @@ class WaveformCapture:
         with self._lock:
             self._pending.clear()
 
+    # --- D-519: evaluated key/BPM analysis of the rolling PCM window ---
+
+    def analysis(self) -> dict:
+        """D-519: the currently evaluated values {track_key, track_mode, bpm} (None until
+        estimable) - only these evaluated values are ever transported in the heartbeat,
+        never PCM or spectral data."""
+        with self._lock:
+            return dict(self._analysis)
+
+    def reset_analysis(self) -> None:
+        """D-519: drop the rolling PCM window and the analysis - called on a track change,
+        the previous track's audio must not leak into the new track's key/BPM."""
+        with self._lock:
+            self._pcm_blocks.clear()
+            self._analysis_samples = 0
+            self._last_analysis_samples = 0
+            self._analysis = {"track_key": None, "track_mode": None, "bpm": None}
+
+    def _feed_analysis(self, samples, channels: int) -> None:
+        """D-519: feed one captured block into the rolling PCM window and re-estimate
+        key/BPM every analysis_interval_sec of audio (only while recording is active)."""
+        with self._lock:
+            active = self._requested and self._playing
+            if not active:
+                return
+            mono = audio_analysis._mono(samples, channels)
+            self._pcm_blocks.append(mono)
+            self._analysis_samples += mono.size
+            max_samples = int(self._analysis_window_sec * self._sample_rate)
+            while self._analysis_samples > max_samples and len(self._pcm_blocks) > 1:
+                self._analysis_samples -= int(self._pcm_blocks[0].size)
+                self._pcm_blocks.pop(0)
+            interval = int(self._analysis_interval_sec * self._sample_rate)
+            if self._analysis_samples - self._last_analysis_samples < interval:
+                return
+            self._last_analysis_samples = self._analysis_samples
+            pcm = np.concatenate(self._pcm_blocks) if self._pcm_blocks else np.zeros(0)
+        result = audio_analysis.analyze_window(pcm, self._sample_rate, channels=1, min_sec=self._analysis_min_sec)
+        with self._lock:
+            self._analysis = result
+
     # --- loopback thread ---
 
     def ensure_started(self) -> None:
@@ -409,6 +465,7 @@ class WaveformCapture:
                     if idx is not None:
                         self.ingest_block_index(samples, idx, channels)
                     # else: no valid anchor -> block discarded (defined state)
+                    self._feed_analysis(samples, channels)  # D-519: rolling key/BPM analysis
         except Exception as exc:
             logger.warning("waveform loopback capture stopped: %s", exc)
             self.loopback_available = False

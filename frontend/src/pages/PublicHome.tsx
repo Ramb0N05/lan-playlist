@@ -358,10 +358,11 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 waveformMode === "daemon" && s?.current && s.current.spotify_track_id === q.spotify_track_id
                   ? (s.current.waveform_bpm ?? null)
                   : (waveforms.data?.bpms?.[q.spotify_track_id] ?? null);
-              // D-515: Camelot key badge - live value for the current song, else the keys map
+              // D-515/D-519: Camelot key badge - live value of the current song (api: Spotify
+              // audio-features, daemon: daemon-reported), else the keys map of the endpoint
               const wfKey =
-                waveformMode === "daemon" && s?.current && s.current.spotify_track_id === q.spotify_track_id
-                  ? (s.current.waveform_key ?? null)
+                s?.current && s.current.spotify_track_id === q.spotify_track_id
+                  ? (s.current.waveform_key ?? waveforms.data?.keys?.[q.spotify_track_id] ?? null)
                   : (waveforms.data?.keys?.[q.spotify_track_id] ?? null);
               return (
                 <QueueSongCard

@@ -186,6 +186,12 @@ class StubCapture:
         self.discarded = getattr(self, "discarded", 0) + 1
         self.pending.clear()
 
+    def analysis(self):
+        return {"track_key": None, "track_mode": None, "bpm": None}  # D-519: no evaluated values in stubs
+
+    def reset_analysis(self):
+        self.analysis_resets = getattr(self, "analysis_resets", 0) + 1  # D-519
+
 
 async def _drive(clock, sends, responses, capture, max_beats=3):
     async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):

@@ -158,15 +158,17 @@ async def public_status(db: Session = Depends(get_db)):
             current["waveform_blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
             current["waveform_live"] = live["values"]
             current["waveform_bpm"] = live["bpm"]  # D-499: live BPM of the current song
-        # D-515/D-518: {key, mode} of the current song - in mode "api" from the Spotify
-        # audio-features cache; in "daemon" mode from the daemon-reported recording
-        # values (D-519), until then None
+        # D-515/D-518/D-519: {key, mode} of the current song - in mode "api" from the
+        # Spotify audio-features cache; in "daemon" mode from the daemon-reported
+        # recording values (set_analysis)
         from ..services.playback import track_key_of
 
         if get_settings().waveform_source == "api":
             current["waveform_key"] = track_key_of(caches.get(track_id))
         else:
-            current["waveform_key"] = None
+            from ..services import waveform_recording as _wr
+
+            current["waveform_key"] = _wr.recording_key(db, event.id, track_id) if track_id else None
     from ..services.playlist import song_display_fields
 
     queue = []
@@ -264,8 +266,10 @@ def _live_snapshot(db: Session) -> dict:
         # D-503: blocks_collected is the frontier of the current play (0 without session)
         snap["blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
         snap["waveform_bpm"] = live["bpm"]
-    # D-515/D-518: key only in mode "api" (Spotify audio-features); daemon mode gets
-    # the daemon-reported key via the recording values (D-519)
+        from ..services import waveform_recording as _wr
+
+        snap["waveform_key"] = _wr.recording_key(db, event.id, state["track_id"])  # D-519: daemon-reported
+    # D-515/D-518: in mode "api" the key comes from Spotify audio-features
     if get_settings().waveform_source == "api" and state.get("track_id"):
         from ..services.playback import track_key_of
 
@@ -334,9 +338,9 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
         if event is not None:
             missing = [t for t in track_ids if t not in out]
             out.update(waveform_recording.recordings_map(db, event.id, missing))
-            bpms = waveform_recording.recordings_bpm(db, event.id, track_ids)  # D-499
-    # D-515/D-518: the keys map comes from Spotify audio-features ONLY in mode "api";
-    # in "daemon" mode no audio-features call happens and the key comes from the daemon
+            bpms = waveform_recording.recordings_bpm(db, event.id, track_ids)  # D-499/D-519: daemon-reported
+            keys = waveform_recording.recordings_keys(db, event.id, track_ids)  # D-519: daemon-reported keys map
+    # D-515/D-518: in mode "api" the keys map comes from Spotify audio-features
     if get_settings().waveform_source == "api":
         from ..services.playback import track_key_of
 

@@ -208,8 +208,9 @@ def _with_db(db_name: str, fn) -> None:
         db.close()
 
 
-def set_recording(db_name: str, track_id: str, seconds: dict, status: str, duration_ms: int) -> None:
-    """D-472: upsert a waveform recording row in a UI test DB (drives the live status fields)."""
+def set_recording(db_name: str, track_id: str, seconds: dict, status: str, duration_ms: int, bpm: float | None = None, key: int | None = None, mode: int | None = None) -> None:
+    """D-472: upsert a waveform recording row in a UI test DB (drives the live status fields).
+    D-519: bpm/key/mode are the daemon-reported evaluated values stored on the row."""
     from sqlalchemy import select
 
     def _fn(db):
@@ -225,6 +226,30 @@ def set_recording(db_name: str, track_id: str, seconds: dict, status: str, durat
             row.status = status
             row.duration_ms = duration_ms
             row.updated_at = now
+        if bpm is not None:
+            row.bpm = bpm
+        if key is not None:
+            row.track_key = key
+        if mode is not None:
+            row.track_mode = mode
+
+    _with_db(db_name, _fn)
+
+
+def set_recording_analysis(db_name: str, track_id: str, key: int | None, mode: int | None, bpm: float | None = None) -> None:
+    """D-519: set only the daemon-reported evaluated values (key/mode/bpm) of a recording row."""
+    from sqlalchemy import select
+
+    def _fn(db):
+        row = db.execute(select(TrackWaveformRecording).where(
+            TrackWaveformRecording.event_id == 1, TrackWaveformRecording.spotify_track_id == track_id
+        )).scalar_one_or_none()
+        if row is None:
+            return
+        row.track_key = key
+        row.track_mode = mode
+        if bpm is not None:
+            row.bpm = bpm
 
     _with_db(db_name, _fn)
 
@@ -3254,8 +3279,8 @@ def main() -> int:
         # D-484: seeded rows are on the 100 ms grid (block_ms=100); t1 (current, 200 s) growing
         # with 8 confirmed seconds = 80 blocks -> 160 bars (D-504: raw blocks, no merge);
         # t2 (180 s) complete = 1800 blocks -> 3600 bars
-        set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
-        set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)  # pulse every 7 blocks -> ~86 BPM (D-505)
+        set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0)  # D-519: daemon-reported BPM
+        set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)  # D-519: daemon-reported BPM
         # D-504: short song t3 (60 s) with a complete 600-block recording -> 600 raw
         # 100 ms blocks rendered as-is (no special short-song path anymore)
         def _add_short_song(db):
@@ -3671,7 +3696,7 @@ def main() -> int:
                 )
                 assert badge and badge["display"] != "none", f"D-499: desktop must show the waveform BPM badge: {badge}"
                 # D-511: estimator output within +-3 BPM of the 120 BPM fixture pattern
-                assert int(badge["text"].split()[0]) in (118, 119, 120, 121, 122, 123), f"D-499: t1 i%5 pattern -> ~120 BPM: {badge}"
+                assert badge["text"].split()[0] == "120", f"D-519: t1 daemon-reported 120 BPM: {badge}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
                 time.sleep(1.2)
                 # D-512 (aendert D-499): the dialog BPM lives in the waveform area (testid
@@ -3683,7 +3708,7 @@ def main() -> int:
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
                 )
                 assert bpm_badge and bpm_badge["display"] != "none", f"D-512: dialog waveform BPM badge on desktop: {bpm_badge}"
-                assert "86" in bpm_badge["text"], f"D-499: t2 i%7 pattern -> ~86 BPM: {bpm_badge}"
+                assert bpm_badge["text"].split()[0] == "86", f"D-519: t2 daemon-reported 86 BPM: {bpm_badge}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
                 time.sleep(0.5)
                 driver.set_window_size(390, 844)
@@ -3701,7 +3726,7 @@ def main() -> int:
                     "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-bpm']\") : null;"
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
                 )
-                assert bpm_badge_m and bpm_badge_m["display"] != "none" and "86" in bpm_badge_m["text"], f"D-512: dialog waveform BPM badge must be visible on mobile too: {bpm_badge_m}"
+                assert bpm_badge_m and bpm_badge_m["display"] != "none" and bpm_badge_m["text"].split()[0] == "86", f"D-512/D-519: dialog waveform BPM badge visible on mobile too: {bpm_badge_m}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
                 driver.set_window_size(1280, 2000)
 
@@ -3711,8 +3736,8 @@ def main() -> int:
                 # D-515: Camelot badge per tonality - queue card (desktop only, before the BPM
                 # badge) and dialog waveform area (all viewports, before the BPM badge);
                 # t1 = A-Moll (9A), t2 = C-Dur (8B)
-                set_track_key(daemon_db, "t1", 9, 0)
-                set_track_key(daemon_db, "t2", 0, 1)
+                set_recording_analysis(daemon_db, "t1", 9, 0)  # D-519: daemon-reported A-Moll on the recording row
+                set_recording_analysis(daemon_db, "t2", 0, 1)  # C-Dur
                 try:
                     driver.get(daemon_url)
                     time.sleep(2.0)
@@ -3768,10 +3793,45 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
                     driver.set_window_size(1280, 2000)
                 finally:
-                    set_track_key(daemon_db, "t1", None, None)  # restore seed
-                    set_track_key(daemon_db, "t2", None, None)
+                    set_recording_analysis(daemon_db, "t1", None, None)  # restore seed
+                    set_recording_analysis(daemon_db, "t2", None, None)
 
             check("d515-camelot-key-badges", c_d515_camelot_key_badges)
+
+            def c_d518_d519_keys_per_mode():
+                # D-518/D-519: api mode -> key badge from the Spotify audio-features cache
+                # (TrackCache); daemon mode -> from the daemon-reported recording row, a
+                # TrackCache key must NOT leak into daemon mode
+                badge_js = (
+                    "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
+                    "return el ? el.textContent : null;"
+                )
+                set_track_key("ui-test.db", "t1", 9, 0)
+                try:
+                    driver.get(BACKEND_URL)  # main instance runs in api mode
+                    time.sleep(2.0)
+                    badge = driver.execute_script(badge_js)
+                    assert badge == "9A", f"D-518: api mode shows the TrackCache key 9A: {badge}"
+                finally:
+                    set_track_key("ui-test.db", "t1", None, None)
+                # daemon mode: TrackCache key alone renders no badge (D-518 gating)
+                set_track_key(daemon_db, "t1", 9, 0)
+                try:
+                    driver.get(daemon_url)
+                    time.sleep(2.0)
+                    badge = driver.execute_script(badge_js)
+                    assert badge is None, f"D-518: daemon mode must ignore the TrackCache key: {badge}"
+                    # with the daemon-reported value on the recording row the badge appears
+                    set_recording_analysis(daemon_db, "t1", 0, 1)
+                    driver.get(daemon_url)
+                    time.sleep(2.0)
+                    badge = driver.execute_script(badge_js)
+                    assert badge == "8B", f"D-519: daemon-reported key 8B on the recording row: {badge}"
+                finally:
+                    set_track_key(daemon_db, "t1", None, None)
+                    set_recording_analysis(daemon_db, "t1", None, None)
+
+            check("d518-d519-keys-per-mode", c_d518_d519_keys_per_mode)
 
             def c_d512_queue_card_fixed_height_on_current_toggle():
                 # D-512a: the queue card has a fixed height that covers the bold current song -

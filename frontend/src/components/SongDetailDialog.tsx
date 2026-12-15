@@ -85,13 +85,11 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
         ? (statusData?.current?.waveform_bpm ?? null)
         : (waveforms.data?.bpms?.[song.spotify_track_id ?? ""] ?? null)
       : null;
-  // D-515: tonality of the song - live value for the currently playing song, else the keys map
-  const key: Tonality | null =
-    waveformMode === "daemon"
-      ? isCurrent
-        ? (statusData?.current?.waveform_key ?? null)
-        : (waveforms.data?.keys?.[song.spotify_track_id ?? ""] ?? null)
-      : null;
+  // D-515/D-519: tonality of the song - live value of the current song (api: Spotify
+  // audio-features, daemon: daemon-reported), else the keys map of the endpoint
+  const key: Tonality | null = isCurrent
+    ? (statusData?.current?.waveform_key ?? waveforms.data?.keys?.[song.spotify_track_id ?? ""] ?? null)
+    : (waveforms.data?.keys?.[song.spotify_track_id ?? ""] ?? null);
   const playheadPct =
     isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the

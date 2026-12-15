@@ -132,16 +132,9 @@ async def lifespan(app: FastAPI):
     _db = get_session_factory()()
     try:
         backfill_play_counters(_db)
-        # D-505: one-time backfill - recompute bpm of all recordings of the active event
-        # with the new estimator (idempotent, trivial per-row cost)
-        from .services import waveform_recording
-
-        active = _db.execute(select(Event).where(Event.status == "active")).scalars().first()
-        if active is not None:
-            n = waveform_recording.backfill_bpm(_db, active.id)
-            if n:
-                logger.info("D-505: recomputed bpm for %d waveform recording(s) of event %s", n, active.id)
-            _db.commit()
+        # D-519: bpm/key of recordings are daemon-reported now - no backend-side
+        # estimation backfill at start (D-505 backfill_bpm removed)
+        _db.commit()
     finally:
         _db.close()
     seed_first_admin()

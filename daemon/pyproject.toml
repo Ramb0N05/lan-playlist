@@ -9,6 +9,7 @@ dependencies = [
     "uvicorn[standard]>=0.56",
     "httpx>=0.29",
     "psutil>=7.2",
+    "numpy>=2.0",  # D-519: core dependency - evaluated key/BPM analysis of the loopback PCM (daemon/analysis.py)
 ]
 
 [project.scripts]

@@ -817,117 +817,80 @@ def test_d497_noise_play_is_discarded_but_quiet_song_kept(db, event, song, devic
     device_routes._wf_sessions.clear()
 
 
-# --- D-499: BPM estimation (onset energy + autocorrelation over 100 ms blocks) ---
+# --- D-519 (aendert D-499/D-505/D-511): daemon-reported key/BPM stored on the row ---
 
 
-def _pulse_blocks(n: int, period_blocks: int, hi=0.8, lo=0.1) -> dict:
-    return {i: [hi if i % period_blocks == 0 else lo] * 2 for i in range(n)}
-
-
-def _click_blocks(bpm: float, n: int, hi=0.8, lo=0.1) -> dict:
-    """D-505: click-train fixture with a known tempo - a beat every 60000/bpm ms,
-    spread linearly over the two adjacent 100 ms blocks."""
-    period = 60000.0 / bpm / 100.0
-    e = [lo] * n
-    k = 0.0
-    while k < n - 1:
-        i = int(k)
-        frac = k - i
-        if 0 <= i < n:
-            e[i] += (hi - lo) * (1 - frac)
-        if 0 <= i + 1 < n:
-            e[i + 1] += (hi - lo) * frac
-        k += period
-    return {i: [min(1.0, e[i])] * 2 for i in range(n)}
-
-
-def test_d505_estimate_bpm_known_tempi(db, event, song):
-    # D-505 acceptance: known-tempo fixtures within +-3 BPM (174 BPM was impossible
-    # with the old 8-lag raster of D-499)
-    for bpm in (100, 120, 150, 174):
-        est = wr.estimate_bpm(_click_blocks(bpm, 1200))
-        assert est is not None and abs(est - bpm) <= 3, (bpm, est)
-    # 84 BPM within +-3 of 84 and NOT 168 (no octave doubling error)
-    est = wr.estimate_bpm(_click_blocks(84, 1200))
-    assert est is not None and abs(est - 84) <= 3 and abs(est - 168) > 3, est
-    # legacy pulse fixtures of D-499 still hold
-    assert abs(wr.estimate_bpm(_pulse_blocks(600, 5)) - 120) <= 2
-    assert abs(wr.estimate_bpm(_pulse_blocks(600, 6)) - 100) <= 2
-    assert abs(wr.estimate_bpm(_pulse_blocks(600, 4)) - 150) <= 2
-
-
-def test_d505_estimate_bpm_gap_masking(db, event, song):
-    # D-505: a fixture with 20% missing blocks stays within +-3 BPM (gap masking -
-    # correlation pairs count only when both indices exist)
-    import random as _random
-
-    _random.seed(7)
-    gappy = {k: v for k, v in _click_blocks(120, 1200).items() if _random.random() > 0.2}
-    est = wr.estimate_bpm(gappy)
-    assert est is not None and abs(est - 120) <= 3, est
-
-
-def test_d505_estimate_bpm_rejects_silent_flat_and_short(db, event, song):
-    assert wr.estimate_bpm({}) is None
-    assert wr.estimate_bpm(_click_blocks(120, 40)) is None  # < 50 non-silent blocks (5 s)
-    assert wr.estimate_bpm({i: [0.01, 0.01] for i in range(100)}) is None  # silent
-    assert wr.estimate_bpm({i: [0.5, 0.5] for i in range(100)}) is None  # flat noise: no onsets
-
-
-def test_d505_backfill_bpm_recomputes_event_rows(db, event, song):
-    # one-time backfill at backend start: bpm of every recording row of the active
-    # event is recomputed with the D-505 estimator (idempotent)
-    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in _click_blocks(120, 100).items()])
-    row = wr.get_recording(db, event.id, "trk-rec")
-    row.bpm = None
-    db.commit()
-    n = wr.backfill_bpm(db, event.id)
-    db.commit()
-    assert n == 1
-    row = wr.get_recording(db, event.id, "trk-rec")
-    assert row.bpm is not None and abs(row.bpm - 120) <= 3
-    # idempotent
-    assert wr.backfill_bpm(db, event.id) == 1
-    db.commit()
-    assert abs(wr.get_recording(db, event.id, "trk-rec").bpm - 120) <= 3
-
-
-def test_d499_finalize_stores_bpm_and_live_status_carries_it(db, event, song, device, monkeypatch):
+def test_d519_set_analysis_stores_key_mode_bpm_and_serves_them(db, event, song, device, monkeypatch):
     _daemon_mode(monkeypatch)
-    blocks = _pulse_blocks(100, 5)  # 120 BPM, 10 s song
-    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in blocks.items()])
+    # the daemon reports evaluated values only - stored on the recording row (upsert)
+    wr.set_analysis(db, event.id, "trk-rec", key=9, mode=0, bpm=120.4)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 9 and row.track_mode == 0 and abs(row.bpm - 120.4) < 1e-6
+    assert wr.recording_key(db, event.id, "trk-rec") == {"key": 9, "mode": 0}
+    # latest reported value wins; invalid values are ignored
+    wr.set_analysis(db, event.id, "trk-rec", key=0, mode=1, bpm=90.0)
+    wr.set_analysis(db, event.id, "trk-rec", key=99, mode=7, bpm="x")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 0 and row.track_mode == 1 and abs(row.bpm - 90.0) < 1e-6
+    # live read carries the daemon-reported bpm; finalize does NOT estimate anymore
+    live = wr.live_waveform(db, event.id, "trk-rec")
+    assert live["bpm"] == 90.0
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
     status = wr.finalize_recording(db, event.id, "trk-rec", 10000)
     db.commit()
-    row = wr.get_recording(db, event.id, "trk-rec")
     assert status == "complete"
-    assert row.bpm is not None and abs(row.bpm - 120) <= 2
-    # live read carries the BPM as well (growing row without finalized bpm -> estimated)
-    wr.merge_samples(db, event.id, "trk-live", 200000, [[k, v] for k, v in _pulse_blocks(600, 5).items()])
-    live = wr.live_waveform(db, event.id, "trk-live")
-    assert live["bpm"] is not None and abs(live["bpm"] - 120) <= 2
-    db.commit()
-    # status endpoint exposes waveform_bpm for the current song
+    assert wr.get_recording(db, event.id, "trk-rec").bpm == 90.0  # unchanged by finalize
+    # status endpoint exposes waveform_bpm + waveform_key of the current song (daemon mode)
     import asyncio as _asyncio
-    res = _asyncio.run(public_routes.public_status(db=db))
-    # no playback right now -> current is None or without track; force via device report instead:
+
     device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
     db.commit()
     res = _asyncio.run(public_routes.public_status(db=db))
     assert res["current"]["spotify_track_id"] == "trk-rec"
-    assert res["current"]["waveform_bpm"] is not None and abs(res["current"]["waveform_bpm"] - 120) <= 2
+    assert res["current"]["waveform_bpm"] == 90.0
+    assert res["current"]["waveform_key"] == {"key": 0, "mode": 1}
+    device_routes._wf_sessions.clear()
 
 
-def test_d499_waveforms_endpoint_serves_bpms_in_daemon_mode(db, event, song, monkeypatch):
+def test_d519_waveforms_endpoint_serves_bpms_and_keys_in_daemon_mode(db, event, song, monkeypatch):
     _daemon_mode(monkeypatch)
-    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in _pulse_blocks(100, 5).items()])
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.set_analysis(db, event.id, "trk-rec", key=0, mode=1, bpm=120.0)
     wr.finalize_recording(db, event.id, "trk-rec", 10000)
     db.commit()
     res = public_routes.public_waveforms(ids="trk-rec,trk-unknown", db=db)
-    assert abs(res["bpms"]["trk-rec"] - 120) <= 2
+    assert res["bpms"]["trk-rec"] == 120.0  # daemon-reported value
+    assert res["keys"]["trk-rec"] == {"key": 0, "mode": 1}  # D-519: keys map in daemon mode
     assert "trk-unknown" not in res["bpms"]
     _api_mode(monkeypatch)
     res = public_routes.public_waveforms(ids="trk-rec", db=db)
     assert res["bpms"] == {}  # api mode: no bpms
+    assert res["keys"].get("trk-rec") is None  # api mode: keys come from TrackCache, not recordings
+
+
+def test_d519_heartbeat_ingests_analysis_and_publishes_blocks_delta(db, event, song, device, monkeypatch):
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    beat = _beat(PLAYING, samples=[[0, [0.5, 0.5]]])
+    beat["track_key"] = 9  # A
+    beat["track_mode"] = 0  # minor
+    beat["bpm"] = 123.4
+    res = device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    # stored on the recording row, popped from the keep-last-known report
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 9 and row.track_mode == 0 and abs(row.bpm - 123.4) < 1e-6
+    assert "track_key" not in json.loads(device.last_report_json) and "bpm" not in json.loads(device.last_report_json)
+    # the SSE blocks delta carries the evaluated values for the live frontend update
+    blocks = next(d for e, d in events if e == "blocks")
+    assert blocks["track_key"] == 9 and blocks["track_mode"] == 0 and abs(blocks["bpm"] - 123.4) < 1e-6
+    device_routes._wf_sessions.clear()
 
 
 # --- D-500: daemon version in the heartbeat, stored on the device, served by admin devices ---
@@ -997,7 +960,8 @@ async def test_d506_sse_stream_snapshot_delta_and_ping(db, event, song, device, 
     _daemon_mode(monkeypatch)
     device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": [], "loopback_available": True})
     device.last_seen = to_iso(datetime.now(timezone.utc))
-    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in _pulse_blocks(60, 5).items()])  # 120 BPM
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.8, 0.8]] for i in range(60)])
+    wr.set_analysis(db, event.id, "trk-rec", key=9, mode=0, bpm=120.0)  # D-519: daemon-reported
     db.commit()
     monkeypatch.setattr(live_hub, "SSE_PING_SEC", 0.2)  # fast ping for the test
     resp = await public_routes.public_status_stream(db=db)
@@ -1010,7 +974,8 @@ async def test_d506_sse_stream_snapshot_delta_and_ping(db, event, song, device, 
         assert snap["position_ms"] == 3000 and snap["is_playing"] is True
         assert snap["waveform_live"]["0"] == [0.8, 0.8] and len(snap["waveform_live"]) == 60
         assert snap["blocks_collected"] == 0  # no recording session -> frontier 0 (D-503)
-        assert snap["waveform_bpm"] is not None and abs(snap["waveform_bpm"] - 120) <= 3
+        assert snap["waveform_bpm"] == 120.0  # D-519: daemon-reported, not estimated
+        assert snap["waveform_key"] == {"key": 9, "mode": 0}
         # a published position event reaches the open connection
         live_hub.publish("position", {"position_ms": 4200, "is_playing": True, "observed_at": "t"})
         second = await _asyncio.wait_for(it.__anext__(), timeout=2)
@@ -1133,48 +1098,9 @@ async def test_d509_sse_snapshot_carries_track_identity(db, event, song, device,
         await resp.body_iterator.aclose()
 
 
-# --- D-511 (aendert D-505): BPM accuracy with level noise and dynamic fluctuation ---
-
-
-def _noisy_clicks(bpm: float, n: int = 1200, noise: float = 0.2, dyn: float = 0.1, seed: int = 3) -> dict:
-    """D-511: click-train fixture with +-20% level noise and 10% dynamic fluctuation."""
-    import random as _random
-
-    rnd = _random.Random(seed)
-    base = _click_blocks(bpm, n)
-    return {
-        i: [max(0.0, min(1.0, v[0] * (1 + dyn * (rnd.random() - 0.5)) + (rnd.random() - 0.5) * noise))] * 2
-        for i, v in base.items()
-    }
-
-
-def test_d511_estimate_bpm_noisy_fixtures_90_to_160(db, event, song):
-    # D-511 acceptance: fixtures with +-20% level noise and 10% dynamic fluctuation
-    # deliver 90..160 BPM within +-3 BPM (several noise seeds per tempo)
-    for bpm in (90, 100, 110, 120, 130, 140, 150, 160):
-        for seed in (1, 2, 3):
-            est = wr.estimate_bpm(_noisy_clicks(bpm, seed=seed))
-            assert est is not None and abs(est - bpm) <= 3, (bpm, seed, est)
-        est = wr.estimate_bpm(_click_blocks(bpm, 1200))
-        assert est is not None and abs(est - bpm) <= 3, (bpm, est)
-
-
-def test_d511_live_and_total_bpm_reach_status_and_waveforms(db, event, song, device, monkeypatch):
-    # D-511 acceptance (display path): live BPM during the recording in the status,
-    # total BPM afterwards in the waveforms bpms map
-    import asyncio as _asyncio
-
-    _daemon_mode(monkeypatch)
-    device_routes._wf_sessions.clear()
-    device_routes.heartbeat(_beat(PLAYING, samples=[[k, v] for k, v in _noisy_clicks(120, 600, seed=5).items()]), db=db, x_device_token="tok")
-    db.commit()
-    res = _asyncio.run(public_routes.public_status(db=db))
-    assert res["current"]["waveform_bpm"] is not None and abs(res["current"]["waveform_bpm"] - 120) <= 3
-    wr.finalize_recording(db, event.id, "trk-rec", 10000)
-    db.commit()
-    wf = public_routes.public_waveforms(ids="trk-rec", db=db)
-    assert wf["bpms"]["trk-rec"] is not None and abs(wf["bpms"]["trk-rec"] - 120) <= 3
-    device_routes._wf_sessions.clear()
+# --- D-519 removed D-505/D-511: the backend no longer estimates BPM from RMS blocks
+# (estimate_bpm, backfill_bpm and their fixtures/tests are gone; the daemon evaluates
+# key/BPM from the PCM - see daemon/tests/test_analysis.py) ---
 
 
 # --- D-516: waveform_record pushed actively per /command on a play start ---

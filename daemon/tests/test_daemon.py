@@ -641,6 +641,12 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
             self.discarded += 1
             self.pending.clear()
 
+        def analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}  # D-519: stub has no evaluated values
+
+        def reset_analysis(self):
+            pass  # D-519
+
         def set_target_blocks(self, blocks):
             self.targets = blocks
 
@@ -2928,6 +2934,12 @@ async def test_d516_listener_waveform_record_command():
         def ensure_started(self):
             self.started = True
 
+        def analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}  # D-519
+
+        def reset_analysis(self):
+            pass  # D-519
+
     cap = StubCapture()
     app = create_listener(FakeConfig(), FakeControl(), FakeDevices(), capture=cap)
     from fastapi.testclient import TestClient
@@ -2947,3 +2959,4 @@ async def test_d516_listener_waveform_record_command():
     assert r.json()["ok"] is False and r.json()["error"]["code"] == "no_capture"
     r = client.post("/command", json={"command": "bogus"}, headers=headers)
     assert r.json()["ok"] is False and r.json()["error"]["code"] == "unknown_command"
+

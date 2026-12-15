@@ -98,7 +98,13 @@ export function useStatusStream(enabled: boolean) {
         // the backend sends the delta as a list of [block_index, [l, r]] pairs
         const samples: [string | number, [number, number]][] = Array.isArray(d.samples) ? d.samples : Object.entries(d.samples ?? {});
         for (const [k, v] of samples) live[String(k)] = v;
-        return { ...old, current: { ...old.current, waveform_live: live, waveform_blocks_collected: d.blocks_collected } };
+        // D-519: the blocks delta also carries the daemon-evaluated values (key/mode/bpm)
+        const patch: CurrentPatch = { waveform_live: live, waveform_blocks_collected: d.blocks_collected };
+        if (d.bpm !== undefined && d.bpm !== null) patch.waveform_bpm = d.bpm;
+        if (d.track_key !== undefined && d.track_key !== null && d.track_mode !== undefined && d.track_mode !== null) {
+          patch.waveform_key = { key: d.track_key, mode: d.track_mode };
+        }
+        return { ...old, current: { ...old.current, ...patch } };
       });
     });
     es.onerror = () => {

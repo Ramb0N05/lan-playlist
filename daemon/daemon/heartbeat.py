@@ -78,13 +78,14 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
     D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
     stereo pairs since the last waveform_ack - only present when there is something
     to send, so without a recording request the daemon stays completely silent
-    about waveforms."""
+    about waveforms. D-519: the optional "analysis" dict carries ONLY the evaluated
+    values track_key (0..11) / track_mode (0/1) / bpm - never PCM or spectral data."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
@@ -96,6 +97,13 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
         payload["log"] = log_entries
     if waveform_samples:
         payload["waveform_samples"] = waveform_samples
+    if isinstance(analysis, dict):
+        if analysis.get("track_key") is not None:
+            payload["track_key"] = int(analysis["track_key"])
+        if analysis.get("track_mode") is not None:
+            payload["track_mode"] = int(analysis["track_mode"])
+        if analysis.get("bpm") is not None:
+            payload["bpm"] = float(analysis["bpm"])
     if include_heavy:
         audio_devices = _safe(devices.list_devices, [])
         payload["listener_address"] = f"{lan_ip()}:{config.listener_port}"
@@ -116,8 +124,9 @@ async def send_heartbeat(
     log_entries: list | None = None,
     waveform_samples: list | None = None,
     loopback_available: bool | None = None,
+    analysis: dict | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available, analysis)
     client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
     response = await client.post(
         f"{config.app_url}/api/device/heartbeat",
@@ -172,6 +181,7 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
             # get_state() per block
             if track_changed:
                 capture.invalidate_anchor()
+                capture.reset_analysis()  # D-519: no leakage of the previous track's key/BPM
             pos = playback.get("position_ms") if isinstance(playback, dict) else None
             if pos is not None:
                 # D-507: the anchor timestamp is taken AFTER get_state() completes -
@@ -213,6 +223,9 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     wf_samples = capture.samples_since(last_waveform_ack)
                     if wf_samples:
                         wf_kwargs["waveform_samples"] = wf_samples  # silent when empty (no request -> no data)
+                    if recording_active and playing:
+                        # D-519: transport ONLY the evaluated values (key/mode/bpm)
+                        wf_kwargs["analysis"] = capture.analysis()
                     if include_heavy:
                         wf_kwargs["loopback_available"] = capture.loopback_available
                 if log_entries is not None:

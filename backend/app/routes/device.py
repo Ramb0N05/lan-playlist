@@ -76,6 +76,11 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # D-472: waveform samples travel like the log entries - popped before the
     # keep-last-known merge so they never land in last_report_json
     waveform_samples = payload.pop("waveform_samples", None)
+    # D-519: the daemon transports ONLY the evaluated analysis values (key/mode/bpm),
+    # never PCM or spectral data - popped like the samples, stored on the recording row
+    hb_track_key = payload.pop("track_key", None)
+    hb_track_mode = payload.pop("track_mode", None)
+    hb_bpm = payload.pop("bpm", None)
     # keep-last-known: heavy fields missing from a light beat keep their last values
     previous: dict = {}
     if device.last_report_json:
@@ -182,6 +187,18 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                     waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_track, wf_duration, waveform_samples)
                     if sess is not None:
                         wf_delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
+            if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
+                # D-519: store the daemon-reported evaluated values on the recording row
+                # and publish them with the blocks delta so the frontend updates live
+                waveform_recording.set_analysis(db, wf_event.id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
+                sess = _wf_sessions.get((wf_event.id, wf_track))
+                wf_delta = {
+                    "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                    "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                    "track_key": hb_track_key,
+                    "track_mode": hb_track_mode,
+                    "bpm": hb_bpm,
+                }
             if song_changed or not new_playback.get("playing"):
                 prev_song = None
                 if prev_playback.get("title"):

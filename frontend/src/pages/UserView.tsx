@@ -260,10 +260,11 @@ export function UserView() {
                 waveformMode === "daemon" && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
                   ? (status.data.current.waveform_bpm ?? null)
                   : (waveforms.data?.bpms?.[s.spotify_track_id] ?? null);
-              // D-515: Camelot key badge - live value for the current song, else the keys map
+              // D-515/D-519: Camelot key badge - live value of the current song (api: Spotify
+              // audio-features, daemon: daemon-reported), else the keys map of the endpoint
               const wfKey =
-                waveformMode === "daemon" && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
-                  ? (status.data.current.waveform_key ?? null)
+                status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
+                  ? (status.data.current.waveform_key ?? waveforms.data?.keys?.[s.spotify_track_id] ?? null)
                   : (waveforms.data?.keys?.[s.spotify_track_id] ?? null);
               return (
                 <QueueSongCard
