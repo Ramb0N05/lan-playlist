@@ -12,9 +12,9 @@ PipeWire (via pipewire-pulse, which implements the Pulse protocol including
 pactl/parecord) the monitor of the default output is a source named
 "<sink>.monitor"; `pactl get-default-sink` yields the sink name and
 `parecord --device=@DEFAULT_MONITOR@` selects the default monitor directly
-(pacat(1)). `parecord --raw --format=s16le --rate=44100 --channels=1` writes
-raw PCM to stdout, read from the subprocess pipe in 88200-byte blocks (one 1 s
-block at 44100 Hz s16le mono). pw-record (PipeWire tools) would be an
+(pacat(1)). `parecord --raw --format=s16le --rate=44100 --channels=2` writes
+raw PCM to stdout, read from the subprocess pipe in 17640-byte blocks (one 100 ms
+stereo block at 44100 Hz s16le, D-484). pw-record (PipeWire tools) would be an
 alternative target selector, but the Pulse path already covers PipeWire systems
 via pipewire-pulse, so it is not wired in separately. Plain ALSA is NOT a
 solution on its own: snd-aloop is a kernel loopback card that playback must be
@@ -55,13 +55,11 @@ waveform_ack and deleted locally only after the ack.
 from __future__ import annotations
 
 import logging
-import math
 import shutil
 import subprocess
 import sys
 import threading
 import time
-from array import array
 
 import numpy as np
 
@@ -111,41 +109,37 @@ class _LinuxLoopbackStream:
         chunk = self._proc.stdout.read(want)
         if len(chunk) < want:
             raise RuntimeError("loopback stream ended (no PulseAudio/PipeWire server or monitor gone)")
-        pcm = array("h", chunk)  # s16le, interleaved channels
-        if sys.byteorder == "big":
-            pcm.byteswap()
-        return [s / 32768.0 for s in pcm], False
+        # s16le, interleaved channels; the explicit little-endian dtype replaces the
+        # manual byteorder check + byteswap; result is a 1-D float64 ndarray
+        pcm = np.frombuffer(chunk, dtype="<i2").astype(np.float64) / 32768.0
+        return pcm, False
 
 
 def rms_value(samples) -> float:
-    """RMS energy of one block (mono-mixed), clamped to 0..1."""
-    vals = [float(s) for s in samples] if samples is not None else []
-    if not vals:
+    """RMS energy of one block (mono-mixed), clamped to 0..1 (numpy-vectorized)."""
+    if samples is None:
         return 0.0
-    acc = 0.0
-    for s in vals:
-        acc += s * s
-    return min(1.0, math.sqrt(acc / len(vals)))
+    vals = np.asarray(samples, dtype=np.float64)
+    if vals.size == 0:
+        return 0.0
+    return float(min(1.0, np.sqrt(np.mean(vals * vals))))
 
 
 def rms_stereo(samples, channels: int = 2) -> list[float]:
-    """D-484: per-channel RMS pair [l, r] of one interleaved block, clamped to 0..1.
-    Channel decision tree: exactly 1 channel -> the mono value is copied to both
-    channels (upmix); 2 channels -> one RMS per channel; more than 2 -> only the
-    first two channels are evaluated."""
-    vals = [float(s) for s in samples] if samples is not None else []
+    """D-484: per-channel RMS pair [l, r] of one interleaved block, clamped to 0..1
+    (numpy-vectorized). Channel decision tree: exactly 1 channel -> the mono value is
+    copied to both channels (upmix); 2 channels -> one RMS per channel; more than 2 ->
+    only the first two channels are evaluated. Channel separation uses stride slicing
+    arr[c::ch], so lengths not divisible by the channel count stay semantically identical."""
+    vals = np.asarray(samples, dtype=np.float64).reshape(-1) if samples is not None else np.zeros(0)
     ch = int(channels) if channels else 2
     if ch <= 1:
         v = rms_value(vals)
         return [v, v]
     out = []
     for c in range(2):
-        acc = 0.0
-        n = 0
-        for i in range(c, len(vals), ch):
-            acc += vals[i] * vals[i]
-            n += 1
-        out.append(min(1.0, math.sqrt(acc / n)) if n else 0.0)
+        chan = vals[c::ch]
+        out.append(float(min(1.0, np.sqrt(np.mean(chan * chan)))) if chan.size else 0.0)
     return out
 
 
@@ -453,9 +447,9 @@ class WaveformCapture:
                         continue
                     data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)
                     read_ts = self._monotonic()  # block read completed now
-                    # Windows sounddevice returns a numpy array; the Linux subprocess
-                    # stream returns a plain list of normalized floats
-                    samples = data.flatten().tolist() if hasattr(data, "flatten") else list(data)
+                    # both paths (Windows sounddevice ndarray, Linux pipe ndarray) yield a
+                    # 1-D float64 ndarray directly - no list round-trip anymore
+                    samples = np.asarray(data, dtype=np.float64).reshape(-1)
                     channels = getattr(stream, "channels", 2)
                     # D-501: the capture thread NEVER calls control.get_state() per
                     # block (on Linux that is a chain of up to five subprocess spawns
