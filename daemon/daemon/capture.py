@@ -239,6 +239,14 @@ class WaveformCapture:
             return
         ts = self._monotonic() if monotonic_ts is None else float(monotonic_ts)
         with self._lock:
+            if self._anchor is not None:
+                old_pos, old_ts = self._anchor
+                extrapolated = old_pos + (ts - old_ts) * 1000.0
+                if abs(pos - extrapolated) <= ANCHOR_SEEK_SNAP_MS:
+                    # D-507: within the snap threshold the existing anchor stays - small
+                    # jitter (e.g. quantized positions, varying get_state latency) must
+                    # not move the block mapping; only a real seek snaps it
+                    return
             self._anchor = (pos, ts)
 
     def invalidate_anchor(self) -> None:

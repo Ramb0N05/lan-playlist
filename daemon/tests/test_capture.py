@@ -654,3 +654,152 @@ async def test_adaptive_heartbeat_configured_interval_replaces_playing_stage():
             pass
     gaps = [sends[i + 1] - sends[i] for i in range(len(sends) - 1)]
     assert all(abs(g - 2.0) < 1e-9 for g in gaps), f"configured interval must drive the playing stage: {gaps}"
+
+
+# --- D-507: waveform gaps at fixed intervals (anchor ts before get_state, no seek-snap) ---
+
+
+def test_anchor_seek_snap_threshold_d507():
+    # D-507b: a new anchor position deviating by more than ANCHOR_SEEK_SNAP_MS from the
+    # extrapolated one is a seek and snaps the mapping from the next block on; a smaller
+    # deviation keeps the existing anchor (jitter must not move the mapping)
+    cap = WaveformCapture(monotonic=lambda: 100.0)
+    cap.set_anchor(1000, 100.0)
+    cap.set_anchor(1200, 100.4)  # extrapolated = 1400, deviation 200 <= 500 -> keep old anchor
+    assert cap.block_index_for_read(100.5) == 14  # (1000 + 500 - 50) / 100 = 14.5 -> 14 (old anchor)
+    cap.set_anchor(2600, 100.6)  # extrapolated = 1600, deviation 1000 > 500 -> seek snap forward
+    assert cap.block_index_for_read(100.7) == 26  # (2600 + 100 - 50) / 100 = 26.5 -> 26
+    cap.set_anchor(500, 100.8)  # extrapolated = 2800, deviation 2300 > 500 -> seek snap back
+    assert cap.block_index_for_read(100.9) == 5  # (500 + 100 - 50) / 100 = 5.5 -> 5
+    # dedup still prevents rewriting old indices after the seeks
+    cap.ingest_block_index([0.9, 0.9] * 50, 26, 2)
+    cap.set_anchor(3000, 101.0)  # seek forward again
+    assert cap.ingest_block_index([0.2, 0.2] * 50, 26, 2) is None
+
+
+def test_varying_get_state_latency_full_coverage_d507():
+    # D-507a acceptance: get_state latency varies 100..500 ms (Linux subprocess chain);
+    # the anchor timestamp is taken AFTER get_state completes, so the interpolated block
+    # indices must cover >= 95% of 0..N exactly once with no gap inside
+    latencies_ms = [100, 250, 500, 180, 400]
+    n_blocks = 600  # 60 s of audio, one 100 ms block per step
+    t_ms = 0
+    next_beat_ms = 0
+    beat = 0
+    cap = WaveformCapture(monotonic=lambda: t_ms / 1000.0)
+    for _i in range(n_blocks):
+        if t_ms >= next_beat_ms:
+            lat = latencies_ms[beat % len(latencies_ms)]
+            beat += 1
+            pos = t_ms + lat  # playback advanced in real time while get_state ran
+            cap.set_anchor(pos, (t_ms + lat) / 1000.0)  # D-507a: timestamp AFTER get_state
+            next_beat_ms = t_ms + 500
+        t_ms += 100  # one 100 ms block read completes
+        idx = cap.block_index_for_read(t_ms / 1000.0)
+        if idx is not None:
+            cap.ingest_block_index([0.5, 0.5] * 50, idx, 2)
+    idxs = sorted(k for k, _ in cap.samples_since(-1))
+    assert idxs and idxs == list(range(0, idxs[-1] + 1)), f"gap inside the captured indices: {idxs[:20]}..."
+    assert len(idxs) >= 0.95 * n_blocks, f"coverage too low: {len(idxs)}/{n_blocks}"
+    # contrast: pre-fix (timestamp BEFORE the slow get_state, anchor always replaced)
+    # runs the mapping ahead by the get_state latency and skips indices at every beat
+    old_written = set()
+    t_ms = 0
+    next_beat_ms = 0
+    beat = 0
+    anchor = None
+    for _i in range(n_blocks):
+        if t_ms >= next_beat_ms:
+            lat = latencies_ms[beat % len(latencies_ms)]
+            beat += 1
+            anchor = (float(t_ms + lat), float(t_ms))  # pre-fix: ts from before get_state
+            next_beat_ms = t_ms + 500
+        t_ms += 100
+        if anchor is not None:
+            pos, ts = anchor
+            interp_ms = pos + (t_ms - ts) - BLOCK_MS * 0.5
+            old_written.add(max(0, int(interp_ms // BLOCK_MS)))
+    old_max = max(old_written)
+    old_cov = len(old_written) / (old_max + 1)
+    assert old_cov < 0.95, f"pre-fix simulation must fail the acceptance (test does not discriminate): {old_cov}"
+
+
+async def test_heartbeat_anchor_timestamp_taken_after_get_state_d507():
+    # D-507a at loop level: get_state advances the clock (subprocess latency) - the
+    # anchor timestamp passed to set_anchor must be the post-get_state time, never the
+    # loop-iteration start taken before the call
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+
+    class SlowControl:
+        def get_state(self):
+            clock.t += 0.3  # Linux subprocess chain latency
+            return {"playing": True, "title": "T", "artist": "A", "position_ms": int((clock.t - 1000) * 1000)}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append(clock.t)
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), SlowControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 4:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert len(cap.anchors) >= 3
+    # every anchor ts must be >= 1000.3 (first get_state already advanced the clock by
+    # 0.3 s) - the pre-fix loop would have passed 1000.0 for the first anchor
+    assert all(ts >= 1000.3 - 1e-9 for _, ts in cap.anchors), f"anchor ts must be post-get_state: {cap.anchors}"
+    assert cap.anchors[0][1] >= 1000.3 - 1e-9
+
+
+async def test_heartbeat_anchor_refreshed_even_during_slow_heavy_beats_d507():
+    # D-507c: a slow devices.list_devices() on heavy beats (every 30th) must not starve
+    # the anchor refresh - the loop sets a fresh post-get_state anchor on every iteration
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+
+    class SlowDevices:
+        def list_devices(self):
+            clock.t += 0.4  # heavy payload build is slow but must not block the anchor
+            return [{"id": "d1", "name": "Spk", "is_default": True}]
+
+    class Ctrl:
+        def get_state(self):
+            clock.t += 0.2
+            return {"playing": True, "title": "T", "artist": "A", "position_ms": int((clock.t - 1000) * 1000)}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "include_heavy": include_heavy})
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), Ctrl(), SlowDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(20000):
+            if len(sends) >= 3:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert sends[0]["include_heavy"] is True  # beat 0 is a heavy (30-cadence) beat with slow list_devices
+    assert len(cap.anchors) >= len(sends), "anchor refreshed on every loop iteration, heavy beats included"
+    # anchor timestamps are strictly post-get_state and non-decreasing
+    tss = [ts for _, ts in cap.anchors]
+    assert all(b >= a - 1e-9 for a, b in zip(tss, tss[1:]))
+    assert tss[0] >= 1000.2 - 1e-9

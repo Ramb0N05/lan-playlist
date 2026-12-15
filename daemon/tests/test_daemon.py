@@ -2784,3 +2784,88 @@ def test_d500_heartbeat_payload_carries_daemon_version():
     assert payload["daemon_version"] == get_version()
     payload_heavy = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=True)
     assert payload_heavy["daemon_version"] == get_version()
+
+
+async def test_heartbeat_anchor_ts_after_varying_get_state_latency_d507():
+    # D-507a: with varying get_state latency (100..500 ms Linux subprocess chain) every
+    # anchor timestamp passed by the loop must be the post-get_state time; the pre-fix
+    # loop passed the loop-start time taken before the call, which made the interpolated
+    # block indices jump at every anchor renewal and left periodic gaps (dedup)
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+    latencies = [0.1, 0.5, 0.25, 0.4, 0.15]
+    state = {"beat": 0}
+
+    class VaryingLatencyControl:
+        def __init__(self):
+            self.spans = []  # (t_before, t_after) of every get_state call
+
+        def get_state(self):
+            before = clock.t
+            lat = latencies[state["beat"] % len(latencies)]
+            state["beat"] += 1
+            clock.t += lat  # subprocess chain latency
+            self.spans.append((before, clock.t))
+            return {"playing": True, "title": "T", "artist": "A", "position_ms": int((clock.t - 1000) * 1000)}
+
+    class AnchorCapture:
+        def __init__(self):
+            self.anchors = []
+            self.invalidated = 0
+
+        def sync_playback(self, playback):
+            pass
+
+        def set_anchor(self, position_ms, monotonic_ts=None):
+            self.anchors.append((position_ms, monotonic_ts))
+
+        def invalidate_anchor(self):
+            self.invalidated += 1
+
+        def set_requested(self, requested):
+            pass
+
+        def set_target_blocks(self, blocks):
+            pass
+
+        def ensure_started(self):
+            pass
+
+        def samples_since(self, ack_max):
+            return []
+
+        def ack(self, max_idx):
+            pass
+
+        def discard_pending(self):
+            pass
+
+    cap = AnchorCapture()
+    sends = []
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append(clock.t)
+        return {"ok": True}
+
+    control = VaryingLatencyControl()
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), control, FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(20000):
+            if len(sends) >= 5:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert len(cap.anchors) >= 4
+    # every anchor ts must be the clock AFTER its get_state call, never the pre-call
+    # loop-start time (one anchor per loop iteration, same order as get_state calls)
+    for (pos, ts), (t_before, t_after) in zip(cap.anchors, control.spans):
+        assert ts is not None and abs(ts - t_after) < 1e-9, f"anchor ts {ts} must be post-get_state {t_after} (pre-call {t_before}): {cap.anchors}"
+        assert ts > t_before

@@ -155,7 +155,12 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 capture.invalidate_anchor()
             pos = playback.get("position_ms") if isinstance(playback, dict) else None
             if pos is not None:
-                capture.set_anchor(pos, now)
+                # D-507: the anchor timestamp is taken AFTER get_state() completes -
+                # on Linux that call is a subprocess chain with 100-500 ms latency, and
+                # a timestamp from before it makes the interpolated block indices run
+                # ahead at every anchor renewal (the ingest dedup then drops the
+                # skipped indices -> periodic gaps in the beat rhythm)
+                capture.set_anchor(pos, monotonic())
         # D-502: adaptive interval - 0.5 s while playing with an active recording
         # request, the configured interval while playing (replaces the old 1 s
         # playing stage, backwards compatible), 5 s when idle
