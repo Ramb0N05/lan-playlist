@@ -112,6 +112,7 @@ export interface PlaylistView {
   playlist: { name: string | null; public: boolean | null; total_tracks: number | null };
   songs: AdminSong[];
   auto_shuffle: boolean; // MOD-399 (D-089)
+  waveform_source?: "off" | "api" | "daemon"; // D-487: re-record button only in daemon mode
 }
 
 export interface AdminUser {

@@ -103,6 +103,12 @@ export function PlaylistAdmin() {
     onSuccess: refresh,
     onError: (e: any) => setMessage(e.message),
   });
+  // D-487: mark the stored daemon waveform of a song for re-recording (invalidated);
+  // the old wave stays visible until the song plays again
+  const invalidateWaveform = useMutation({
+    mutationFn: (id: number) => api.post(`/api/admin/playlist/songs/${id}/waveform/invalidate`, {}),
+    onError: (e: any) => setMessage(e.message),
+  });
   // MOD-399 (D-089): manual shuffle + auto-shuffle toggle
   const shuffle = useMutation({
     mutationFn: () => api.post("/api/admin/playlist/shuffle", {}),
@@ -174,6 +180,13 @@ export function PlaylistAdmin() {
       ) : (
         <IconBtn testId={`unassign-${s.id}`} title="Zuordnung aufheben" onClick={() => unassign.mutate(s.id)}>
           ❌
+        </IconBtn>
+      )}
+      {/* D-487: re-record the stored waveform - only in daemon mode; shared songActions,
+          so the button appears in the table and in the mobile cards alike */}
+      {p?.waveform_source === "daemon" && (
+        <IconBtn testId={`waveform-reset-${s.id}`} title="Waveform neu aufzeichnen" onClick={() => invalidateWaveform.mutate(s.id)}>
+          ⟳
         </IconBtn>
       )}
     </>

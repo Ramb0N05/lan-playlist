@@ -28,6 +28,7 @@ ACTIONS = {
     "lockdown_change", "device_token_rotate", "playback_command", "revert",
     "playlist_shuffle",  # MOD-399 (D-089)
     "logs_clear",  # D-451: admin cleared a log store (backend/daemon/audit)
+    "waveform_invalidate",  # D-487: admin marked a song's stored waveform for re-recording
 }
 
 # ANF-131: revertible subset (implemented as a constant in the backend)

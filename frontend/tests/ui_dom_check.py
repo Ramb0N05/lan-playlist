@@ -3234,6 +3234,69 @@ def main() -> int:
 
             check("d486-song-change-waveform-no-reload", c_d486_waveform_after_song_change_without_reload)
 
+            def c_d487_waveform_reset_button_daemon_mode():
+                # D-487: the per-song re-record button shows only in daemon mode; clicking it
+                # calls POST .../waveform/invalidate and marks the recording "invalidated"
+                driver.get(daemon_url)
+                time.sleep(1.2)
+                _wait_for("nav-login").click()
+                time.sleep(0.5)
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+                time.sleep(1.5)
+                _wait_for("nav-admin").click()
+                _wait_for("tab-playlist").click()
+                _wait_for("song-row-1")
+                time.sleep(0.5)
+                btn = _wait_for("waveform-reset-1")
+                assert btn.get_attribute("title") == "Waveform neu aufzeichnen", f"D-487: tooltip: {btn.get_attribute('title')!r}"
+                btn.click()
+                # the backend marked t1's recording as invalidated (poll the DB, the POST is async in the UI)
+                from sqlalchemy import select as _select
+
+                def _read_status(db):
+                    row = db.execute(_select(TrackWaveformRecording).where(
+                        TrackWaveformRecording.event_id == 1, TrackWaveformRecording.spotify_track_id == "t1"
+                    )).scalar_one_or_none()
+                    return row.status if row else None
+
+                deadline = time.time() + 6
+                status = None
+                while time.time() < deadline:
+                    holder = {}
+
+                    def _fn(db, holder=holder):
+                        holder["status"] = _read_status(db)
+
+                    _with_db(daemon_db, _fn)
+                    status = holder.get("status")
+                    if status == "invalidated":
+                        break
+                    time.sleep(0.3)
+                assert status == "invalidated", f"D-487: click must invalidate the recording, got {status!r}"
+
+            check("d487-waveform-reset-button-daemon", c_d487_waveform_reset_button_daemon_mode)
+
+            def c_d487_waveform_reset_button_hidden_in_off_mode():
+                # same DB in mode "off": the button must not render at all
+                driver.get(off_url)
+                time.sleep(1.2)
+                _wait_for("nav-login").click()
+                time.sleep(0.5)
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+                time.sleep(1.5)
+                _wait_for("nav-admin").click()
+                _wait_for("tab-playlist").click()
+                _wait_for("song-row-1")
+                time.sleep(0.8)
+                n = driver.execute_script("return document.querySelectorAll('[data-testid^=\"waveform-reset-\"]').length;")
+                assert n == 0, f"D-487: mode off must not render any waveform-reset button: {n}"
+
+            check("d487-waveform-reset-hidden-off", c_d487_waveform_reset_button_hidden_in_off_mode)
+
             def c_d470_off_renders_no_waveform():
                 driver.get(off_url)
                 time.sleep(1.5)

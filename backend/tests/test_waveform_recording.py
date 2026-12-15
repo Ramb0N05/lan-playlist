@@ -370,3 +370,164 @@ def test_delete_event_recordings_cleanup(db, event, song):
     db.commit()
     assert wr.delete_event_recordings(db, event.id) == 1
     assert wr.get_recording(db, event.id, "trk-rec") is None
+
+
+# --- D-487: admin waveform invalidation ---
+
+
+def _actor(db):
+    from sqlalchemy import select
+
+    from app.models import User
+
+    u = db.execute(select(User).where(User.role == "admin")).scalars().first()
+    if u is None:
+        from app.auth.passwords import hash_password
+
+        u = User(username="adm", role="admin", password_hash=hash_password("admin-password-123"), login_disabled=0, created_at=to_iso(datetime.now(timezone.utc)))
+        db.add(u)
+        db.commit()
+    return u
+
+
+def _invalidate(db, event, song):
+    import asyncio
+
+    from app.routes import admin_playlist as ap
+
+    return asyncio.run(ap.invalidate_song_waveform(song.id, db=db, actor=_actor(db)))
+
+
+def test_d487_invalidate_marks_row_and_writes_audit(db, event, song):
+    from app.models import AuditLog
+    from sqlalchemy import select as _select
+
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]], [1, [0.9, 0.9]]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    assert _invalidate(db, event, song) == {"ok": True}
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "invalidated"
+    entries = db.execute(_select(AuditLog).where(AuditLog.action == "waveform_invalidate")).scalars().all()
+    assert len(entries) == 1
+    payload = json.loads(entries[0].payload_json)
+    assert payload["spotify_track_id"] == "trk-rec" and payload["song_id"] == song.id
+    # idempotent: already invalidated -> still ok, no status flip
+    assert _invalidate(db, event, song) == {"ok": True}
+    assert wr.get_recording(db, event.id, "trk-rec").status == "invalidated"
+
+
+def test_d487_invalidate_without_row_is_ok_and_404_for_unknown_song(db, event, song):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from app.routes import admin_playlist as ap
+
+    assert _invalidate(db, event, song) == {"ok": True}  # no row -> idempotent ok
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ap.invalidate_song_waveform(999, db=db, actor=_actor(db)))
+    assert exc.value.status_code == 404
+
+
+def test_d487_invalidated_row_still_served_and_triggers_rerecord(db, event, song, monkeypatch):
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    assert _invalidate(db, event, song) == {"ok": True}
+    db.commit()
+    # needs_recording True for invalidated -> the daemon gets a record request again
+    assert wr.needs_recording(db, event.id, "trk-rec") is True
+    # the old wave stays visible via the complete read path
+    res = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert res["waveforms"]["trk-rec"] == [[0.5, 0.5]] * 100
+    # first new sample delivery resets the stored values -> recording starts at block 0
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.9, 0.8]]])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "growing"
+    assert wr._load_blocks(row) == {0: [0.9, 0.8]}
+
+
+def test_d487_playlist_view_carries_waveform_source(db, event, song):
+    import asyncio
+
+    from app.routes import admin_playlist as ap
+
+    res = asyncio.run(ap.get_playlist(db=db, actor=_actor(db)))
+    assert res["waveform_source"] in ("off", "api", "daemon")
+
+
+@pytest.fixture()
+def api_client(monkeypatch):
+    """File-backed DB + TestClient (in-memory SQLite does not survive the client's
+    worker threads); mirrors the endpoint-level pattern of test_playlist_shuffle."""
+    import os
+    from pathlib import Path as _Path
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.auth.passwords import hash_password
+    from app.config import get_settings
+    from app.db import Base, get_db
+    from app.main import create_app
+    from app.models import Event, EventConfig, Song, User
+    from tests.conftest import seed_roles
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite:////tmp/lan-playlist-test-wf-api.db")
+    monkeypatch.setenv("ADMIN_USERNAME", "adm-env")
+    monkeypatch.setenv("ADMIN_PASSWORD", "admin-password-123")
+    monkeypatch.setenv("SESSION_SECRET", "test-secret")
+    get_settings.cache_clear()
+    for suffix in ("", "-wal", "-shm"):
+        _Path(f"/tmp/lan-playlist-test-wf-api.db{suffix}").unlink(missing_ok=True)
+    engine = create_engine("sqlite:////tmp/lan-playlist-test-wf-api.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+    seed_roles(db)
+    now_dt = datetime.now(timezone.utc)
+    now = to_iso(now_dt)
+    db.add_all([
+        User(username="adm", role="admin", password_hash=hash_password("admin-password-123"), login_disabled=0, created_at=now),
+        User(username="plain", role="user", password_hash=hash_password("user-password-123"), login_disabled=0, created_at=now),
+    ])
+    event = Event(name="Party", start_ts=to_iso(now_dt - timedelta(hours=1)), end_ts=to_iso(now_dt + timedelta(days=2)),
+                  latest_add_time=None, active_playlist_id="playlist123", status="active",
+                  location_lat=52.5, location_lng=13.4, timezone="Europe/Berlin", created_at=now)
+    db.add(event)
+    db.commit()
+    db.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8,
+                       bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=0, gaming_required=0,
+                       budget_reset_mode="additive", sunrise_source="sunrise"))
+    song = Song(event_id=event.id, spotify_track_id="trk-rec", title="Testlied", artist="Künstler",
+                duration_ms=10000, added_by_user_id=None, added_at=now, position_in_playlist=1)
+    db.add(song)
+    db.commit()
+    app = create_app()
+
+    def override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        yield c, db, event, song
+    app.dependency_overrides.clear()
+    db.close()
+
+
+def test_d487_invalidate_endpoint_requires_playlist_edit(api_client):
+    c, db, event, song = api_client
+    r = c.post("/api/auth/login", json={"username": "plain", "password": "user-password-123"})
+    assert r.status_code == 200
+    r = c.post(f"/api/admin/playlist/songs/{song.id}/waveform/invalidate")
+    assert r.status_code == 403
+    r = c.post("/api/auth/login", json={"username": "adm", "password": "admin-password-123"})
+    assert r.status_code == 200
+    r = c.post(f"/api/admin/playlist/songs/{song.id}/waveform/invalidate")
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    r = c.get("/api/admin/playlist")
+    assert r.status_code == 200 and "waveform_source" in r.json()

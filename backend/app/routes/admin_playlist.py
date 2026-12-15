@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth.dependencies import require_permission
+from ..config import get_settings
 from ..db import get_db
 from ..models import Event, Song, TrackCache, User, display_name_of
 from ..schemas import AdminSongAddRequest, AssignRequest, AutoShuffleRequest, ReorderRequest
@@ -52,7 +53,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
     written by the last sync; null values when never synced."""
     event = _active_event(db)
     if event is None:
-        return {"songs": [], "playlist_id": None, "auto_shuffle": False}
+        return {"songs": [], "playlist_id": None, "auto_shuffle": False, "waveform_source": get_settings().waveform_source}  # D-487
     from ..models import EventConfig
 
     config = db.get(EventConfig, event.id)
@@ -101,6 +102,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
         "playlist": playlist_info,
         "songs": song_rows,
         "auto_shuffle": bool(config.auto_shuffle) if config else False,  # MOD-399 (D-089)
+        "waveform_source": get_settings().waveform_source,  # D-487: frontend shows the re-record button only in daemon mode
     }
 
 
@@ -234,6 +236,33 @@ async def unassign(song_id: int, db: Session = Depends(get_db), actor: User = De
         await unassign_song(db, event, song, actor)
     except SpotifyError as exc:
         raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
+    return {"ok": True}
+
+
+@router.post("/songs/{song_id}/waveform/invalidate")
+async def invalidate_song_waveform(song_id: int, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """D-487: mark the song's stored daemon waveform (active event) for re-recording -
+    status "invalidated". The stored values stay and are still served (the old wave
+    remains visible until the song plays again and the live override replaces it);
+    the next recording resets the row and starts at block 0. Idempotent: no row or
+    already "invalidated" -> {"ok": True} as well."""
+    from ..services import audit, waveform_recording
+    from ..timeutil import utcnow_iso
+
+    event = _active_event(db)
+    song = db.get(Song, song_id)
+    if event is None or song is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    row = waveform_recording.get_recording(db, event.id, song.spotify_track_id)
+    if row is not None and row.status != "invalidated":
+        row.status = "invalidated"
+        row.updated_at = utcnow_iso()
+    audit.log_action(
+        db, "waveform_invalidate",
+        {"event_id": event.id, "song_id": song.id, "spotify_track_id": song.spotify_track_id},
+        actor_user_id=actor.id,
+    )
+    db.commit()
     return {"ok": True}
 
 

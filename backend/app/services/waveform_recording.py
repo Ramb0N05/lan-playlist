@@ -128,13 +128,15 @@ def merge_samples(db: Session, event_id: int, track_id: str, duration_ms: int, s
             status="growing", block_ms=BLOCK_MS, created_at=to_iso(now), updated_at=to_iso(now),
         )
         db.add(row)
+    parsed = [p for p in (_normalize_sample(s) for s in samples or []) if p is not None]
     blocks = _ensure_block_grid(row)
+    if row.status == "invalidated" and parsed:
+        # D-487: the admin marked the stored wave for re-recording - the first new
+        # sample delivery resets the stored values, the next recording starts at block 0
+        blocks = {}
+        row.block_ms = BLOCK_MS
     ack = -1
-    for sample in samples or []:
-        parsed = _normalize_sample(sample)
-        if parsed is None:
-            continue
-        idx, pair = parsed
+    for idx, pair in parsed:
         ack = max(ack, idx)
         if idx not in blocks:  # first write wins: no duplicate buckets, no seek-back overwrite
             blocks[idx] = pair
@@ -168,9 +170,9 @@ def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: i
 
 def needs_recording(db: Session, event_id: int, track_id: str) -> bool:
     """The backend asks the daemon to (continue) recording when no row exists or
-    the existing row is not complete yet (partial/invalidated -> record again on
-    replay, growing -> keep the request alive across daemon restarts); a complete
-    waveform is never re-recorded."""
+    the existing row is not complete yet (partial -> supplement on replay,
+    invalidated (D-487) -> re-record from block 0, growing -> keep the request
+    alive across daemon restarts); a complete waveform is never re-recorded."""
     row = get_recording(db, event_id, track_id)
     return row is None or row.status != "complete"
 
@@ -212,7 +214,9 @@ def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
 def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[list[float] | None]]:
     """Complete read path for mode "daemon": 100 ms-normalized stereo values
     (None-padded up to the highest recorded block, D-481) for every track with a
-    finished (complete|partial) recording of the active event."""
+    finished (complete|partial) recording of the active event. D-487: rows marked
+    "invalidated" are served too - the old wave stays visible until the song plays
+    again and the live override replaces it."""
     out: dict[str, list[list[float] | None]] = {}
     if not track_ids:
         return out
@@ -220,7 +224,7 @@ def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str
         select(TrackWaveformRecording).where(
             TrackWaveformRecording.event_id == event_id,
             TrackWaveformRecording.spotify_track_id.in_(track_ids),
-            TrackWaveformRecording.status.in_(["complete", "partial"]),
+            TrackWaveformRecording.status.in_(["complete", "partial", "invalidated"]),
         )
     ).scalars().all()
     for row in rows:

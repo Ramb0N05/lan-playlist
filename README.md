@@ -158,6 +158,8 @@ Song cards can show a waveform background. The source is configured via `WAVEFOR
 
 Card rendering (D-485): the upper card half shows the left channel, the lower half the right channel over the same bucket indices (synchronized stereo halves, each mapped to 0..50 of the 100-high viewBox). The 100 ms capture blocks are merged into 500 ms display buckets (per-channel maximum of the 5 blocks, `WAVEFORM_DISPLAY_BUCKET_MS`); the api mode keeps its 300 buckets upmixed to both halves. Newly appearing bars grow in over 300 ms (`waveform-bar-in` keyframe, anchored at the card midline), growing bars are smoothed by the height/y transition; without data the card renders no waveform at all - identical to mode `off` (no placeholder wave, no hint).
 
+In `daemon` mode an admin can mark a song's stored waveform for re-recording: the ⟳ button per song in the playlist admin (visible only in `daemon` mode) calls `POST /api/admin/playlist/songs/{song_id}/waveform/invalidate` (permission `playlist.edit`, audit action `waveform_invalidate`, D-487). The row gets status `invalidated` - the old wave stays stored and visible until the song plays again; the next recording request resets it and starts at block 0, and the live view on the current card shows the new recording.
+
 ## Backup
 
 SQLite only (NFR-003): stop the container and copy the volume file:
