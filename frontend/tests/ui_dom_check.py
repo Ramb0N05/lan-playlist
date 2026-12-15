@@ -3432,6 +3432,33 @@ def main() -> int:
 
             check("d493-controlled-waveform-refetch", c_d493_controlled_waveform_refetch)
 
+            def c_d498_position_never_behind_waveform():
+                # D-498: t1 has 80 confirmed blocks (waveform frontier = 8000 ms) while the
+                # playback report says position 1000 ms - the displayed position must snap
+                # to >= 0:08, stay monotonic across the 1 s recording poll (D-492) and never
+                # fall below the newest waveform frontier
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000})
+                driver.get(daemon_url)
+                time.sleep(2.5)
+
+                def prog_sec():
+                    txt = driver.execute_script("const el = document.querySelector(\"[data-testid='queue-item-1-progress']\"); return el ? el.textContent : null;")
+                    m = re.match(r"(\d+):(\d{2})", txt or "")
+                    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+                p1 = prog_sec()
+                assert p1 is not None and p1 >= 8, f"D-498: displayed position must be >= waveform frontier (8 s): {p1}"
+                time.sleep(2.5)
+                p2 = prog_sec()
+                assert p2 is not None and p2 >= p1, f"D-498: displayed position must be monotonic: {p1} -> {p2}"
+                assert p2 >= 8, f"D-498: displayed position must stay >= waveform frontier: {p2}"
+                # restore the d486 starting state (t1 growing with 130 blocks at 8 s)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d498-position-never-behind-waveform", c_d498_position_never_behind_waveform)
+
             def c_d486_waveform_after_song_change_without_reload():
                 # D-486: load while t1 is the current song with a growing recording (live
                 # override, not yet served via the waveforms endpoint); then the song
