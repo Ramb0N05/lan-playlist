@@ -275,7 +275,6 @@ export function UserView() {
                   wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
-                  waveformViewBoxWidth={wf?.viewBoxWidth}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
                   onCoverClick={() => openDetail(s)}

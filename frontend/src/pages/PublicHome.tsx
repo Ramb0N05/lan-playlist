@@ -374,7 +374,6 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   onCoverClick={openDetail}
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
-                  waveformViewBoxWidth={wf?.viewBoxWidth}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
                   trailing={

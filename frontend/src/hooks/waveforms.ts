@@ -55,7 +55,6 @@ export function normalizeWaveValues(values: RawWaveValue[]): (WavePair | null)[]
 
 export interface CardWaveform {
   values: (WavePair | null)[] | null; // sparse 100 ms blocks (daemon) / 300 api buckets; null = no data (renders nothing, D-485)
-  viewBoxWidth: number; // ceil(durationMs / 100) daemon 100 ms blocks (D-504), 300 for api buckets
 }
 
 // D-470/D-473/D-504: pick the waveform of one song card per the configured source mode
@@ -71,8 +70,6 @@ export function cardWaveform(
 ): CardWaveform | null {
   if (mode === "off") return null;
   if (mode === "daemon") {
-    // D-504: viewBox width = ceil(durationMs / 100 ms) - one display slot per raw block
-    const viewBoxWidth = Math.max(1, Math.ceil(durationMs / WAVEFORM_BLOCK_MS));
     // live override for the current song: only the confirmed 100 ms blocks, live from the
     // status poll / SSE blocks deltas
     const isCurrent = !!current && current.spotify_track_id === trackId;
@@ -83,18 +80,18 @@ export function cardWaveform(
     const recordingActive = isCurrent && (current.waveform_recording_status === "growing" || (live != null && Object.keys(live).length > 0));
     if (recordingActive) {
       const keys = Object.keys(live ?? {});
-      if (keys.length === 0) return { values: null, viewBoxWidth };
+      if (keys.length === 0) return { values: null };
       const idxs = keys.map(Number).sort((a, b) => a - b);
       const sparse: RawWaveValue[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
       for (const k of idxs) sparse[k] = (live as Record<string, RawWaveValue>)[String(k)];
-      return { values: normalizeWaveValues(sparse), viewBoxWidth };
+      return { values: normalizeWaveValues(sparse) };
     }
     // complete/partial recordings come via the batched waveforms endpoint (100 ms stereo blocks)
     const rec = waveforms?.[trackId];
-    if (rec && rec.length) return { values: normalizeWaveValues(rec), viewBoxWidth };
-    return { values: null, viewBoxWidth };
+    if (rec && rec.length) return { values: normalizeWaveValues(rec) };
+    return { values: null };
   }
   // api mode: unchanged D-453 path (300 buckets 0..255, upmixed to both halves, no bucketing)
   const api = waveforms?.[trackId] ?? null;
-  return { values: api ? normalizeWaveValues(api) : null, viewBoxWidth: 300 };
+  return { values: api ? normalizeWaveValues(api) : null };
 }

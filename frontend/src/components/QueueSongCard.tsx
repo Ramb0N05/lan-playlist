@@ -2,98 +2,138 @@
 // and by "Meine Songs" (UserView) - identical look: position, 48x48 cover, three
 // text lines (title / artist / duration \u00b7 optional trailing; D-463: no add timestamp),
 // current-song highlight with progress fill and the 300 ms queue-wipe-in/out animation.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
 import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
+import { computeWaveformLayout } from "../lib/waveformLayout";
 
 // D-504: SVG node budget per visible page - beyond 50,000 waveform bar nodes the bars
 // switch to path rendering (one path per channel half, same look, same testids)
 export const WAVEFORM_SVG_NODE_BUDGET = 50_000;
 
-// D-520: constant hair-thin gap between neighbouring bars, in viewBox units - bar i
-// covers [i + GAP/2, i + 1 - GAP/2], so the wave reads as a nearly continuous curve
-// (no grid impression, no sub-pixel artifact gaps) in both render paths
-export const WAVEFORM_BAR_GAP = 0.08;
-
 // Subtle waveform as a background over the whole card area (inset-0, behind the text,
 // low opacity - readability of the text is preserved). D-485: without data nothing
 // is rendered at all (no placeholder - the card looks exactly like mode "off"); with data
 // the upper card half (y 0..50) shows the left channel, the lower half (50..100) the
-// right channel, both over exactly the same block indices (synchronized, no offset).
-// viewBoxWidth is 300 for api buckets, ceil(durationMs / 100) raw 100 ms blocks for
-// daemon mode (D-504); newly appearing bars grow in via the waveform-bar-in keyframe,
-// bars with an unchanged value do not re-animate (stable keys), and the height/y
-// transition smooths growing bars between status polls.
+// right channel, both over exactly the same columns (synchronized, no offset).
+// D-526: the geometry comes from computeWaveformLayout in DEVICE pixels - the svg viewBox
+// is "0 0 W_dev 100" (1 unit = 1 device pixel), every column boundary is an integer
+// device pixel and the gap behind each bar is exactly 1 device pixel (1/dpr CSS px)
+// at every card width, block count and zoom; blocks finer than 2 device pixels are
+// aggregated per column by maximum. Both render paths (rects below
+// WAVEFORM_SVG_NODE_BUDGET, one path per channel half above) use the same layout.
+// Newly appearing bars grow in via the waveform-bar-in keyframe, bars with an
+// unchanged value do not re-animate (stable keys), and the height/y transition
+// smooths growing bars between status polls.
 export function WaveformBackground({
   buckets,
   testId,
-  viewBoxWidth = 300,
 }: {
   buckets?: ([number, number] | null)[] | null;
   testId: string;
-  viewBoxWidth?: number;
 }) {
   const values = buckets && buckets.length ? buckets : null;
+  const hasValues = values !== null;
+  const spanRef = useRef<HTMLSpanElement>(null);
+  // D-526: measured container size in CSS pixels + the current devicePixelRatio;
+  // ResizeObserver per instance + matchMedia for dpr changes, recompute on rAF
+  const [size, setSize] = useState<{ cssWidth: number; dpr: number }>({ cssWidth: 0, dpr: 1 });
+  useLayoutEffect(() => {
+    if (!hasValues) return undefined;
+    const el = spanRef.current;
+    if (!el) return undefined;
+    let raf = 0;
+    const update = () => {
+      const cssWidth = el.clientWidth;
+      const dpr = window.devicePixelRatio || 1;
+      setSize((prev) => (prev.cssWidth === cssWidth && prev.dpr === dpr ? prev : { cssWidth, dpr }));
+    };
+    update(); // synchronous first measurement (before paint)
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(update);
+    });
+    ro.observe(el);
+    const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    const onDprChange = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(update);
+    };
+    mq.addEventListener("change", onDprChange);
+    return () => {
+      ro.disconnect();
+      mq.removeEventListener("change", onDprChange);
+      cancelAnimationFrame(raf);
+    };
+  }, [hasValues]);
+  const layout = useMemo(
+    () => (values && size.cssWidth > 0 ? computeWaveformLayout(size.cssWidth, size.dpr, values) : null),
+    [values, size],
+  );
   if (!values) return null; // D-485: no data -> no placeholder, render nothing
+  // D-461/D-485: values are 0..255, each half is 50 high - map to 0..50
+  // (h = max(0.5, v*50/255)); top half anchored at the midline growing up
+  // (y = 50 - h), bottom half anchored at the midline growing down (y = 50)
+  const cols = layout ? layout.columns : [];
   // D-504: beyond the node budget render one path per channel half instead of 2 rects
-  // per block (same geometry: bar i spans x i..i+1, top half anchored at the midline
-  // growing up, bottom half growing down)
+  // per column - same device-pixel geometry from the same layout (D-526)
   if (values.length * 2 > WAVEFORM_SVG_NODE_BUDGET) {
-    const g2 = WAVEFORM_BAR_GAP / 2;
     let topD = "";
     let bottomD = "";
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i];
-      if (v === null || v === undefined) continue; // D-481: gap renders no bar
+    for (const col of cols) {
+      const v = col.value;
+      if (v === null) continue; // D-481: no column rendered
       const hl = Math.max(0.5, (v[0] * 50) / 255);
       const hr = Math.max(0.5, (v[1] * 50) / 255);
-      // D-520: bar i spans [i + g/2, i + 1 - g/2] - hair-thin constant gap, same in both paths
-      const x0 = i + g2;
-      const x1 = i + 1 - g2;
+      const x0 = col.x;
+      const x1 = col.x + col.width; // bar spans [x0, x1); 1 device pixel gap behind
       topD += `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`;
       bottomD += `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`;
     }
     return (
       <span
+        ref={spanRef}
         aria-hidden="true"
         data-testid={testId}
         // D-520: contrast raised from opacity-25 to opacity-50 (40..60%) so the wave is
         // clearly visible in every design; still z-0 behind the text, text colors unchanged
         className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50"
       >
-        <svg viewBox={`0 0 ${viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
-          <path className="waveform-bar waveform-bar-top" d={topD} fill="currentColor" />
-          <path className="waveform-bar waveform-bar-bottom" d={bottomD} fill="currentColor" />
+        {layout && (
+        <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
+          <path className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" d={topD} fill="currentColor" />
+          <path className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" d={bottomD} fill="currentColor" />
         </svg>
+        )}
       </span>
     );
   }
-  const g2 = WAVEFORM_BAR_GAP / 2;
   return (
     <span
+      ref={spanRef}
       aria-hidden="true"
       data-testid={testId}
       // D-520: opacity-50 (40..60%) - clearly visible in every design, still behind the text
       className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50"
     >
-      <svg viewBox={`0 0 ${viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
-        {values.map((v, i) => {
-          if (v === null || v === undefined) return null; // D-481: gap renders no bar
-          // D-461/D-485: values are 0..255, each half is 50 high - map to 0..50
-          // (h = max(0.5, v*50/255)); top half anchored at the midline growing up
-          // (y = 50 - h), bottom half anchored at the midline growing down (y = 50)
+      {layout && (
+      <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
+        {cols.map((col) => {
+          const v = col.value;
+          if (v === null) return null; // D-481: no bar for an all-null column
           const hl = Math.max(0.5, (v[0] * 50) / 255);
           const hr = Math.max(0.5, (v[1] * 50) / 255);
           return (
-            <g key={i}>
-              {/* D-520: x = i + g/2, width = 1 - g -> hair-thin constant gap between bars */}
-              <rect className="waveform-bar waveform-bar-top" x={i + g2} y={50 - hl} width={1 - WAVEFORM_BAR_GAP} height={hl} fill="currentColor" />
-              <rect className="waveform-bar waveform-bar-bottom" x={i + g2} y={50} width={1 - WAVEFORM_BAR_GAP} height={hr} fill="currentColor" />
+            <g key={col.x}>
+              {/* D-526: bar spans [col.x, col.x + col.width] in device pixels, gap behind = 1 device pixel */}
+              <rect className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill="currentColor" />
+              <rect className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill="currentColor" />
             </g>
           );
         })}
       </svg>
+      )}
     </span>
   );
 }
@@ -174,7 +214,6 @@ export function QueueSongCard({
   testIds,
   onCoverClick,
   waveform,
-  waveformViewBoxWidth,
   showWaveform = true,
   waveformBpm,
   waveformKey,
@@ -188,7 +227,6 @@ export function QueueSongCard({
   testIds: QueueSongTestIds;
   onCoverClick?: (item: QueueSongItem) => void; // D-446: cover opens the song detail dialog (public home only)
   waveform?: ([number, number] | null)[] | null; // D-453/D-504: stereo values per 100 ms block for the background waveform (null -> nothing rendered)
-  waveformViewBoxWidth?: number; // D-504: viewBox width (300 api buckets, ceil(durationMs/100) daemon 100 ms blocks)
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
   waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
   waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
@@ -207,7 +245,7 @@ export function QueueSongCard({
           D-470: in mode "off" nothing waveform-related is rendered at all; D-485:
           without data the component renders nothing (no placeholder) */}
       {showWaveform && (
-        <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} viewBoxWidth={waveformViewBoxWidth ?? 300} />
+        <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} />
       )}
       {/* D-515: Camelot key badge (own color per tonality) BEFORE the BPM badge, desktop only */}
       {showWaveform && waveformKey != null && (
