@@ -15,7 +15,7 @@ import { formatDuration } from "./ui";
 // daemon mode (D-485); newly appearing bars grow in via the waveform-bar-in keyframe,
 // bars with an unchanged value do not re-animate (stable keys), and the height/y
 // transition smooths growing bars between status polls.
-function WaveformBackground({
+export function WaveformBackground({
   buckets,
   testId,
   viewBoxWidth = 300,

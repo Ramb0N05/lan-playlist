@@ -1301,6 +1301,37 @@ def main() -> int:
 
         check("d446-song-detail-dialog", c_d446_song_detail_dialog)
 
+        # --- D-494: dialog waveform in api mode (300 buckets upmixed to both halves) + width ---
+        def c_d494_dialog_waveform_api_mode():
+            set_daemon_playback(True, 30000)  # t1 current at 0:30 of 3:20 -> playhead at 15%
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-1']").click()
+            time.sleep(1.2)
+            info = driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                "const card = d.firstElementChild;"
+                "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
+                "const svg = wf ? wf.querySelector('svg') : null;"
+                "const ph = d.querySelector(\"[data-testid='song-detail-playhead']\");"
+                "return {cls: card.className, bars: svg ? svg.querySelectorAll('rect.waveform-bar').length : 0,"
+                " vb: svg ? svg.getAttribute('viewBox') : null, phLeft: ph ? parseFloat(ph.style.left) : null};"
+            )
+            assert "max-w-5xl" in info["cls"] and "w-96" not in info["cls"], f"D-494: dialog width = content width: {info}"
+            assert info["bars"] == 600, f"D-494: api mode 300 buckets x 2 halves = 600 bars: {info}"
+            assert info["vb"] == "0 0 300 100", f"D-494: api viewBox stays 300: {info}"
+            assert info["phLeft"] is not None and abs(info["phLeft"] - 15) < 2.5, f"D-494: playhead at ~15% (0:30 of 3:20): {info}"
+            # t2 has no api waveform -> no waveform element in its dialog
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+            time.sleep(0.5)
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+            time.sleep(1.0)
+            n = driver.execute_script("const d = document.querySelector(\"[data-testid='song-detail-dialog']\"); return d ? d.querySelectorAll(\"[data-testid='song-detail-waveform']\").length : -1;")
+            assert n == 0, f"D-494: t2 without api data renders no waveform in the dialog: {n}"
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+
+        check("d494-dialog-waveform-api-mode", c_d494_dialog_waveform_api_mode)
+
         # --- D-453/D-485: waveform background on queue cards (stereo halves with data,
         #     nothing at all without data - no placeholder anymore) ---
         def c_d453_waveforms():
@@ -3192,6 +3223,43 @@ def main() -> int:
                 assert w1["vb"] == "0 0 400 100", f"D-485: viewBox width = ceil(200000/500) = 400 display buckets: {w1}"
 
             check("d473-daemon-complete-growing", c_d473_daemon_complete_and_growing)
+
+            def c_d494_dialog_waveform_live_playhead():
+                # D-494: the song detail dialog shows the full waveform (same pipeline as the
+                # cards); t1 is the current song -> live position marker on the wave
+                driver.get(daemon_url)
+                time.sleep(1.5)
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-1']").click()
+                time.sleep(1.2)
+                info = driver.execute_script(
+                    "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                    "const card = d.firstElementChild;"
+                    "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
+                    "const svg = wf ? wf.querySelector('svg') : null;"
+                    "const bars = svg ? svg.querySelectorAll('rect.waveform-bar').length : 0;"
+                    "const ph = d.querySelector(\"[data-testid='song-detail-playhead']\");"
+                    "return {cls: card.className, w: card.getBoundingClientRect().width, bars, vb: svg ? svg.getAttribute('viewBox') : null, ph: !!ph, phLeft: ph ? ph.style.left : null};"
+                )
+                assert "max-w-5xl" in info["cls"] and "w-96" not in info["cls"], f"D-494: dialog must be content-width (max-w-5xl): {info}"
+                assert info["bars"] == 32, f"D-494: t1 growing 80 blocks -> 16 buckets x 2 = 32 bars: {info}"
+                assert info["vb"] == "0 0 400 100", f"D-494: viewBox ceil(200000/500)=400: {info}"
+                assert info["ph"], f"D-494: current song must show the live playhead marker: {info}"
+                # t2 has no live relation; its dialog shows the stored complete wave
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                time.sleep(0.5)
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                time.sleep(1.2)
+                info2 = driver.execute_script(
+                    "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                    "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
+                    "const svg = wf ? wf.querySelector('svg') : null;"
+                    "return {bars: svg ? svg.querySelectorAll('rect.waveform-bar').length : 0, ph: !!d.querySelector(\"[data-testid='song-detail-playhead']\")};"
+                )
+                assert info2["bars"] == 720, f"D-494: t2 complete 1800 blocks -> 360 buckets x 2 = 720 bars: {info2}"
+                assert info2["ph"] is False, f"D-494: no playhead for a non-current song: {info2}"
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+
+            check("d494-dialog-waveform-playhead", c_d494_dialog_waveform_live_playhead)
 
             def c_d473_growing_over_two_polls_and_playhead():
                 driver.get(daemon_url)

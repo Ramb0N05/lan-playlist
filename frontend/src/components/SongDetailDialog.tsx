@@ -10,7 +10,11 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
+import type { PublicStatus } from "../api/types";
+import { useSmoothProgress } from "../hooks/polling";
+import { cardWaveform, useWaveforms } from "../hooks/waveforms";
 import { Button, Card, formatDuration } from "./ui";
+import { WaveformBackground } from "./QueueSongCard";
 import { copyText } from "../lib/clipboard";
 import { formatDateTime } from "../lib/datetime";
 
@@ -53,6 +57,25 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   });
   const plays = playInfo.data?.plays ?? null;
   const partialPlays = playInfo.data?.partial_plays ?? null;
+  // D-494: the dialog fetches its waveform itself via the shared hook (single track id)
+  // and reads the shared ["public-status"] query for live data (enabled: false -> pure
+  // cache observer, the pages' pollers own the fetching); the progress comes from the
+  // smoothed hook of D-488
+  const statusData = useQuery<PublicStatus>({
+    queryKey: ["public-status"],
+    queryFn: () => api.get<PublicStatus>("/api/public/status"),
+    enabled: false, // observe the shared cache only - never fetch from here
+    staleTime: Infinity,
+  }).data;
+  const waveformMode = statusData?.waveform_source ?? "daemon"; // D-490 default
+  const waveforms = useWaveforms(song.spotify_track_id ? [song.spotify_track_id] : [], waveformMode !== "off");
+  const wf = song.spotify_track_id
+    ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data, statusData?.current ?? null)
+    : null;
+  const progressMs = useSmoothProgress(statusData?.current ?? null);
+  const isCurrent = !!statusData?.current && statusData.current.spotify_track_id === song.spotify_track_id;
+  const playheadPct =
+    isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
   // shared helper, one bullet per timestamp
   const lastPlays = (playInfo.data?.last_plays ?? []).map((t) => formatDateTime(t));
@@ -67,14 +90,26 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
       data-testid="song-detail-dialog"
       onClick={onClose}
     >
-      <Card className="w-96 max-w-[92vw] space-y-1 text-sm" >
+      {/* D-494: dialog width = page content width (max-w-5xl), responsive with margin */}
+      <Card className="w-full max-w-5xl space-y-1 text-sm">
         <div onClick={(e) => e.stopPropagation()}>
           {/* D-458: position as "#{position} " prefix directly before the title */}
           <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">#{song.position} {song.title}</h2>
+          {/* D-494: full waveform of the song via the same pipeline as the cards (normalize +
+              bucket rules incl. D-491, mode off -> no waveform); for the currently playing
+              song a live position marker sits on the wave (no text) */}
+          {waveformMode !== "off" && wf?.values && (
+            <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
+              <WaveformBackground buckets={wf.values} testId="song-detail-waveform-bars" viewBoxWidth={wf.viewBoxWidth} />
+              {playheadPct !== null && (
+                <span className="absolute inset-y-0 w-0.5 bg-emerald-400" style={{ left: `${playheadPct}%` }} data-testid="song-detail-playhead" />
+              )}
+            </div>
+          )}
           {/* D-465: large cover, horizontally centered, always square, side = min(300px,
               dialog inner width); fixed 16px gap to the text below */}
           {cover && (
