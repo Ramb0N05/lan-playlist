@@ -1201,3 +1201,36 @@ def test_d516_heartbeat_pushes_record_request_on_play_start(db, event, song, dev
     db.commit()
     assert len(pushes) == 2, f"D-516: repeat play start must push again: {pushes}"
     device_routes._wf_sessions.clear()
+
+
+def test_d517_full_song_heartbeat_samples_complete_waveform_stable_across_reload(db, event, song, device, monkeypatch):
+    """D-517 regression (end-to-end with a mocked daemon): heartbeat samples fed over
+    the full song duration must land completely in the recording; /api/public/waveforms
+    then serves the full block count, and a repeated call (reload simulation) returns
+    the identical, complete waveform."""
+    _daemon_mode(monkeypatch)
+    from app.scheduler import jobs
+
+    monkeypatch.setattr(jobs, "request_waveform_record_push", lambda *a: False)  # isolate the heartbeat path
+    duration_ms = song.duration_ms  # 10000 -> 100 blocks of 100 ms
+    n_blocks = duration_ms // 100
+    # 0.5 s beats, 5 blocks each, varying (non-flat, non-silent) levels
+    for i in range(1, n_blocks // 5 + 1):
+        pos = i * 500
+        samples = [[b, [0.1 + 0.5 * (b % 10) / 9, 0.1 + 0.5 * (b % 7) / 6]] for b in range((i - 1) * 5, i * 5)]
+        res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": pos}, samples=samples), db=db, x_device_token="tok")
+        db.commit()
+        assert isinstance(res.get("waveform_ack"), int)
+        assert res["waveform_ack"] == i * 5 - 1
+    # stop beat finalizes the play
+    device_routes.heartbeat(_beat({**PLAYING, "playing": False, "position_ms": duration_ms}), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, song.spotify_track_id)
+    assert row is not None and row.status == "complete"
+    assert len(wr._load_blocks(row)) == n_blocks
+    # reload simulation: the waveforms endpoint serves the complete block count twice
+    r1 = public_routes.public_waveforms(ids=song.spotify_track_id, db=db)
+    r2 = public_routes.public_waveforms(ids=song.spotify_track_id, db=db)
+    assert len(r1["waveforms"][song.spotify_track_id]) == n_blocks
+    assert sum(1 for v in r1["waveforms"][song.spotify_track_id] if v is not None) == n_blocks
+    assert r2["waveforms"][song.spotify_track_id] == r1["waveforms"][song.spotify_track_id]

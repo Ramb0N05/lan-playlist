@@ -152,19 +152,20 @@ def request_watchdog_tick() -> bool:
 
     def _run() -> None:
         try:
-            import asyncio
-
             from ..db import get_session_factory
             from ..spotify.client import SpotifyClient
 
-            async def _tick() -> None:
+            async def _tick(fresh_client: bool) -> None:
+                # D-517: the SpotifyClient is created inside the coroutine, so its
+                # lazily created httpx client binds to whichever loop runs this -
+                # safe on the main loop and in a fresh asyncio.run loop alike
                 db = get_session_factory()()
                 try:
                     await watchdog_tick(db, SpotifyClient())
                 finally:
                     db.close()
 
-            asyncio.run(_tick())
+            _run_bg(_tick)
         except Exception:
             logger.exception("immediate watchdog tick failed")
         finally:
@@ -202,6 +203,31 @@ def _shuffle_disable_foreign_gate(db: Session) -> bool:
 
 _record_push_lock = threading.Lock()
 
+# D-517: the main (uvicorn) event loop, captured in the FastAPI lifespan via
+# set_main_loop(). Background jobs spawned from worker threads are scheduled on it
+# with run_coroutine_threadsafe, so module-global async clients (the persistent daemon
+# httpx client) are only ever used on the loop they were created on. Without a running
+# main loop (tests) each job runs in its own asyncio.run loop with a per-call client.
+_main_loop: asyncio.AbstractEventLoop | None = None
+
+
+def set_main_loop(loop: asyncio.AbstractEventLoop | None) -> None:
+    global _main_loop
+    _main_loop = loop
+
+
+def _run_bg(coro_factory) -> None:
+    """D-517: run coro_factory(fresh_client: bool) loop-safely. With a running main
+    loop the coroutine is scheduled on it and shares its clients (fresh_client=False);
+    otherwise it runs in a fresh asyncio.run loop and must use its own per-call client
+    created and closed inside that same loop (fresh_client=True, async with). An
+    httpx.AsyncClient is bound to the loop it was created on - cross-loop use of a
+    shared client fails with "RuntimeError: Event loop is closed"."""
+    if _main_loop is not None and _main_loop.is_running():
+        asyncio.run_coroutine_threadsafe(coro_factory(False), _main_loop).result(timeout=30)
+    else:
+        asyncio.run(coro_factory(True))
+
 
 def request_waveform_record_push(device_id: int, args: dict) -> bool:
     """D-516: fire-and-forget push of a waveform_record command to the daemon listener
@@ -209,25 +235,33 @@ def request_waveform_record_push(device_id: int, args: dict) -> bool:
     waveform and pushes the request actively per /command instead of waiting for the
     next heartbeat beat. Non-blocking for the heartbeat handler: own DB session in a
     background thread, in-flight guarded. The heartbeat field waveform_record_requested
-    stays as refresh/fallback, the ack semantics (waveform_ack) are unchanged."""
+    stays as refresh/fallback, the ack semantics (waveform_ack) are unchanged.
+    D-517: loop-safe - on the main loop the shared daemon client is used, without a
+    main loop a per-call client lives and dies inside the job's own asyncio.run loop."""
     if not _record_push_lock.acquire(blocking=False):
         return False
 
     def _run() -> None:
         try:
-            import asyncio
-
             from ..db import get_session_factory
             from ..services.playback import daemon_action
 
-            async def _push() -> None:
+            async def _push(fresh_client: bool) -> None:
                 db = get_session_factory()()
                 try:
-                    await daemon_action(db, device_id, "waveform_record", None, args)
+                    if fresh_client:
+                        # D-517: no running main loop -> own client in this very loop
+                        import httpx
+
+                        async with httpx.AsyncClient(timeout=10.0) as http:
+                            await daemon_action(db, device_id, "waveform_record", None, args, client=http)
+                    else:
+                        # main loop: the persistent shared daemon client lives on it
+                        await daemon_action(db, device_id, "waveform_record", None, args)
                 finally:
                     db.close()
 
-            asyncio.run(_push())
+            _run_bg(_push)
         except Exception:
             logger.exception("waveform_record push to device %s failed", device_id)
         finally:
@@ -248,12 +282,11 @@ def request_shuffle_disable() -> bool:
 
     def _run() -> None:
         try:
-            import asyncio
-
             from ..db import get_session_factory
             from ..spotify.client import SpotifyClient
 
-            async def _go() -> None:
+            async def _go(fresh_client: bool) -> None:
+                # D-517: like the watchdog tick - the client binds to the running loop
                 db = get_session_factory()()
                 try:
                     now = datetime.now(timezone.utc)
@@ -273,7 +306,7 @@ def request_shuffle_disable() -> bool:
                 finally:
                     db.close()
 
-            asyncio.run(_go())
+            _run_bg(_go)
         except Exception:
             logger.exception("immediate shuffle auto-disable failed")
         finally:

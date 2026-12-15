@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -166,22 +167,37 @@ async def webapi_action(db: Session, action: str, spotify_client, actor_id: int 
 
 
 _daemon_http_client: httpx.AsyncClient | None = None
+_daemon_http_client_loop: "asyncio.AbstractEventLoop | None" = None
 
 
 def _get_daemon_client() -> httpx.AsyncClient:
     """D-516: one persistent AsyncClient (keep-alive) for all daemon commands instead
-    of a new client per command; recreated when closed."""
-    global _daemon_http_client
-    if _daemon_http_client is None or getattr(_daemon_http_client, "is_closed", False):
+    of a new client per command; recreated when closed. D-517: an AsyncClient is bound
+    to the event loop it was created on - when called from a different (e.g. short-lived
+    background) loop, a fresh client is created for that loop instead of reusing the
+    foreign one, whose connection pool fails with "Event loop is closed"."""
+    global _daemon_http_client, _daemon_http_client_loop
+    loop = asyncio.get_running_loop()
+    if (
+        _daemon_http_client is None
+        or getattr(_daemon_http_client, "is_closed", False)
+        or _daemon_http_client_loop is not loop
+    ):
         _daemon_http_client = httpx.AsyncClient(timeout=10.0)
+        _daemon_http_client_loop = loop
     return _daemon_http_client
 
 
-async def daemon_action(db: Session, device_id: int, action: str, actor_id: int | None, args: dict | None = None) -> dict:
+async def daemon_action(db: Session, device_id: int, action: str, actor_id: int | None, args: dict | None = None, client: httpx.AsyncClient | None = None) -> dict:
     """Forward a command to the daemon listener with the device token (ANF-106).
 
     MOD-351: open_playlist gets the real URI of the active event's playlist here
     (spotify:playlist:{event.active_playlist_id}); the frontend never sends a URI.
+    D-517: `client` is an optional caller-provided AsyncClient - background jobs that
+    run in their own short-lived event loop pass a per-call client created and closed
+    inside that same loop (an AsyncClient is bound to the loop it was created on;
+    cross-loop use of the shared client fails with "Event loop is closed"). Without
+    `client` the persistent shared client of the current (main) loop is used.
     """
     device = db.get(PlaybackDevice, device_id)
     if device is None:
@@ -208,7 +224,8 @@ async def daemon_action(db: Session, device_id: int, action: str, actor_id: int 
             args["context_track_uri"] = f"spotify:track:{first.spotify_track_id}?context=spotify:playlist:{event.active_playlist_id}"
     host, _, port = device.listener_address.partition(":")
     url = f"http://{host}:{port}/command"
-    response = await _get_daemon_client().post(url, json={"command": action, "args": args or {}}, headers={"X-Device-Token": plain})
+    http = client if client is not None else _get_daemon_client()
+    response = await http.post(url, json={"command": action, "args": args or {}}, headers={"X-Device-Token": plain})
     audit.log_action(db, "playback_command", {"channel": "daemon", "device_id": device_id, "action": action, "args": args}, actor_user_id=actor_id)
     db.commit()
     try:

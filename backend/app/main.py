@@ -7,6 +7,7 @@ ADMIN_USERNAME/ADMIN_PASSWORD (ANF-130) and starts the APScheduler jobs
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -152,6 +153,10 @@ async def lifespan(app: FastAPI):
     if loaded:
         logger.info("Restored %d persisted quota cooldown(s)", loaded)
     settings = get_settings()
+    # D-517: capture the main event loop - heartbeat-triggered background jobs
+    # (watchdog tick, shuffle auto-disable, waveform_record push) are scheduled on it
+    # via run_coroutine_threadsafe, so shared async clients are never used cross-loop
+    jobs.set_main_loop(asyncio.get_running_loop())
     # watchdog interval is configurable via WATCHDOG_INTERVAL_SEC, minimum 1s (NFR-005);
     # coalesce + max_instances keep ticks from piling up when one run is slow (e.g. 429)
     watchdog_sec = max(1, settings.watchdog_interval_sec)

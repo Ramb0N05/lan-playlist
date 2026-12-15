@@ -1141,14 +1141,24 @@ def test_d516_daemon_action_reuses_one_http_client(client, mdb, monkeypatch):
 
     monkeypatch.setattr(pb.httpx, "AsyncClient", CountingClient)
     pb._daemon_http_client = None
+    pb._daemon_http_client_loop = None
     try:
         import asyncio
 
-        for _ in range(3):
-            asyncio.run(pb.daemon_action(mdb, device.id, "list_devices", None, None))
-        assert created["n"] == 1, f"D-516: expected ONE persistent daemon client, got {created['n']}"
+        async def three_calls():
+            for _ in range(3):
+                await pb.daemon_action(mdb, device.id, "list_devices", None, None)
+
+        # D-516: within ONE event loop the persistent client is reused
+        asyncio.run(three_calls())
+        assert created["n"] == 1, f"D-516: expected ONE persistent daemon client per loop, got {created['n']}"
+        # D-517: a different loop never reuses the foreign client (cross-loop use of an
+        # AsyncClient fails with "Event loop is closed") - it gets its own client
+        asyncio.run(pb.daemon_action(mdb, device.id, "list_devices", None, None))
+        assert created["n"] == 2, f"D-517: expected a fresh client per loop, got {created['n']}"
     finally:
         pb._daemon_http_client = None
+        pb._daemon_http_client_loop = None
 
 
 def test_d516_daemon_route_whitelists_waveform_record(client, mdb):
@@ -1167,7 +1177,7 @@ def test_d516_request_waveform_record_push_calls_daemon_action(monkeypatch):
 
     calls = []
 
-    async def fake_daemon_action(db, device_id, action, actor_id, args=None):
+    async def fake_daemon_action(db, device_id, action, actor_id, args=None, client=None):
         calls.append((device_id, action, args))
         return {"ok": True}
 
@@ -1187,3 +1197,133 @@ def test_d516_request_waveform_record_push_calls_daemon_action(monkeypatch):
     deadline = _time.time() + 5
     while _time.time() < deadline and jobs._record_push_lock.locked():
         _time.sleep(0.05)
+
+
+# --- D-517: loop-safe background daemon calls (no cross-loop httpx client use) ---
+
+
+def _d517_daemon_server(monkeypatch):
+    """Local HTTP server standing in for the daemon listener + a test DB whose session
+    factory is shared with the background threads (StaticPool: one connection)."""
+    import json as _json
+    import threading
+    from datetime import datetime, timezone
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import PlaybackDevice
+    from app.services.playback import hash_token, remember_device_token
+    from app.timeutil import to_iso
+
+    hits = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            hits.append(_json.loads(self.rfile.read(length) or b"{}"))
+            payload = _json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr("app.db.get_session_factory", lambda: factory)
+    db = factory()
+    now = to_iso(datetime.now(timezone.utc))
+    device = PlaybackDevice(
+        name="pc", device_token_hash=hash_token("tok"), last_seen=now,
+        spotify_process_status="running", last_report_json=None, restart_on_exit=1,
+        listener_address=f"127.0.0.1:{port}", created_at=now,
+    )
+    db.add(device)
+    db.commit()
+    remember_device_token(device.id, "tok")
+    return srv, hits, device
+
+
+def _wait_for(predicate, timeout=5.0):
+    import time as _time
+
+    deadline = _time.time() + timeout
+    while _time.time() < deadline and not predicate():
+        _time.sleep(0.05)
+    return predicate()
+
+
+def test_d517_two_record_pushes_in_separate_asyncio_run_loops_both_succeed(monkeypatch):
+    """D-517 regression: two consecutive waveform_record pushes, each in its own
+    asyncio.run loop (no main loop registered), must both reach the daemon - the old
+    code reused the module-global client across loops and failed with
+    'Event loop is closed'."""
+    import app.services.playback as pb
+    from app.scheduler import jobs
+
+    srv, hits, device = _d517_daemon_server(monkeypatch)
+    monkeypatch.setattr(jobs, "_main_loop", None)  # fallback path: fresh client per loop
+    old_client, old_loop = pb._daemon_http_client, pb._daemon_http_client_loop
+    pb._daemon_http_client = None
+    pb._daemon_http_client_loop = None
+    args = {"spotify_track_id": "t1", "duration_ms": 1000, "mode": "initial"}
+    try:
+        assert jobs.request_waveform_record_push(device.id, args) is True
+        assert _wait_for(lambda: len(hits) >= 1), "first push never reached the daemon"
+        assert jobs.request_waveform_record_push(device.id, args) is True
+        assert _wait_for(lambda: len(hits) >= 2), "second push (separate loop) never reached the daemon"
+        assert all(h.get("command") == "waveform_record" for h in hits)
+    finally:
+        pb._daemon_http_client = old_client
+        pb._daemon_http_client_loop = old_loop
+        jobs.set_main_loop(None)
+        srv.shutdown()
+
+
+def test_d517_record_push_scheduled_on_main_loop_reuses_shared_client(monkeypatch):
+    """D-517: with a running main loop (FastAPI lifespan) the push is scheduled on it
+    via run_coroutine_threadsafe and uses the persistent shared daemon client - both
+    pushes arrive and exactly one shared client exists."""
+    import asyncio
+    import threading
+
+    import app.services.playback as pb
+    from app.scheduler import jobs
+
+    srv, hits, device = _d517_daemon_server(monkeypatch)
+    old_client, old_loop = pb._daemon_http_client, pb._daemon_http_client_loop
+    pb._daemon_http_client = None
+    pb._daemon_http_client_loop = None
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    jobs.set_main_loop(loop)
+    args = {"spotify_track_id": "t1", "duration_ms": 1000, "mode": "initial"}
+    try:
+        assert jobs.request_waveform_record_push(device.id, args) is True
+        assert _wait_for(lambda: len(hits) >= 1), "first push never reached the daemon"
+        assert jobs.request_waveform_record_push(device.id, args) is True
+        assert _wait_for(lambda: len(hits) >= 2), "second push never reached the daemon"
+        assert pb._daemon_http_client is not None
+        assert pb._daemon_http_client_loop is loop  # shared client lives on the main loop
+        if pb._daemon_http_client is not None:
+            asyncio.run_coroutine_threadsafe(pb._daemon_http_client.aclose(), loop).result(timeout=5)
+    finally:
+        pb._daemon_http_client = old_client
+        pb._daemon_http_client_loop = old_loop
+        jobs.set_main_loop(None)
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=5)
+        srv.shutdown()
