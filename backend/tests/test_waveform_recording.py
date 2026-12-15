@@ -537,3 +537,43 @@ def test_d487_invalidate_endpoint_requires_playlist_edit(api_client):
     assert r.status_code == 200 and r.json() == {"ok": True}
     r = c.get("/api/admin/playlist")
     assert r.status_code == 200 and "waveform_source" in r.json()
+
+
+# --- D-492: waveform_recording_needed in /api/public/status ---
+
+
+async def test_d492_recording_needed_field(db, event, song, device, monkeypatch):
+    _daemon_mode(monkeypatch)
+    device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": [], "loopback_available": True})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    # no recording row -> needed
+    res = await public_routes.public_status(db=db)
+    assert res["waveform_recording_needed"] is True
+    # complete recording -> not needed
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    res = await public_routes.public_status(db=db)
+    assert res["waveform_recording_needed"] is False
+    # invalidated -> needed again (D-487)
+    from app.routes import admin_playlist as _ap
+
+    await _ap.invalidate_song_waveform(song.id, db=db, actor=_actor(db))
+    db.commit()
+    res = await public_routes.public_status(db=db)
+    assert res["waveform_recording_needed"] is True
+    # no current song -> false
+    device.last_report_json = json.dumps({"playback": {"playing": False, "title": "", "artist": "", "position_ms": 0}, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    res = await public_routes.public_status(db=db)
+    assert res["current"] is None
+    assert res["waveform_recording_needed"] is False
+    # api mode -> null
+    _api_mode(monkeypatch)
+    device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    res = await public_routes.public_status(db=db)
+    assert res["waveform_recording_needed"] is None

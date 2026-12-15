@@ -811,9 +811,9 @@ def main() -> int:
             p2 = text_of("current-progress")
             c2 = driver.execute_script("return window.__statusCalls")
             assert p1 != p2, f"progress did not tick locally: {p1!r} == {p2!r}"
-            # D-462/D-483: two status pollers now exist (page + nav) - still at most two
-            # refetches per poller in a 2.5 s window with the 2 s poll (a 1 s poll would fire ~2x)
-            assert c2 - c1 <= 4, f"too many status requests in 2.5 s: {c1} -> {c2}"
+            # D-462/D-492: main instance runs in api mode -> idle poll 5 s (page + nav) -
+            # at most one refetch per poller in a 2.5 s window (a 1 s poll would fire ~2x)
+            assert c2 - c1 <= 2, f"too many status requests in 2.5 s: {c1} -> {c2}"
 
         check("progress-ticks-locally", c_progress_ticks_locally)
 
@@ -856,14 +856,15 @@ def main() -> int:
 
         check("d488-smooth-progress-monotonic-seek", c_d488_smooth_progress_monotonic_and_seek)
 
-        def c_status_poll_2s():
-            time.sleep(4.0)  # total ~8 s since load: each 2 s poller fired ~4x plus the initial load,
-            # D-462/D-483: two pollers exist (page + nav), so ~10 calls; a 10 s poll would show only ~2
+        def c_status_poll_5s_idle():
+            time.sleep(4.0)  # total ~8 s since load
+            # D-492: main instance is api mode -> waveform_recording_needed is null -> idle
+            # 5 s poll (page + nav), so ~4 calls in ~8 s; a 2 s poll would show ~10
             calls = driver.execute_script("return window.__statusCalls")
-            assert calls <= 15, f"status polled too often: {calls} calls in ~8 s"
-            assert calls >= 6, f"status poll did not fire as expected (2 s): {calls} calls in ~8 s"
+            assert calls <= 6, f"idle status polled too often: {calls} calls in ~8 s"
+            assert calls >= 2, f"status poll did not fire as expected (5 s idle): {calls} calls in ~8 s"
 
-        check("status-poll-2s", c_status_poll_2s)
+        check("status-poll-5s-idle", c_status_poll_5s_idle)
 
         # --- PLA-031/052: refetch at the expected song end (before the next 2 s poll) ---
         set_daemon_playback(True, 198500)  # duration 200000 ms -> ends in 1.5 s
@@ -3270,6 +3271,20 @@ def main() -> int:
                 assert w3["n"] == 1200, f"D-491: 600 buckets x 2 halves = 1200 bars expected: {w3}"
 
             check("d491-short-song-100ms-buckets", c_d491_short_song_uses_100ms_buckets)
+
+            def c_d492_recording_poll_1s():
+                # D-492: daemon mode with a growing recording (t1) -> waveform_recording_needed
+                # true -> the page status poll runs at 1 s (nav stays at 5 s)
+                driver.get(daemon_url)
+                time.sleep(1.5)
+                base = driver.execute_script("return window.__statusCalls")
+                time.sleep(3.5)
+                calls = driver.execute_script("return window.__statusCalls")
+                # page poller ~3-4 calls at 1 s (+ nav 0-1 at 5 s); a 5 s idle poll would show <= 1
+                assert calls - base >= 3, f"D-492: recording-needed poll must be 1 s: {base} -> {calls}"
+                assert calls - base <= 6, f"D-492: poll faster than 1 s: {base} -> {calls}"
+
+            check("d492-recording-poll-1s", c_d492_recording_poll_1s)
 
             def c_d486_waveform_after_song_change_without_reload():
                 # D-486: load while t1 is the current song with a growing recording (live

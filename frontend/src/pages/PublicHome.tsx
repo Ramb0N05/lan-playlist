@@ -2,7 +2,7 @@
 // Status polls every 2 s (D-483); the progress display interpolates locally with a 1 s tick (no network).
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
+import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
@@ -64,7 +64,8 @@ function StatusSongLine({
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
   const queryClient = useQueryClient();
-  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
+  // D-492: adaptive poll - 1 s while a daemon recording is needed, else 5 s
+  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: statusRefetchInterval });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
   // D-453: one batched waveform request for all queue tracks (long staleTime);

@@ -10,7 +10,7 @@ Components:
 - `frontend/` - React/TypeScript SPA (Tailwind, TanStack Query polling, recharts)
 - `daemon/` - small Python daemon running directly on the playback PC (process supervision, OS-level media control, HTTP command listener)
 
-Frontend polling (NFR-004): the public status (`/api/public/status` - Public Home, "Meine Übersicht", nav) is polled every **2 s** (D-483); stats, charts and the admin views poll every 10 s. The song progress itself is interpolated locally per animation frame between polls, so the display stays smooth without extra requests.
+Frontend polling (NFR-004): the public status (`/api/public/status`) is polled adaptively on Public Home and "Meine Übersicht" - every **1 s** while the status response carries `waveform_recording_needed: true` (daemon mode with a missing/incomplete recording), otherwise every **5 s** (D-492); the nav status poll is fixed at 5 s, the monitoring view at 2 s (D-483); stats, charts and the other admin views poll every 10 s. The song progress itself is interpolated locally per animation frame between polls, so the display stays smooth without extra requests.
 
 LAN-only by design (NFR-001, NFR-002): do not expose the app to the internet, no tunnels, no public host mapping.
 

@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
 import { cardWaveform, useWaveforms } from "../hooks/waveforms";
-import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
+import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { resetModeLabel } from "../lib/resetModes";
@@ -23,9 +23,9 @@ export function UserView() {
   const queryClient = useQueryClient();
   const overview = usePollingQuery<MeOverview>(["me-overview"], "/api/me/overview");
   const me = usePollingQuery<{ display_name?: string; theme?: string }>(["me"], "/api/auth/me", { refetchInterval: false });
-  // E6: same status stream as Public Home (2 s poll, shared query cache, D-483) so the
-  // current-song highlight appears with the same latency as in the public queue
-  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
+  // E6: same status stream as Public Home (shared query cache, D-492 adaptive poll) so
+  // the current-song highlight appears with the same latency as in the public queue
+  const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: statusRefetchInterval });
   // D-453: batched waveform request for all own songs; D-470: no fetch in mode "off"
   const waveformMode = status.data?.waveform_source ?? "daemon"; // D-490: backend default is daemon
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");

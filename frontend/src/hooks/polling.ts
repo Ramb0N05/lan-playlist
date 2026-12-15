@@ -7,6 +7,16 @@ import type { PublicStatus } from "../api/types";
 export const POLL_INTERVAL_MS = 10_000;
 // public status poll: 2 s (progress itself ticks locally every second, D-483, aendert D-482)
 export const STATUS_POLL_INTERVAL_MS = 2_000;
+// D-492: adaptive public status poll on Public Home / Meine Übersicht - 1 s while the
+// daemon recording is needed (waveform_recording_needed in the last status response),
+// otherwise 5 s; the nav query in App.tsx stays fixed at NAV_STATUS_POLL_MS
+export const STATUS_POLL_RECORDING_MS = 1_000;
+export const STATUS_POLL_IDLE_MS = 5_000;
+export const NAV_STATUS_POLL_MS = 5_000;
+
+export function statusRefetchInterval(query: { state: { data?: PublicStatus | null } }): number {
+  return query.state.data?.waveform_recording_needed === true ? STATUS_POLL_RECORDING_MS : STATUS_POLL_IDLE_MS;
+}
 // local progress ticker: no network request
 export const PROGRESS_TICK_MS = 1_000;
 

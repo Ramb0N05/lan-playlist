@@ -56,7 +56,7 @@ async def public_status(db: Session = Depends(get_db)):
         from ..version import get_version
 
         # D-462: day_index 0 without an active event (drives the logo motif rotation)
-        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version(), "waveform_source": get_settings().waveform_source, "waveform_capture_available": None}  # D-470/D-472
+        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version(), "waveform_source": get_settings().waveform_source, "waveform_capture_available": None, "waveform_recording_needed": None}  # D-470/D-472/D-492
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
@@ -159,6 +159,18 @@ async def public_status(db: Session = Depends(get_db)):
         })
     from ..version import get_version
 
+    # D-492: adaptive-polling hint - null outside daemon mode; in daemon mode false
+    # without a current song, else needs_recording of the current track (missing row or
+    # status growing|partial|invalidated -> true)
+    recording_needed = None
+    if get_settings().waveform_source == "daemon":
+        from ..services import waveform_recording
+
+        if current is None or not current.get("spotify_track_id"):
+            recording_needed = False
+        else:
+            recording_needed = waveform_recording.needs_recording(db, event.id, current["spotify_track_id"])
+
     next_reset = budget.next_sunrise_ts(db, event.id)
     # D-462: current event day index (1-based, like the budget day) for the logo rotation
     applied_row = db.get(AppSetting, f"sunrise_applied_{event.id}")
@@ -186,6 +198,7 @@ async def public_status(db: Session = Depends(get_db)):
         "waveform_source": get_settings().waveform_source,  # D-470: off|api|daemon, frontend picks the render mode
         # D-472: daemon-mode hint state - False when the daemon is offline or has no loopback access
         "waveform_capture_available": _waveform_capture_available(db) if get_settings().waveform_source == "daemon" else None,
+        "waveform_recording_needed": recording_needed,  # D-492
     }
 
 

@@ -52,8 +52,9 @@ export interface PublicStatus {
   foreign_context: boolean;
   sunrise_source: string;
   reset_mode_label: string; // block 10/12: label of the configured reset mode
-  waveform_source?: "off" | "api" | "daemon"; // D-470: configured waveform source (backend default "api")
+  waveform_source?: "off" | "api" | "daemon"; // D-470/D-490: configured waveform source (backend default "daemon")
   waveform_capture_available?: boolean | null; // D-472: daemon mode - false when the daemon is offline or has no loopback access
+  waveform_recording_needed?: boolean | null; // D-492: daemon mode - true while the current song needs (re-)recording; drives the adaptive 1 s/5 s poll
 }
 
 export interface PublicStats {

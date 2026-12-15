@@ -16,7 +16,7 @@ import { RolesAdmin } from "./pages/admin/RolesAdmin";
 import { Button, Card, Input } from "./components/ui";
 import { applyTheme } from "./lib/theme";
 import { applyFaviconSet, logoUrl, motifForDayIndex } from "./lib/logos";
-import { STATUS_POLL_INTERVAL_MS } from "./hooks/polling";
+import { NAV_STATUS_POLL_MS } from "./hooks/polling";
 import { APP_VERSION } from "./version";
 
 type View = "public" | "user" | "admin";
@@ -29,7 +29,7 @@ export default function App() {
   const me = useQuery<Me>({ queryKey: ["me"], queryFn: () => api.get("/api/auth/me"), retry: false });
   // D-462: the nav status poll runs with the same interval as the public page so the
   // day-rotated logo motif (day_index % 3) switches live
-  const status = useQuery<PublicStatus>({ queryKey: ["public-status-nav"], queryFn: () => api.get("/api/public/status"), retry: false, refetchInterval: STATUS_POLL_INTERVAL_MS });
+  const status = useQuery<PublicStatus>({ queryKey: ["public-status-nav"], queryFn: () => api.get("/api/public/status"), retry: false, refetchInterval: NAV_STATUS_POLL_MS }); // D-492: nav poll stays fixed at 5 s
   // D-462: active logo motif from the event day index (0 without an active event)
   const motif = motifForDayIndex(status.data?.day_index ?? 0);
   useEffect(() => {
