@@ -71,6 +71,11 @@ export interface QueueSongTestIds {
 
 // Tracks the previous current row's fill bar so it can wipe out for 300 ms after a
 // song change (queue-wipe-out); shared by both pages via the same logic as before.
+// D-478: the exiting-bar cleanup lives in its own effect keyed only on exitingBar -
+// the tracking effect below re-runs on every rAF progress frame, and its cleanup would
+// otherwise cancel the 300 ms reset before it fires (stuck bar after a change to an
+// unknown song). The previous position's bar is captured before lastBarRef is
+// overwritten, so the wipe-out works for known AND unknown song changes alike.
 export function useQueueWipe<T extends { position: number; song_id?: number | null; duration_ms: number }>(
   items: T[] | undefined,
   currentSongId: number | null | undefined,
@@ -83,6 +88,12 @@ export function useQueueWipe<T extends { position: number; song_id?: number | nu
   useEffect(() => {
     const prev = prevPosRef.current;
     prevPosRef.current = currentPos;
+    if (prev !== null && prev !== currentPos) {
+      // capture the previous row's bar before lastBarRef moves to the new position
+      // (for an unknown song currentPos is null and lastBarRef still holds the old bar)
+      const last = lastBarRef.current;
+      if (last && last.position === prev) setExitingBar(last);
+    }
     if (currentPos !== null) {
       const q = items?.find((i) => i.position === currentPos);
       if (q) {
@@ -92,16 +103,15 @@ export function useQueueWipe<T extends { position: number; song_id?: number | nu
         };
       }
     }
-    if (prev !== null && prev !== currentPos) {
-      const last = lastBarRef.current;
-      if (last && last.position === prev) {
-        setExitingBar(last);
-        const id = setTimeout(() => setExitingBar(null), 300); // matches queue-wipe-out duration
-        return () => clearTimeout(id);
-      }
-    }
     return undefined;
   }, [currentPos, progressMs, items]);
+  // wipe-out lifetime: exactly the 300 ms of the queue-wipe-out animation, independent
+  // of the per-frame progress updates above
+  useEffect(() => {
+    if (exitingBar === null) return undefined;
+    const id = setTimeout(() => setExitingBar(null), 300); // matches queue-wipe-out duration
+    return () => clearTimeout(id);
+  }, [exitingBar]);
   return { currentPos, exitingBar };
 }
 

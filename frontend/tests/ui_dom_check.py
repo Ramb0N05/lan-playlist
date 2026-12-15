@@ -861,6 +861,34 @@ def main() -> int:
 
         check("queue-state-no-hint-watchdog-in-queue", c_queue_state_no_hint_when_watchdog_track_in_queue)
 
+        # --- D-478: song change to an unknown song (current song_id null) must wipe out the
+        # old card's progress fill and leave no bar behind - no reload, across several polls ---
+        def c_queue_wipe_unknown_song_change():
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            assert has("progress-bar"), "D-478: known current song must show the fill before the change"
+            set_daemon_playback(True, 5000, title="Fremdlied", artist="Unbekannt")
+            set_watchdog({"current_track": "fremd99", "current_title": "Fremdlied", "current_artist": "Unbekannt", "context_uri": None})
+            deadline = time.time() + 12
+            while time.time() < deadline and driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar']"):
+                time.sleep(0.2)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar']"), "D-478: fill of the old card must disappear after the change to an unknown song"
+            time.sleep(0.8)  # queue-wipe-out lasts 300 ms
+
+            def wipe_span_count():
+                return driver.execute_script("return [...document.querySelectorAll('span')].filter((e) => String(e.className).includes('queue-wipe-out')).length;")
+
+            assert wipe_span_count() == 0, "D-478: the wipe-out copy must be removed 300 ms after the change"
+            time.sleep(7)  # several status polls without reload
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar']"), "D-478: no fill may reappear on the old card across polls"
+            assert wipe_span_count() == 0, "D-478: no wipe-out copy may remain across polls"
+            set_daemon_playback(True, 1000)  # restore
+            set_watchdog({"current_track": "t1", "current_title": None, "current_artist": None, "context_uri": None})  # restore
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+
+        check("queue-wipe-unknown-song-change", c_queue_wipe_unknown_song_change)
+
         # --- MOD-378/MOD-388: badge only for the three exact concrete states; ok/null/garbage render nothing ---
         # MOD-388: badge texts + colors per queue state (replacing the long hint texts)
         BADGE_TEXTS = {
