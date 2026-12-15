@@ -301,8 +301,18 @@ def main() -> int:
                 print(f"FAIL {name}: {exc}")
             driver.save_screenshot(str(SHOTS / f"{name}.png"))
 
-        def has(testid: str):
-            return driver.find_element(By.CSS_SELECTOR, f"[data-testid='{testid}']")
+        def has(testid: str, timeout: float = 6.0):
+            # wait for presence (D-482: with the 3 s status poll the backend is busier and
+            # the initial render after driver.get can take longer than a fixed sleep);
+            # absence checks use driver.find_elements(...) directly and stay immediate
+            deadline = time.time() + timeout
+            while True:
+                els = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']")
+                if els:
+                    return els[0]
+                if time.time() >= deadline:
+                    return driver.find_element(By.CSS_SELECTOR, f"[data-testid='{testid}']")  # raises NoSuchElementError
+                time.sleep(0.2)
 
         def text_of(testid: str) -> str:
             return has(testid).text
