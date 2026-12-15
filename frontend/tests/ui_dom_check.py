@@ -814,6 +814,45 @@ def main() -> int:
 
         check("progress-ticks-locally", c_progress_ticks_locally)
 
+        # --- D-488: smoothed progress - receive time in the render phase (never ahead of
+        #     the real progress), monotonic seconds, forward seek > 5 s snaps directly ---
+        def c_d488_smooth_progress_monotonic_and_seek():
+            set_daemon_playback(True, 30000)  # 0:30 of 3:20
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+
+            def secs():
+                t = text_of("current-progress")  # "m:ss von m:ss"
+                head = t.split(" von ")[0]
+                m, s = head.split(":")
+                return int(m) * 60 + int(s)
+
+            samples = []
+            t0 = time.time()
+            while time.time() - t0 < 4.5:
+                samples.append((time.time() - t0, secs()))
+                time.sleep(0.7)
+            assert len(samples) >= 4, f"not enough samples: {samples}"
+            for t, v in samples:
+                assert v >= 30, f"D-488: displayed went below the server base: {samples}"
+                assert v <= 30 + t + 1.5, f"D-488: displayed ran ahead of base+elapsed: t={t:.1f} v={v}"
+            for i in range(1, len(samples)):
+                dt = samples[i][0] - samples[i - 1][0]
+                assert samples[i][1] >= samples[i - 1][1], f"D-488: seconds went backwards: {samples}"
+                assert samples[i][1] - samples[i - 1][1] <= dt + 1.5, f"D-488: visible jump ahead: {samples}"
+            # forward seek > 5 s -> snap to the new value (no multi-second ease)
+            set_daemon_playback(True, 120000)
+            deadline = time.time() + 5
+            v = None
+            while time.time() < deadline:
+                v = secs()
+                if v >= 119:
+                    break
+                time.sleep(0.3)
+            assert v is not None and v >= 119, f"D-488: seek > 5 s must snap, not ease: v={v}"
+
+        check("d488-smooth-progress-monotonic-seek", c_d488_smooth_progress_monotonic_and_seek)
+
         def c_status_poll_2s():
             time.sleep(4.0)  # total ~8 s since load: each 2 s poller fired ~4x plus the initial load,
             # D-462/D-483: two pollers exist (page + nav), so ~10 calls; a 10 s poll would show only ~2

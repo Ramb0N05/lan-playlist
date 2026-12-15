@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
@@ -37,26 +37,65 @@ export function computeDisplayedMs(current: ProgressSource, receivedAt: number, 
   return Math.max(0, value);
 }
 
-// MOD-354: generalized hook - works for the public status current block and for
-// the monitoring current_track block alike
-export function useTrackProgress(track: ProgressSource | null | undefined): number {
-  const [receivedAt, setReceivedAt] = useState<number | null>(null);
-  const [displayedMs, setDisplayedMs] = useState(0);
+// D-488: seek/correction decision tree for the smoothed display value.
+// - not playing -> frozen at the server value
+// - forward jump > SEEK_JUMP_MS -> snap directly (seek)
+// - backward jump > SEEK_JUMP_MS -> snap directly (seek back / song change)
+// - otherwise ease towards the target; while playing the displayed value never
+//   falls (monotonic), so poll corrections never cause a visible backwards jump
+export const SEEK_JUMP_MS = 5_000;
+// easing window for small poll corrections (~1.5 s, no visible jump)
+export const SMOOTH_WINDOW_MS = 1_500;
 
-  useEffect(() => {
-    if (track) setReceivedAt(Date.now());
-  }, [track]);
+export function smoothStepMs(displayed: number, target: number, dtMs: number, isPlaying: boolean): number {
+  if (!isPlaying) return target;
+  if (target - displayed > SEEK_JUMP_MS) return target;
+  if (displayed - target > SEEK_JUMP_MS) return target;
+  if (target <= displayed) return displayed;
+  const step = (target - displayed) * Math.min(1, Math.max(0, dtMs) / SMOOTH_WINDOW_MS);
+  return displayed + step;
+}
+
+// D-488: the receive time of the status data is recorded in the SAME render that
+// first sees the new data (a ref updated during render). The old effect-based state
+// was set only after the render, so rAF ticks between data update and effect ran
+// with the new position_ms but the old receivedAt and ran ahead by up to one poll
+// interval. Returns [track, receivedAt] refs to be used by the progress hooks.
+function useReceiveTime(track: ProgressSource | null | undefined) {
+  const trackRef = useRef<ProgressSource | null | undefined>(undefined);
+  const receivedAtRef = useRef(0);
+  if (track !== trackRef.current) {
+    trackRef.current = track;
+    receivedAtRef.current = Date.now();
+  }
+  return { receivedAtRef, trackRef };
+}
+
+// MOD-354: generalized hook - works for the public status current block and for
+// the monitoring current_track block alike. D-488: receive time from the render
+// phase (useReceiveTime) + smoothed correction via smoothStepMs
+export function useTrackProgress(track: ProgressSource | null | undefined): number {
+  const { receivedAtRef } = useReceiveTime(track);
+  const [displayedMs, setDisplayedMs] = useState(0);
+  const displayedRef = useRef(0);
 
   useEffect(() => {
     if (!track) {
+      displayedRef.current = 0;
       setDisplayedMs(0);
       return;
     }
-    const tick = () => setDisplayedMs(computeDisplayedMs(track, receivedAt ?? Date.now(), Date.now()));
+    const tick = () => {
+      const now = Date.now();
+      const target = computeDisplayedMs(track, receivedAtRef.current, now);
+      const next = smoothStepMs(displayedRef.current, target, PROGRESS_TICK_MS, track.is_playing);
+      displayedRef.current = next;
+      setDisplayedMs(next);
+    };
     tick();
     const id = setInterval(tick, PROGRESS_TICK_MS);
     return () => clearInterval(id);
-  }, [track, receivedAt]);
+  }, [track, receivedAtRef]);
 
   return displayedMs;
 }
@@ -65,30 +104,36 @@ export function usePlaybackProgress(status: PublicStatus | undefined): number {
   return useTrackProgress(status?.current ?? null);
 }
 
-// block 8: frame-accurate local progress via requestAnimationFrame - the fill advances
-// continuously (start value + elapsed time), so status polls only correct the base and
-// the movement is linear and independent of the poll tick (no breathing/ticking)
+// block 8 + D-488: frame-accurate local progress via requestAnimationFrame - the fill
+// advances continuously (start value + elapsed time), so status polls only correct the
+// base; the receive time is taken in the render phase (useReceiveTime, never ahead of
+// the real progress) and poll corrections are eased via smoothStepMs (no visible jump,
+// monotonic while playing, seek > 5 s snaps directly)
 export function useSmoothProgress(track: ProgressSource | null | undefined): number {
-  const [receivedAt, setReceivedAt] = useState<number | null>(null);
+  const { receivedAtRef } = useReceiveTime(track);
   const [displayedMs, setDisplayedMs] = useState(0);
-
-  useEffect(() => {
-    if (track) setReceivedAt(Date.now());
-  }, [track]);
+  const displayedRef = useRef(0);
 
   useEffect(() => {
     if (!track) {
+      displayedRef.current = 0;
       setDisplayedMs(0);
       return;
     }
     let raf = 0;
-    const tick = () => {
-      setDisplayedMs(computeDisplayedMs(track, receivedAt ?? Date.now(), Date.now()));
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = now - last;
+      last = now;
+      const target = computeDisplayedMs(track, receivedAtRef.current, now);
+      const next = smoothStepMs(displayedRef.current, target, dt, track.is_playing);
+      displayedRef.current = next;
+      setDisplayedMs(next);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [track, receivedAt]);
+  }, [track, receivedAtRef]);
 
   return displayedMs;
 }
