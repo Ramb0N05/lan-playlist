@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
-import { useWaveforms } from "../hooks/waveforms";
+import { cardWaveform, useWaveforms } from "../hooks/waveforms";
 import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -25,8 +25,14 @@ export function UserView() {
   // E6: same status stream as Public Home (5 s poll, shared query cache) so the
   // current-song highlight appears with the same latency as in the public queue
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
-  // D-453: batched waveform request for all own songs
-  const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? []);
+  // D-453: batched waveform request for all own songs; D-470: no fetch in mode "off"
+  const waveformMode = status.data?.waveform_source ?? "api";
+  const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
+  // D-473: daemon mode without an online/loopback-capable daemon -> placeholder + hint
+  const waveformHint =
+    waveformMode === "daemon" && status.data?.waveform_capture_available === false
+      ? "Keine Waveform verfügbar – Daemon offline oder kein Loopback-Zugriff"
+      : null;
   const progressMs = useSmoothProgress(status.data?.current ?? null);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
   useEffect(() => {
@@ -214,6 +220,8 @@ export function UserView() {
           {o?.songs?.length ? (
             o.songs.map((s) => {
               const isCurrent = !!status.data?.current && status.data.current.song_id !== null && status.data.current.song_id === s.id;
+              // D-470/D-473: waveform per configured source mode (null in mode "off")
+              const wf = cardWaveform(waveformMode, s.spotify_track_id, s.duration_ms, waveforms.data, status.data?.current ?? null);
               return (
                 <QueueSongCard
                   key={s.id}
@@ -221,7 +229,10 @@ export function UserView() {
                   isCurrent={isCurrent}
                   progressMs={isCurrent ? progressMs : 0}
                   wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
-                  waveform={waveforms.data?.[s.spotify_track_id]}
+                  showWaveform={waveformMode !== "off"}
+                  waveform={wf?.values ?? null}
+                  waveformViewBoxWidth={wf?.viewBoxWidth}
+                  waveformHint={wf?.values ? null : waveformHint}
                   onCoverClick={() => openDetail(s)}
                   actions={
                     s.removable ? (

@@ -23,6 +23,9 @@ export interface PublicStatus {
     cover_url: string | null;
     cover_url_300: string | null; // block 6: ~300px variant for the large cover
     queue_state: "ok" | "foreign_playlist" | "manual_queue" | "unknown";
+    waveform_recording_status?: "growing" | "complete" | "partial" | null; // D-472: daemon mode, live recording state of the current song
+    waveform_seconds_collected?: number; // D-472: daemon mode, confirmed seconds so far
+    waveform_live?: Record<string, number>; // D-472: daemon mode, second_index -> RMS value (0..1)
   } | null;
   queue: {
     position: number;
@@ -50,6 +53,7 @@ export interface PublicStatus {
   sunrise_source: string;
   reset_mode_label: string; // block 10/12: label of the configured reset mode
   waveform_source?: "off" | "api" | "daemon"; // D-470: configured waveform source (backend default "api")
+  waveform_capture_available?: boolean | null; // D-472: daemon mode - false when the daemon is offline or has no loopback access
 }
 
 export interface PublicStats {

@@ -151,3 +151,11 @@ body {
     clip-path: inset(0 100% 0 100%);
   }
 }
+
+/* D-473: a growing daemon waveform gets ~5 new bars per 5 s status poll - the
+   height/y transition (same 300 ms as the queue wipe) smooths the growth */
+.waveform-bar {
+  transition:
+    height 300ms ease-out,
+    y 300ms ease-out;
+}

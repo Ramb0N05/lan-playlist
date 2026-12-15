@@ -11,7 +11,7 @@ import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 import { resetModeLabel } from "../lib/resetModes";
-import { useWaveforms } from "../hooks/waveforms";
+import { cardWaveform, useWaveforms } from "../hooks/waveforms";
 import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
 type ChartData = StatsChartData;
@@ -64,8 +64,15 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: STATUS_POLL_INTERVAL_MS });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
   const charts = usePollingQuery<ChartData>(["public-charts"], "/api/public/stats/charts");
-  // D-453: one batched waveform request for all queue tracks (long staleTime)
-  const waveforms = useWaveforms(status.data?.queue?.map((q) => q.spotify_track_id) ?? []);
+  // D-453: one batched waveform request for all queue tracks (long staleTime);
+  // D-470: in mode "off" no waveform fetch happens at all
+  const waveformMode = status.data?.waveform_source ?? "api";
+  const waveforms = useWaveforms(status.data?.queue?.map((q) => q.spotify_track_id) ?? [], waveformMode !== "off");
+  // D-473: daemon mode without an online/loopback-capable daemon -> placeholder + hint
+  const waveformHint =
+    waveformMode === "daemon" && status.data?.waveform_capture_available === false
+      ? "Keine Waveform verfügbar – Daemon offline oder kein Loopback-Zugriff"
+      : null;
   const [copied, setCopied] = useState(false);
   // D-446/D-458: song detail dialog (queue covers + large current cover open it)
   const [detail, setDetail] = useState<SongDetail | null>(null);
@@ -295,6 +302,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
             s.queue.map((q) => {
               // MOD-385: highlight via the internal song id; null current song_id -> no match
               const isCurrent = !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id;
+              // D-470/D-473: waveform per configured source mode (null in mode "off")
+              const wf = cardWaveform(waveformMode, q.spotify_track_id, q.duration_ms, waveforms.data, s?.current ?? null);
               return (
                 <QueueSongCard
                   key={q.position}
@@ -303,7 +312,10 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   progressMs={isCurrent && s.current ? progressMs : 0}
                   wipeOutWidthPct={exitingBar && exitingBar.position === q.position ? exitingBar.widthPct : null}
                   onCoverClick={openDetail}
-                  waveform={waveforms.data?.[q.spotify_track_id]}
+                  showWaveform={waveformMode !== "off"}
+                  waveform={wf?.values ?? null}
+                  waveformViewBoxWidth={wf?.viewBoxWidth}
+                  waveformHint={wf?.values ? null : waveformHint}
                   trailing={
                     q.privileged ? (
                       <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>

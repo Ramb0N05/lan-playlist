@@ -52,6 +52,7 @@ from app.models import (  # noqa: E402
     SunriseTime,
     TrackCache,
     TrackWaveform,
+    TrackWaveformRecording,
     User,
     UserEventState,
 )
@@ -61,8 +62,8 @@ from app.models import ALL_PERMISSIONS, Role  # noqa: E402
 from app.timeutil import to_iso  # noqa: E402
 
 
-def seed() -> None:
-    db_path = SHOTS.parent / "ui-test.db"
+def seed(db_path: Path | None = None) -> None:
+    db_path = db_path or (SHOTS.parent / "ui-test.db")
     for suffix in ("", "-wal", "-shm"):
         p = Path(str(db_path) + suffix)
         if p.exists():
@@ -191,19 +192,74 @@ def post_daemon_log() -> None:
     )
 
 
-def start_backend() -> subprocess.Popen:
+def _with_db(db_name: str, fn) -> None:
+    """Run fn(session) against one of the seeded UI test DBs."""
+    from sqlalchemy import create_engine as _ce
+    from sqlalchemy.orm import sessionmaker as _sm
+
+    engine = _ce(f"sqlite:///{SHOTS.parent / db_name}", connect_args={"check_same_thread": False})
+    db = _sm(bind=engine)()
+    try:
+        fn(db)
+        db.commit()
+    finally:
+        db.close()
+
+
+def set_recording(db_name: str, track_id: str, seconds: dict, status: str, duration_ms: int) -> None:
+    """D-472: upsert a waveform recording row in a UI test DB (drives the live status fields)."""
+    from sqlalchemy import select
+
+    def _fn(db):
+        row = db.execute(select(TrackWaveformRecording).where(
+            TrackWaveformRecording.event_id == 1, TrackWaveformRecording.spotify_track_id == track_id
+        )).scalar_one_or_none()
+        now = to_iso(datetime.now(timezone.utc))
+        if row is None:
+            row = TrackWaveformRecording(event_id=1, spotify_track_id=track_id, seconds=_json.dumps({str(k): v for k, v in seconds.items()}), duration_ms=duration_ms, status=status, created_at=now, updated_at=now)
+            db.add(row)
+        else:
+            row.seconds = _json.dumps({str(k): v for k, v in seconds.items()})
+            row.status = status
+            row.duration_ms = duration_ms
+            row.updated_at = now
+
+    _with_db(db_name, _fn)
+
+
+def set_device_report(db_name: str, extra: dict, playback: dict | None = None) -> None:
+    """D-472: merge extra fields (e.g. loopback_available) into the seeded device report."""
+    from sqlalchemy import select
+
+    def _fn(db):
+        dev = db.execute(select(PlaybackDevice)).scalars().first()
+        report = _json.loads(dev.last_report_json or "{}")
+        report.update(extra)
+        if playback is not None:
+            report["playback"] = {**report.get("playback", {}), **playback}
+        dev.last_report_json = _json.dumps(report, ensure_ascii=False)
+        dev.last_seen = to_iso(datetime.now(timezone.utc))
+
+    _with_db(db_name, _fn)
+
+
+def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict | None = None) -> subprocess.Popen:
     env = dict(os.environ)
     # S-03: no real Spotify calls in UI tests - disable the watchdog scheduler so no
     # tick overwrites the seeded/set watchdog_last snapshot mid-check (deterministic)
     env["WATCHDOG_INTERVAL_SEC"] = "3600"
+    env["DATABASE_URL"] = f"sqlite:///{SHOTS.parent / db_name}"
+    if extra_env:
+        env.update(extra_env)
+    base = f"http://127.0.0.1:{port}"
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8123"],
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=BACKEND_DIR, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     for _ in range(60):
         try:
-            if httpx.get(f"{BACKEND_URL}/api/public/status", timeout=1).status_code == 200:
+            if httpx.get(f"{base}/api/public/status", timeout=1).status_code == 200:
                 return proc
         except Exception:
             time.sleep(0.5)
@@ -2944,6 +3000,109 @@ def main() -> int:
                 assert "bob (bob)" in opts, f"E8: {sel_id} options must show 'Anzeigename (Benutzername)': {opts}"
 
         check("e8-dropdown-labels", c_e8_dropdown_labels)
+
+        # --- D-470/D-472/D-473: daemon mode - complete + growing waveform, live growth over
+        #     two status polls, playhead on the last bar; and mode "off" renders nothing ---
+        daemon_db = "ui-test-daemon.db"
+        seed(SHOTS.parent / daemon_db)
+        # t1 (current, 200 s): growing recording with 8 confirmed seconds; t2 (180 s): complete
+        set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(8)}, "growing", 200000)
+        set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(180)}, "complete", 180000)
+        set_device_report(daemon_db, {"loopback_available": True}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+        daemon_proc = start_backend(port=8124, db_name=daemon_db, extra_env={"WAVEFORM_SOURCE": "daemon"})
+        daemon_url = "http://127.0.0.1:8124"
+        off_proc = start_backend(port=8125, db_name=daemon_db, extra_env={"WAVEFORM_SOURCE": "off"})
+        off_url = "http://127.0.0.1:8125"
+        try:
+            assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["waveform_source"] == "daemon"
+            assert httpx.get(f"{off_url}/api/public/status", timeout=5).json()["waveform_source"] == "off"
+
+            def _wave_stats(driver, url, testid):
+                driver.get(url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']"):
+                    time.sleep(0.25)
+                return driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='" + testid + "']\");"
+                    "const svg = el ? el.querySelector('svg') : null;"
+                    "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
+                    "return {cls: el ? el.className : null, n: rects.length, vb: svg ? svg.getAttribute('viewBox') : null,"
+                    " lastRight: rects.length ? Number(rects[rects.length-1].getAttribute('x')) + 1 : null,"
+                    " title: el ? el.getAttribute('title') : null};"
+                )
+
+            def c_d473_daemon_complete_and_growing():
+                # t2 has a complete daemon recording -> fully rendered immediately (180 bars)
+                w2 = _wave_stats(driver, daemon_url, "queue-item-2-waveform")
+                assert w2["cls"] and "waveform-active" in w2["cls"], f"D-472: complete recording must render active: {w2}"
+                assert w2["n"] == 180, f"D-472: 180 per-second bars expected for t2: {w2}"
+                assert w2["vb"] == "0 0 180 100", f"D-473: viewBox width = song seconds: {w2}"
+                # t1 is the current song with a growing recording -> only the 8 confirmed seconds
+                w1 = _wave_stats(driver, daemon_url, "queue-item-1-waveform")
+                assert w1["cls"] and "waveform-active" in w1["cls"], f"D-472: growing recording must render the confirmed seconds: {w1}"
+                assert w1["n"] == 8, f"D-473: growing renders only the 8 confirmed seconds: {w1}"
+                assert w1["vb"] == "0 0 200 100", f"D-473: viewBox width = duration seconds: {w1}"
+
+            check("d473-daemon-complete-growing", c_d473_daemon_complete_and_growing)
+
+            def c_d473_growing_over_two_polls_and_playhead():
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                    time.sleep(0.25)
+                n0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
+                assert n0 == 8, f"D-473: first poll shows 8 bars: {n0}"
+                # second poll: 5 more confirmed seconds (13 total) and the playhead advanced to 13 s
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(13)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"position_ms": 13000})
+                deadline = time.time() + 9  # status poll is 5 s
+                n1 = n0
+                while time.time() < deadline:
+                    n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
+                    if n1 == 13:
+                        break
+                    time.sleep(0.5)
+                assert n1 == 13, f"D-473: growing waveform must grow to 13 bars over the next polls: {n1}"
+                # playhead (progress fill) sits on the last rendered bar
+                geo = driver.execute_script(
+                    "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                    "const bar = li.querySelector(\"[data-testid='progress-bar']\");"
+                    "const w = li.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
+                    "const rects = Array.from(w.querySelectorAll('rect.waveform-bar'));"
+                    "const last = rects[rects.length-1];"
+                    "const vb = w.getAttribute('viewBox').split(' ').map(Number);"
+                    "const fillPct = bar ? parseFloat(bar.style.width) : null;"
+                    "const lastRightFrac = (Number(last.getAttribute('x')) + 1) / vb[2] * 100;"
+                    "return {fillPct, lastRightFrac};"
+                )
+                assert geo["fillPct"] is not None, f"D-473: playhead fill must exist on the current row: {geo}"
+                assert abs(geo["fillPct"] - geo["lastRightFrac"]) < 1.5, f"D-473: playhead must sit on the last bar: {geo}"
+
+            check("d473-growing-two-polls-playhead", c_d473_growing_over_two_polls_and_playhead)
+
+            def c_d470_off_renders_no_waveform():
+                driver.get(off_url)
+                time.sleep(1.5)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1']"):
+                    time.sleep(0.25)
+                n = driver.execute_script("return document.querySelectorAll('[data-testid$=\"-waveform\"]').length;")
+                assert n == 0, f"D-470: mode off must render no waveform element at all: {n}"
+                src = driver.execute_script(
+                    "const x = new XMLHttpRequest(); x.open('GET', '/api/public/status', false); x.send();"
+                    "return JSON.parse(x.responseText).waveform_source;"
+                )
+                assert src == "off", f"D-470: status must report off: {src!r}"
+
+            check("d470-off-no-waveform", c_d470_off_renders_no_waveform)
+        finally:
+            daemon_proc.terminate()
+            off_proc.terminate()
+            for p in (daemon_proc, off_proc):
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
 
         driver.quit()
     finally:
