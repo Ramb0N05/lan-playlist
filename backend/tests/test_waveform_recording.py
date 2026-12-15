@@ -194,7 +194,9 @@ def test_heartbeat_no_samples_no_ack_and_no_request_when_complete(db, event, son
 def test_heartbeat_record_request_only_when_data_missing(db, event, song, device, monkeypatch):
     _daemon_mode(monkeypatch)
     res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
-    assert res["waveform_record_requested"] == {"spotify_track_id": "trk-rec", "duration_ms": 10000}
+    req = res["waveform_record_requested"]
+    assert req["spotify_track_id"] == "trk-rec" and req["duration_ms"] == 10000
+    assert "missing_blocks" in req  # D-493
     # partial row -> request again (supplement on replay)
     wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]]])
     wr.finalize_recording(db, event.id, "trk-rec", 10000)
@@ -577,3 +579,33 @@ async def test_d492_recording_needed_field(db, event, song, device, monkeypatch)
     db.commit()
     res = await public_routes.public_status(db=db)
     assert res["waveform_recording_needed"] is None
+
+
+# --- D-493: missing_blocks in the record request (targeted gap capture) ---
+
+
+def test_d493_missing_blocks_window(db, event, song):
+    # blocks 0..9 and 20..29 present; current block 5 -> window [5, 105] minus present
+    wr.merge_samples(db, event.id, "trk-rec", 200000, [[i, [0.5, 0.5]] for i in range(10)] + [[i, [0.5, 0.5]] for i in range(20, 30)])
+    db.commit()
+    missing = wr.missing_blocks(db, event.id, "trk-rec", 5)
+    assert missing == [i for i in range(5, 106) if not (i < 10 or 20 <= i < 30)]  # 10..19 and 30..105
+    assert 0 not in missing and 9 not in missing and 20 not in missing and 29 not in missing
+    assert 105 in missing and 10 in missing and 19 in missing
+    # no row at all -> the whole window is missing
+    assert wr.missing_blocks(db, event.id, "trk-unknown", 0) == list(range(101))
+
+
+def test_d493_heartbeat_record_request_carries_missing_blocks(db, event, song, device, monkeypatch):
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 200000, [[0, [0.5, 0.5]], [1, [0.6, 0.6]]])
+    db.commit()
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}), db=db, x_device_token="tok")  # current block 500
+    req = res["waveform_record_requested"]
+    assert req["spotify_track_id"] == "trk-rec"
+    assert req["missing_blocks"] == list(range(500, 601))  # window [500, 600], row has no blocks there
+    db.commit()
+    # after merging block 500, the next response's window no longer lists it
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}, samples=[[500, [0.7, 0.7]]]), db=db, x_device_token="tok")
+    assert 500 not in res["waveform_record_requested"]["missing_blocks"]
+    assert res["waveform_record_requested"]["missing_blocks"] == [i for i in range(500, 601) if i != 500]

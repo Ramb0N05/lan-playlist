@@ -98,7 +98,18 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 if not new_playback.get("playing"):
                     waveform_recording.finalize_recording(db, wf_event.id, wf_song.spotify_track_id, wf_duration)
             if waveform_recording.needs_recording(db, wf_event.id, wf_song.spotify_track_id):
-                record_request = {"spotify_track_id": wf_song.spotify_track_id, "duration_ms": wf_duration}
+                # D-493: the request also carries the currently missing block indices in
+                # the window [current_block, current_block + 100] so the daemon captures
+                # exactly those blocks (refetch of gaps); refreshed with every heartbeat
+                try:
+                    cur_block = max(0, int(float(new_playback.get("position_ms") or 0) // 100))
+                except (TypeError, ValueError):
+                    cur_block = 0
+                record_request = {
+                    "spotify_track_id": wf_song.spotify_track_id,
+                    "duration_ms": wf_duration,
+                    "missing_blocks": waveform_recording.missing_blocks(db, wf_event.id, wf_song.spotify_track_id, cur_block),
+                }
     db.commit()
     # MOD-357: a changed playback title/artist (song change) triggers an immediate
     # watchdog tick in the background (own DB session, in-flight guarded), so the

@@ -168,6 +168,17 @@ def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: i
     return row.status
 
 
+def missing_blocks(db: Session, event_id: int, track_id: str, current_block: int, window_blocks: int = 100) -> list[int]:
+    """D-493: the block indices the recording row still lacks inside the capture
+    window [current_block, current_block + window_blocks] (100 blocks = 10 s). The
+    list refreshes with every heartbeat response; gaps beyond the window stay in the
+    row and are captured through the same window on the next play of the song."""
+    row = get_recording(db, event_id, track_id)
+    have = set(_load_blocks(row)) if row is not None else set()
+    lo = max(0, int(current_block))
+    return [i for i in range(lo, lo + window_blocks + 1) if i not in have]
+
+
 def needs_recording(db: Session, event_id: int, track_id: str) -> bool:
     """The backend asks the daemon to (continue) recording when no row exists or
     the existing row is not complete yet (partial -> supplement on replay,

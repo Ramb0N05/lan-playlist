@@ -153,12 +153,16 @@ class StubCapture:
         self.pending = {}
         self.loopback_available = True
         self.playback = None
+        self.targets = None  # not yet set
 
     def sync_playback(self, playback):
         self.playback = playback
 
     def set_requested(self, requested):
         self.requested = requested
+
+    def set_target_blocks(self, blocks):
+        self.targets = None if blocks is None else set(blocks)
 
     def ensure_started(self):
         self.started = True
@@ -388,3 +392,36 @@ def test_linux_run_ingests_via_progress_ms_seek_and_no_double_bucket(monkeypatch
     assert samples[0][1] == [pytest.approx(0.4, abs=1e-3), pytest.approx(0.4, abs=1e-3)]  # block 1 from the second block
     assert samples[1][1] == [pytest.approx(0.8, abs=1e-3), pytest.approx(0.8, abs=1e-3)]  # block 5; the seek back did NOT overwrite it
     assert proc.terminated is True  # stream closed on exit
+
+
+def test_capture_target_blocks_filter_d493():
+    # D-493: with a target set only those blocks are captured; without a list (None)
+    # everything is captured (unchanged behaviour)
+    cap = WaveformCapture()
+    cap.set_target_blocks([5, 6])
+    assert cap.ingest_block([0.5, 0.5] * 50, 500, 2) == [pytest.approx(0.5), pytest.approx(0.5)]  # block 5: captured
+    assert cap.ingest_block([0.9, 0.9] * 50, 600, 2) == [pytest.approx(0.9), pytest.approx(0.9)]  # block 6: captured
+    assert cap.ingest_block([0.1, 0.1] * 50, 700, 2) is None  # block 7: not in the set -> skipped
+    assert cap.ingest_block([0.1, 0.1] * 50, 400, 2) is None  # block 4: not in the set -> skipped
+    assert [k for k, _ in cap.samples_since(-1)] == [5, 6]
+    cap.set_target_blocks(None)  # no list -> record everything again
+    assert cap.ingest_block([0.2, 0.2] * 50, 700, 2) == [pytest.approx(0.2), pytest.approx(0.2)]
+    cap.set_target_blocks([])  # empty set -> capture nothing
+    assert cap.ingest_block([0.3, 0.3] * 50, 800, 2) is None
+    assert [k for k, _ in cap.samples_since(-1)] == [5, 6, 7]
+
+
+async def test_heartbeat_passes_missing_blocks_to_capture():
+    # D-493: waveform_record_requested.missing_blocks reaches capture.set_target_blocks;
+    # a request without the key resets to "capture everything"
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+    req = {"spotify_track_id": "t1", "duration_ms": 10000, "missing_blocks": [0, 1, 2]}
+    responses = [
+        {"ok": True, "waveform_record_requested": req},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "duration_ms": 10000}},
+    ]
+    await _drive(clock, sends, responses, cap, max_beats=2)
+    # the second response carries no missing_blocks -> reset to None (capture everything)
+    assert cap.targets is None

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
-import { cardWaveform, useWaveforms } from "../hooks/waveforms";
+import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
 import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -43,6 +43,25 @@ export function UserView() {
       queryClient.invalidateQueries({ queryKey: ["waveforms"] });
     }
   }, [status.data?.current?.spotify_track_id, queryClient]);
+  // D-493: controlled waveform refetch while the current song records (same rule as
+  // PublicHome - at most every 5 s when the collected block count grows, never per 1 s tick)
+  const wfGrowRef = useRef({ at: 0, blocks: -1 });
+  useEffect(() => {
+    const cur = status.data?.current;
+    if (waveformMode !== "daemon" || !cur?.spotify_track_id) return;
+    const st = cur.waveform_recording_status;
+    if (st !== "growing" && st !== "partial") return;
+    const blocks = cur.waveform_blocks_collected ?? 0;
+    const now = Date.now();
+    if (wfGrowRef.current.blocks === -1) {
+      wfGrowRef.current = { at: now, blocks };
+      return;
+    }
+    if (blocks > wfGrowRef.current.blocks && now - wfGrowRef.current.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
+      wfGrowRef.current = { at: now, blocks };
+      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+    }
+  }, [status.data?.current, waveformMode, queryClient]);
   useEffect(() => {
     if (me.data?.display_name !== undefined) setDisplayName(me.data.display_name ?? "");
   }, [me.data?.display_name]);

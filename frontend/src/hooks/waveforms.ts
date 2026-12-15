@@ -16,6 +16,8 @@ export const WAVEFORM_DISPLAY_BUCKET_MS = 500;
 export const WAVEFORM_BLOCK_MS = 100;
 // D-491: short songs show the raw 100 ms blocks as display buckets (no 500 ms merge)
 export const WAVEFORM_SHORT_SONG_MS = 150_000;
+// D-493: while the current song records, waveform queries are refreshed at most this often
+export const WAVEFORM_GROW_REFETCH_MIN_MS = 5_000;
 
 export type WavePair = [number, number];
 // api mode: plain 0..255 bucket; daemon mode: [l, r] RMS pair 0..1; null = gap (D-481)

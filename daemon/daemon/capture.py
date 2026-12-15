@@ -160,6 +160,9 @@ class WaveformCapture:
         self._process_factory = process_factory
         self._lock = threading.Lock()
         self._pending: dict[int, list[float]] = {}  # block_index -> [l, r] (D-484)
+        # D-493: target block set from the backend's missing_blocks - None means
+        # "record everything" (behaviour without a list, unchanged)
+        self._targets: set[int] | None = None
         self._requested = False
         self._playing = False
         self._thread: threading.Thread | None = None
@@ -176,15 +179,30 @@ class WaveformCapture:
     def block_for(progress_ms) -> int:
         return block_index_for(progress_ms)
 
+    def set_target_blocks(self, blocks) -> None:
+        """D-493: set the target block set (missing_blocks from the backend's record
+        request). None -> record every block (behaviour without a list, unchanged)."""
+        with self._lock:
+            if blocks is None:
+                self._targets = None
+            else:
+                try:
+                    self._targets = {int(b) for b in blocks}
+                except (TypeError, ValueError):
+                    self._targets = None
+
     def ingest_block(self, samples, progress_ms, channels: int = 2) -> list[float] | None:
         """D-484: map one audio block to its 100 ms block index via progress_ms and
         store its per-channel RMS pair [l, r]. Returns the pair, or None when the
         block index already exists (no double write; a seek backwards never
-        overwrites)."""
+        overwrites). D-493: with a target set, only blocks in the set are captured -
+        all other blocks are skipped (not stored, not transported)."""
         idx = block_index_for(progress_ms)
         with self._lock:
             if idx in self._pending:
                 return None
+            if self._targets is not None and idx not in self._targets:
+                return None  # D-493: not in the requested missing-blocks set -> skip
             pair = rms_stereo(samples, channels)
             self._pending[idx] = pair
             return pair

@@ -94,8 +94,10 @@ Heartbeat protocol (ANF-107, every `heartbeat_interval_sec`): the light beat car
 `daemon` (D-471/D-472) it additionally carries `waveform_samples` ((block_index, [l, r])
 stereo pairs per 100 ms block since the last `waveform_ack`, acknowledged via
 `waveform_ack` in the response, D-484), and the backend answers with
-`waveform_record_requested` when it wants the daemon to record the current track;
-`loopback_available` rides along in the heavy payload.
+`waveform_record_requested` when it wants the daemon to record the current track - the
+request also carries `missing_blocks`, the block indices the recording still lacks in the
+window [current block, current block + 100] (10 s), so the daemon captures exactly those
+gaps (D-493); `loopback_available` rides along in the heavy payload.
 Loopback capture (D-471/D-477): Windows via WASAPI loopback (sounddevice); Linux via a
 subprocess chain of system tools - `pactl get-default-sink` resolves the default sink,
 `parecord --raw --format=s16le --rate=44100 --channels=2 --device=<sink>.monitor` (or

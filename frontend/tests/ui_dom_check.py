@@ -739,7 +739,7 @@ def main() -> int:
         driver.execute_cdp_cmd(
             "Page.addScriptToEvaluateOnNewDocument",
             {"source": """
-              window.__statusCalls = 0; window.__monCalls = 0; window.__posts = []; window.__queueStateOverride = undefined;
+              window.__statusCalls = 0; window.__monCalls = 0; window.__wfCalls = 0; window.__posts = []; window.__queueStateOverride = undefined;
               window.__blobs = {}; window.__downloads = []; window.__revoked = [];
               window.__searchCalls = []; window.__searchOverride = undefined;  // MOD-381: search request counting + canned results
               window.__playsOverride = undefined; window.__playlistOverride = undefined;  // B6/B3: response overrides
@@ -747,6 +747,7 @@ def main() -> int:
               window.fetch = async (...a) => {
                 const u = String(a[0]);
                 if (u.includes('/api/public/status')) window.__statusCalls++;
+                if (u.includes('/api/public/waveforms')) window.__wfCalls++;
                 if (u.includes('/api/admin/playback/status')) window.__monCalls++;
                 if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : ''));
                 if (u.includes('/api/search')) window.__searchCalls.push(u);
@@ -3285,6 +3286,27 @@ def main() -> int:
                 assert calls - base <= 6, f"D-492: poll faster than 1 s: {base} -> {calls}"
 
             check("d492-recording-poll-1s", c_d492_recording_poll_1s)
+
+            def c_d493_controlled_waveform_refetch():
+                # D-493: while t1 records (growing), growing block counts trigger a
+                # controlled waveforms refetch (at most every 5 s, not per 1 s poll) without reload
+                driver.get(daemon_url)
+                time.sleep(1.5)
+                base = driver.execute_script("return window.__wfCalls")
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(180)}, "growing", 200000)  # grow 130 -> 180 blocks
+                deadline = time.time() + 11
+                calls = base
+                while time.time() < deadline:
+                    calls = driver.execute_script("return window.__wfCalls")
+                    if calls >= base + 1:
+                        break
+                    time.sleep(0.5)
+                assert calls >= base + 1, f"D-493: no controlled waveforms refetch after new blocks: {base} -> {calls}"
+                time.sleep(2.5)  # must NOT fire again immediately (min gap 5 s, poll is 1 s)
+                calls2 = driver.execute_script("return window.__wfCalls")
+                assert calls2 - calls <= 1, f"D-493: refetch fired more often than the 5 s gate: {calls} -> {calls2}"
+
+            check("d493-controlled-waveform-refetch", c_d493_controlled_waveform_refetch)
 
             def c_d486_waveform_after_song_change_without_reload():
                 # D-486: load while t1 is the current song with a growing recording (live

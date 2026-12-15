@@ -635,6 +635,9 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
             self.discarded += 1
             self.pending.clear()
 
+        def set_target_blocks(self, blocks):
+            self.targets = blocks
+
     cap = StubCapture()
     sends = []
     reqA = {"spotify_track_id": "A", "duration_ms": 200000}

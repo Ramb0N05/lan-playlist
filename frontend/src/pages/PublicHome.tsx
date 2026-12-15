@@ -13,7 +13,7 @@ import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
-import { cardWaveform, useWaveforms } from "../hooks/waveforms";
+import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
 import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
 type ChartData = StatsChartData;
@@ -171,6 +171,28 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       queryClient.invalidateQueries({ queryKey: ["waveforms"] });
     }
   }, [s?.current?.spotify_track_id, queryClient]);
+
+  // D-493: while the current song records in daemon mode (growing/partial and the
+  // collected block count grows), refresh the waveform queries in a controlled way -
+  // at most every 5 s, never on the 1 s poll tick - so supplemented values arrive
+  // without a reload; the song-change invalidation (D-486) stays
+  const wfGrowRef = useRef({ at: 0, blocks: -1 });
+  useEffect(() => {
+    const cur = s?.current;
+    if (waveformMode !== "daemon" || !cur?.spotify_track_id) return;
+    const st = cur.waveform_recording_status;
+    if (st !== "growing" && st !== "partial") return;
+    const blocks = cur.waveform_blocks_collected ?? 0;
+    const now = Date.now();
+    if (wfGrowRef.current.blocks === -1) {
+      wfGrowRef.current = { at: now, blocks }; // first observation: just record, no fetch
+      return;
+    }
+    if (blocks > wfGrowRef.current.blocks && now - wfGrowRef.current.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
+      wfGrowRef.current = { at: now, blocks };
+      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+    }
+  }, [s?.current, waveformMode, queryClient]);
 
   const copyPlaylistLink = async () => {
     if (!s?.playlist_url) return;
