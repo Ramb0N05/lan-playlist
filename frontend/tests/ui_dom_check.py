@@ -3889,6 +3889,13 @@ def main() -> int:
 
                 def wait_badge(url, timeout=8.0):
                     driver.get(url)
+                    # the SPA restores the last view per origin - switch to Public Home explicitly
+                    if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                        try:
+                            has("nav-public").click()
+                            time.sleep(1.0)
+                        except Exception:
+                            pass
                     deadline = time.time() + timeout
                     while time.time() < deadline:
                         badge = driver.execute_script(badge_js)
@@ -3902,7 +3909,18 @@ def main() -> int:
                     # backend pre-check: api mode serves the TrackCache key in the keys map
                     wf = httpx.get(f"{BACKEND_URL}/api/public/waveforms?ids=t1", timeout=5).json()
                     assert wf["keys"].get("t1") == {"key": 9, "mode": 0}, f"D-518: api keys map must carry the TrackCache key: {wf['keys']}"
-                    badge = wait_badge(BACKEND_URL)  # main instance runs in api mode
+                    driver.get(BACKEND_URL)  # main instance runs in api mode
+                    # the SPA restores the last view per origin - switch to Public Home explicitly
+                    if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                        has("nav-public").click()
+                        time.sleep(1.0)
+                    deadline = time.time() + 8.0
+                    badge = None
+                    while time.time() < deadline:
+                        badge = driver.execute_script(badge_js)
+                        if badge is not None:
+                            break
+                        time.sleep(0.3)
                     assert badge == "9A", f"D-518: api mode shows the TrackCache key 9A: {badge}"
                 finally:
                     set_track_key("ui-test.db", "t1", None, None)
