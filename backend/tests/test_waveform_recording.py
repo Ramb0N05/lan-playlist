@@ -1131,3 +1131,47 @@ async def test_d509_sse_snapshot_carries_track_identity(db, event, song, device,
         assert snap["spotify_track_id"] == "trk-rec" and snap["song_id"] == song.id
     finally:
         await resp.body_iterator.aclose()
+
+
+# --- D-511 (aendert D-505): BPM accuracy with level noise and dynamic fluctuation ---
+
+
+def _noisy_clicks(bpm: float, n: int = 1200, noise: float = 0.2, dyn: float = 0.1, seed: int = 3) -> dict:
+    """D-511: click-train fixture with +-20% level noise and 10% dynamic fluctuation."""
+    import random as _random
+
+    rnd = _random.Random(seed)
+    base = _click_blocks(bpm, n)
+    return {
+        i: [max(0.0, min(1.0, v[0] * (1 + dyn * (rnd.random() - 0.5)) + (rnd.random() - 0.5) * noise))] * 2
+        for i, v in base.items()
+    }
+
+
+def test_d511_estimate_bpm_noisy_fixtures_90_to_160(db, event, song):
+    # D-511 acceptance: fixtures with +-20% level noise and 10% dynamic fluctuation
+    # deliver 90..160 BPM within +-3 BPM (several noise seeds per tempo)
+    for bpm in (90, 100, 110, 120, 130, 140, 150, 160):
+        for seed in (1, 2, 3):
+            est = wr.estimate_bpm(_noisy_clicks(bpm, seed=seed))
+            assert est is not None and abs(est - bpm) <= 3, (bpm, seed, est)
+        est = wr.estimate_bpm(_click_blocks(bpm, 1200))
+        assert est is not None and abs(est - bpm) <= 3, (bpm, est)
+
+
+def test_d511_live_and_total_bpm_reach_status_and_waveforms(db, event, song, device, monkeypatch):
+    # D-511 acceptance (display path): live BPM during the recording in the status,
+    # total BPM afterwards in the waveforms bpms map
+    import asyncio as _asyncio
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    device_routes.heartbeat(_beat(PLAYING, samples=[[k, v] for k, v in _noisy_clicks(120, 600, seed=5).items()]), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["waveform_bpm"] is not None and abs(res["current"]["waveform_bpm"] - 120) <= 3
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    wf = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert wf["bpms"]["trk-rec"] is not None and abs(wf["bpms"]["trk-rec"] - 120) <= 3
+    device_routes._wf_sessions.clear()

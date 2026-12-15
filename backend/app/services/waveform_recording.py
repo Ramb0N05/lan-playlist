@@ -54,7 +54,7 @@ BLOCK_DEVIATION_THRESHOLD = 0.25
 # strong candidates) and a log-Gaussian tempo prior around 120 BPM as weighting.
 BPM_MIN_LAG_MS = 300  # -> 200 BPM
 BPM_MAX_LAG_MS = 1000  # -> 60 BPM
-BPM_LAG_STEP_MS = 25  # autocorrelation grid step (sub-block peak localization)
+BPM_LAG_STEP_MS = 5  # autocorrelation grid step (sub-block peak localization)
 BPM_MIN_BLOCKS = 50  # fewer non-silent blocks (5 s) -> not estimable
 BPM_MIN_ENERGY = 0.05  # mean block level below this -> silence, no BPM
 BPM_PRIOR_CENTER = 120.0  # log-Gaussian tempo prior around 120 BPM (Ellis 2007)
@@ -64,6 +64,17 @@ BPM_MAX_BPM = 200.0
 # octave candidates with a correlation of at least this share of the best candidate
 # count as strong; among them the shortest lag (the fundamental) wins
 BPM_OCTAVE_MIN_SCORE_SHARE = 0.5
+# D-511: sub-block onset localization - the positive first difference o = A*(1-frac)
+# of a click spread over two blocks encodes the fractional position frac, so the onset
+# time is i + 1 - o/max_onset; max_onset is the 95th percentile of the onsets (robust
+# against level noise). The onsets are spread as triangles on a 10 ms sub-grid.
+BPM_SUBGRID_MS = 10  # onset envelope sub-grid (one 100 ms block = 10 sub-units)
+BPM_ONSET_PCT = 0.95  # percentile used as max onset for the sub-block position
+# D-511: harmonic weights for the peak search - the plain autocorrelation peak of a
+# block-quantized click train is biased towards integer block lags (e.g. 375 ms ->
+# 400 ms), summing the 2nd/3rd harmonic stabilizes it; the octave decision below
+# still uses the plain autocorrelation
+BPM_HARMONIC_WEIGHTS = (1.0, 0.5, 0.25)
 
 
 def _tempo_prior(bpm: float) -> float:
@@ -96,41 +107,68 @@ def estimate_bpm(blocks: dict[int, list[float]]) -> float | None:
         return None  # flat energy -> no onsets (noise), no tempo
     norm = sum(o * o for o in onset.values()) or 1.0
 
+    # D-511: sub-block onset times - a click spread over the blocks i and i+1 leaves
+    # the positive difference o = A*(1-frac) at block i, so the true onset is at
+    # i + 1 - o/max_onset (max_onset = BPM_ONSET_PCT percentile, robust against noise)
+    sorted_onsets = sorted(onset.values())
+    max_onset = sorted_onsets[min(len(sorted_onsets) - 1, int(BPM_ONSET_PCT * len(sorted_onsets)))]
+    points = sorted((i + 1.0 - min(1.0, o / max_onset), o) for i, o in onset.items())
+    # D-511: onset envelope on a 10 ms sub-grid, each onset a triangle of one block width
+    sub = BLOCK_MS // BPM_SUBGRID_MS  # sub-units per block
+    env = [0.0] * ((max_idx + 2) * sub + 2)
+    for t, o in points:
+        c = t * sub
+        base = int(math.floor(c))
+        for d in range(-sub, sub + 1):
+            x = base + d
+            if 0 <= x < len(env):
+                env[x] += o * max(0.0, 1.0 - abs(c - x) / sub)
+
     def onset_at(x: float) -> float:
-        # linear interpolation of the onset signal at a fractional block position
-        lo = math.floor(x)
-        frac = x - lo
-        a = onset.get(lo)
-        b = onset.get(lo + 1)
-        if a is None and b is None:
+        # linear interpolation of the sub-grid onset envelope at a fractional block position
+        if x < 0:
             return 0.0
-        if a is None:
-            return b * frac
-        if b is None:
-            return a * (1.0 - frac)
+        x *= sub
+        lo = int(math.floor(x))
+        frac = x - lo
+        a = env[lo] if 0 <= lo < len(env) else 0.0
+        b = env[lo + 1] if 0 <= lo + 1 < len(env) else 0.0
         return a * (1.0 - frac) + b * frac
 
-    # autocorrelation over the lags 300..1000 ms on a 25 ms grid
+    # autocorrelation over the lags 300..1000 ms on a fine (5 ms) grid
     lags = list(range(BPM_MIN_LAG_MS, BPM_MAX_LAG_MS + 1, BPM_LAG_STEP_MS))
-    scores: dict[int, float] = {}
-    for lag_ms in lags:
+
+    def autocorr(lag_ms: float) -> float:
         lag = lag_ms / BLOCK_MS  # in blocks (float)
         acc = 0.0
-        for i, o in onset.items():
-            acc += o * onset_at(i - lag)
-        scores[lag_ms] = acc / norm
+        for t, o in points:
+            acc += o * onset_at(t - lag)
+        return acc / norm
+
+    scores: dict[int, float] = {l: autocorr(l) for l in lags}
+    # D-511: peak search on the harmonic sum (1st + 0.5*2nd + 0.25*3rd) - the plain
+    # autocorrelation peak of a block-quantized click train is biased towards integer
+    # block lags, the harmonics stabilize it against level noise
+    harm: dict[int, float] = {}
+    for l in lags:
+        s = 0.0
+        for k, w in enumerate(BPM_HARMONIC_WEIGHTS, start=1):
+            if l * k <= BPM_MAX_LAG_MS:
+                s += w * scores[l * k] if l * k in scores else w * autocorr(l * k)
+        harm[l] = s
     # best peak on the grid + parabolic interpolation for sub-block precision
-    best_ms = max(lags, key=lambda l: scores[l])
+    best_ms = max(lags, key=lambda l: harm[l])
     refined_ms = float(best_ms)
     bi = lags.index(best_ms)
     lo_ms, hi_ms = lags[max(0, bi - 1)], lags[min(len(lags) - 1, bi + 1)]
     if hi_ms > lo_ms:
-        denom = scores[lo_ms] - 2 * scores[best_ms] + scores[hi_ms]
+        denom = harm[lo_ms] - 2 * harm[best_ms] + harm[hi_ms]
         if denom < 0:
-            delta = 0.5 * (scores[lo_ms] - scores[hi_ms]) / denom * BPM_LAG_STEP_MS
+            delta = 0.5 * (harm[lo_ms] - harm[hi_ms]) / denom * BPM_LAG_STEP_MS
             refined_ms = best_ms + max(-BPM_LAG_STEP_MS, min(BPM_LAG_STEP_MS, delta))
 
     def score_at(lag_ms: float) -> float:
+        # octave scoring on the PLAIN autocorrelation (not the harmonic sum)
         pos = min(range(len(lags)), key=lambda i: abs(lags[i] - lag_ms))
         return scores[lags[pos]]
 
