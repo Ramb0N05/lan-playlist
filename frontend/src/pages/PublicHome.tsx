@@ -11,6 +11,7 @@ import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 import { resetModeLabel } from "../lib/resetModes";
+import { formatDateTime } from "../lib/datetime";
 import { cardWaveform, useWaveforms } from "../hooks/waveforms";
 import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
@@ -208,7 +209,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               <div>
                 {/* block 10 + D-443: plain "Nächster Reset:" + the shared dropdown label as its own span */}
                 Nächster Reset:{" "}
-                {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
+                {s.next_reset_ts ? formatDateTime(s.next_reset_ts) : "–"}
                 <ResetSourceAttribution label={resetModeLabel(s.sunrise_source)} />
               </div>
               {/* D-474 (aendert D-466): "Gesamtlaufzeit der Playlist" directly after

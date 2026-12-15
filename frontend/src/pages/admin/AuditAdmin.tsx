@@ -8,6 +8,7 @@ import { usePollingQuery } from "../../hooks/polling";
 import type { AuditEntry } from "../../api/types";
 import { Button, Card, Input, Select } from "../../components/ui";
 import { auditEntriesToLogText, auditFileName, downloadTextFile } from "../../lib/export";
+import { formatDateTime } from "../../lib/datetime";
 
 // C6: scalar formatting - booleans as an/aus, null as a dash, never JSON syntax
 function fmtVal(v: unknown): string {
@@ -190,7 +191,7 @@ export function AuditAdmin() {
             >
               <div className="flex flex-wrap items-center gap-x-2">
                 <span>
-                  {new Date(e.ts).toLocaleString("de-DE")} · {e.actor} · {e.action}
+                  {formatDateTime(e.ts)} · {e.actor} · {e.action}
                   {e.reverted ? " · REVERTED" : ""}
                 </span>
                 {e.is_override && (

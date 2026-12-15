@@ -12,6 +12,7 @@ import { SongDetailDialog, type SongDetail } from "../../components/SongDetailDi
 import { StatsCharts, type StatsChartData } from "../../components/StatsCharts";
 import { copyText } from "../../lib/clipboard";
 import { resetModeLabel } from "../../lib/resetModes";
+import { formatDateTime } from "../../lib/datetime";
 
 interface DeviceItem {
   id: number;
@@ -237,11 +238,11 @@ export function MonitoringAdmin() {
         <div className="flex flex-col gap-2 md:flex-row md:items-start">
         <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="monitoring-status">
           <h2 className="mb-2 text-lg font-semibold">Monitoring</h2>
-          <div>Letzter Daemon-Report: {device?.last_seen ? new Date(device.last_seen).toLocaleString("de-DE") : "–"}</div>
+          <div>Letzter Daemon-Report: {device?.last_seen ? formatDateTime(device.last_seen) : "–"}</div>
           {/* D-443: identical reset line as on the public page (no line without an active event) */}
           {m?.sunrise_source != null && (
             <div>
-              Nächster Reset: {m.next_reset_ts ? new Date(m.next_reset_ts).toLocaleString("de-DE") : "–"}
+              Nächster Reset: {m.next_reset_ts ? formatDateTime(m.next_reset_ts) : "–"}
               <ResetSourceAttribution label={resetModeLabel(m.sunrise_source)} />
             </div>
           )}
@@ -417,7 +418,7 @@ export function MonitoringAdmin() {
             {devices.data?.devices?.map((d) => (
               <li key={d.id} className="flex items-center justify-between gap-2">
                 <span>
-                  {d.name} (ID {d.id}) · {d.last_seen ? `zuletzt gesehen ${new Date(d.last_seen).toLocaleString("de-DE")}` : "noch kein Heartbeat"}
+                  {d.name} (ID {d.id}) · {d.last_seen ? `zuletzt gesehen ${formatDateTime(d.last_seen)}` : "noch kein Heartbeat"}
                 </span>
                 <Button variant="ghost" onClick={() => rotateToken.mutate(d.id)} testId={`rotate-token-${d.id}`}>
                   Token rotieren

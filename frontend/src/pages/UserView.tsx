@@ -8,6 +8,7 @@ import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { resetModeLabel } from "../lib/resetModes";
+import { formatDateTime } from "../lib/datetime";
 import { THEMES, THEME_LABELS, applyTheme, type Theme } from "../lib/theme";
 import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialog";
@@ -135,7 +136,7 @@ export function UserView() {
         <div className="space-y-1 text-sm" data-testid="budget-box">
           <div data-testid="budget-remaining">Restbudget heute: {o ? formatSec(o.budget_remaining_sec) : "–"}</div>
           <div data-testid="next-reset">
-            Nächster Reset: {o?.next_reset_ts ? new Date(o.next_reset_ts).toLocaleString("de-DE") : "–"}
+            Nächster Reset: {o?.next_reset_ts ? formatDateTime(o.next_reset_ts) : "–"}
             {/* D-443: same shared dropdown label as on the public page (mode from the polled public status) */}
             <ResetSourceAttribution label={resetModeLabel(status.data?.sunrise_source)} />
           </div>

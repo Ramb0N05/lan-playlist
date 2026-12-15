@@ -12,6 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { Button, Card, formatDuration } from "./ui";
 import { copyText } from "../lib/clipboard";
+import { formatDateTime } from "../lib/datetime";
 
 export interface SongDetail {
   song_id: number | null;
@@ -52,10 +53,9 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   });
   const plays = playInfo.data?.plays ?? null;
   const partialPlays = playInfo.data?.partial_plays ?? null;
-  // D-465: exactly one space between date and time (no comma), one bullet per timestamp
-  const lastPlays = (playInfo.data?.last_plays ?? []).map(
-    (t) => `${new Date(t).toLocaleDateString("de-DE")} ${new Date(t).toLocaleTimeString("de-DE")}`,
-  );
+  // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
+  // shared helper, one bullet per timestamp
+  const lastPlays = (playInfo.data?.last_plays ?? []).map((t) => formatDateTime(t));
   const etaMs = playInfo.data?.eta_ms ?? null;
 
   const copyLink = async () => {
@@ -105,7 +105,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
             )}
           </div>
           <div data-testid="song-detail-added-at">
-            Zugabe-Zeitpunkt: {song.added_at ? new Date(song.added_at).toLocaleString("de-DE") : "–"}
+            Zugabe-Zeitpunkt: {song.added_at ? formatDateTime(song.added_at) : "–"}
           </div>
           <div data-testid="song-detail-plays">Plays: {plays ?? "–"}</div>
           <div data-testid="song-detail-partial-plays">Partial-Plays: {partialPlays ?? "–"}</div>

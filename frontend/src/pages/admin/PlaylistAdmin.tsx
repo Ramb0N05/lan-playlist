@@ -9,6 +9,7 @@ import { usePollingQuery } from "../../hooks/polling";
 import type { AdminSong, AdminUser, Me, PlaylistView } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
 import { SongDetailDialog, type SongDetail } from "../../components/SongDetailDialog";
+import { formatDateTime } from "../../lib/datetime";
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
@@ -180,7 +181,7 @@ export function PlaylistAdmin() {
 
   // B1: second line under the user - the add timestamp in parentheses (de-DE, e.g. "(14.12.2026, 06:39)")
   const addedAtLine = (s: AdminSong) => (
-    <div className="text-xs text-neutral-400">({s.added_at ? new Date(s.added_at).toLocaleString("de-DE") : "\u2013"})</div>
+    <div className="text-xs text-neutral-400">({s.added_at ? formatDateTime(s.added_at) : "\u2013"})</div>
   );
 
   // B6: the user + role badge alone (mobile card line 4); the table cell adds the timestamp line
@@ -330,7 +331,7 @@ export function PlaylistAdmin() {
                     <div className="truncate font-medium">{s.title}</div>
                     <div className="truncate text-sm text-neutral-400">{s.artist}</div>
                     <div className="text-xs text-neutral-400">
-                      {formatDuration(s.duration_ms)} · {s.added_at ? new Date(s.added_at).toLocaleString("de-DE") : "–"}
+                      {formatDuration(s.duration_ms)} · {s.added_at ? formatDateTime(s.added_at) : "–"}
                     </div>
                     <div className="text-xs text-neutral-400">{addedByBadge(s)}</div>
                   </div>

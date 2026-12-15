@@ -10,6 +10,7 @@ import { usePollingQuery } from "../../hooks/polling";
 import type { LogEntry } from "../../api/types";
 import { Button, Card, Input, Select } from "../../components/ui";
 import { downloadTextFile, logFileName, logsToLogText } from "../../lib/export";
+import { formatDateTime } from "../../lib/datetime";
 
 interface DeviceItem {
   id: number;
@@ -65,7 +66,7 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
         <h2 className="mb-2 text-lg font-semibold">{title}</h2>
         {source === "daemon" && (
           <div className="mb-2 text-sm" data-testid="daemon-last-heartbeat">
-            Letzter Heartbeat: {lastSeen ? new Date(lastSeen).toLocaleString("de-DE") : "-"}
+            Letzter Heartbeat: {lastSeen ? formatDateTime(lastSeen) : "-"}
           </div>
         )}
         <div className="mb-2 flex flex-wrap gap-2" data-testid={`log-filters-${source}`}>
@@ -103,7 +104,7 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
         <ul className="space-y-1 text-sm" data-testid={`log-list-${source}`}>
           {logs.data?.entries?.map((e, i) => (
             <li key={`${e.boot_id ?? ""}-${e.seq ?? i}`} className="flex flex-wrap items-baseline gap-x-2" data-testid={`log-entry-${source}`}>
-              <span className="text-neutral-500">{e.ts ? new Date(e.ts).toLocaleString("de-DE") : "–"}</span>
+              <span className="text-neutral-500">{e.ts ? formatDateTime(e.ts) : "–"}</span>
               <span className={levelClass(e.level)} data-testid={`log-level-${e.level}`}>{e.level}</span>
               <span className="text-neutral-500">{e.logger}{e.device_id !== undefined ? ` · Gerät ${e.device_id}` : ""}</span>
               <span className="break-all">{e.message}</span>

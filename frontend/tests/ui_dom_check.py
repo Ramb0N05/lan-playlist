@@ -480,6 +480,10 @@ def main() -> int:
             gap2 = pl["y"] - la["y"]
             assert gap1 >= 2 * pitch - 1, f"D-474: gap after Gesamtlaufzeit must be >= two line distances: gap1={gap1} pitch={pitch}"
             assert gap2 >= 2 * pitch - 1, f"D-474: gap before Playlist-Link must be >= two line distances: gap2={gap2} pitch={pitch}"
+            # D-475: no combined date-time display on the page may use a comma separator
+            body_txt = driver.execute_script("return document.body.textContent;")
+            assert not re.search(r"\d{4}, \d{2}:\d{2}", body_txt), "D-475: comma-separated date-time still present on public home"
+            assert re.search(r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}", body_txt), f"D-475: Nächster Reset must show date + one space + time: {rst['t']!r}"
             # privileged current song -> Privileged badge on the current line, no "von"
             set_daemon_playback(True, 1000, title="Adminsong", artist="Admin-Band")
             driver.get(BACKEND_URL)
@@ -1683,7 +1687,7 @@ def main() -> int:
             row1_text = has("song-row-1").text
             assert "Testlied" in row1_text and "Künstler" in row1_text, repr(row1_text)
             # B1: "Hinzugefügt von" cell shows the user and, on a second line, the timestamp in parentheses
-            assert re.search(r"\(\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}\)", row1_text), f"no timestamp line in row 1: {row1_text!r}"
+            assert re.search(r"\(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}\)", row1_text), f"D-475: timestamp in row 1 with exactly one space, no comma: {row1_text!r}"
             # B3: role badge renders the display name, never the internal role name (response override on next document)
             driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playlistOverride = true;"})
             driver.get(BACKEND_URL)
@@ -1826,7 +1830,7 @@ def main() -> int:
                 )
                 assert len(card["lines"]) == 4, f"B6: mobile card must have 4 text lines: {card}"
                 assert card["lines"][0] == "Testlied" and card["lines"][1] == "K\u00fcnstler", f"B6: card lines 1-2: {card['lines']}"
-                assert re.fullmatch(r"3:20 \u00b7 \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}", card["lines"][2]), f"B6: card line 3 (duration · timestamp): {card['lines'][2]!r}"
+                assert re.fullmatch(r"3:20 \u00b7 \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}", card["lines"][2]), f"D-475: card line 3 (duration · timestamp, one space, no comma): {card['lines'][2]!r}"
                 assert "bob" in card["lines"][3], f"B6: card line 4 (user): {card['lines'][3]!r}"
                 assert "Hinzugef\u00fcgt von:" not in card["rowText"], f"B6: separate meta line must be gone: {card['rowText']!r}"
                 # C10: action buttons and the user dropdown share one line; the dropdown is
