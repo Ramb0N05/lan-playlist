@@ -17,6 +17,8 @@ import time
 
 import httpx
 
+from .version import get_version
+
 logger = logging.getLogger(__name__)
 
 HEAVY_BEAT_EVERY = 30
@@ -56,6 +58,7 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
     payload = {
         "spotify_process_status": process_status,
         "playback": playback,
+        "daemon_version": get_version(),  # D-500: every beat carries the daemon version (V-01)
     }
     if log_entries:
         payload["log"] = log_entries

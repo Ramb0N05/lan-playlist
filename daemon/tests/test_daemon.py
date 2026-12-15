@@ -2765,3 +2765,14 @@ def test_linux_set_shuffle_failure_returns_false(monkeypatch):
 
     monkeypatch.setattr(control, "_mpris_set_property", boom)
     assert control.set_shuffle(True) is False  # _safe fallback, never raises
+
+
+def test_d500_heartbeat_payload_carries_daemon_version():
+    # D-500: every heartbeat payload carries daemon_version (read from daemon/VERSION, V-01)
+    from daemon.heartbeat import build_payload
+    from daemon.version import get_version
+
+    payload = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False)
+    assert payload["daemon_version"] == get_version()
+    payload_heavy = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=True)
+    assert payload_heavy["daemon_version"] == get_version()

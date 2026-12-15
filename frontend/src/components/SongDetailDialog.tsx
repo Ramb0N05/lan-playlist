@@ -107,17 +107,6 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
         <div onClick={(e) => e.stopPropagation()}>
           {/* D-458: position as "#{position} " prefix directly before the title */}
           <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">#{song.position} {song.title}</h2>
-          {/* D-494: full waveform of the song via the same pipeline as the cards (normalize +
-              bucket rules incl. D-491, mode off -> no waveform); for the currently playing
-              song a live position marker sits on the wave (no text) */}
-          {waveformMode !== "off" && wf?.values && (
-            <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
-              <WaveformBackground buckets={wf.values} testId="song-detail-waveform-bars" viewBoxWidth={wf.viewBoxWidth} />
-              {playheadPct !== null && (
-                <span className="absolute inset-y-0 w-0.5 bg-emerald-400" style={{ left: `${playheadPct}%` }} data-testid="song-detail-playhead" />
-              )}
-            </div>
-          )}
           {/* D-465: large cover, horizontally centered, always square, side = min(300px,
               dialog inner width); fixed 16px gap to the text below */}
           {cover && (
@@ -128,6 +117,18 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
               style={{ width: "min(300px, 100%)" }}
               data-testid="song-detail-cover"
             />
+          )}
+          {/* D-494 + D-500: full waveform of the song directly under the cover (before the
+              text details), same pipeline as the cards (normalize + bucket rules incl.
+              D-491, mode off -> no waveform); for the currently playing song a live
+              position marker sits on the wave (no text) */}
+          {waveformMode !== "off" && wf?.values && (
+            <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
+              <WaveformBackground buckets={wf.values} testId="song-detail-waveform-bars" viewBoxWidth={wf.viewBoxWidth} />
+              {playheadPct !== null && (
+                <span className="absolute inset-y-0 w-0.5 bg-emerald-400" style={{ left: `${playheadPct}%` }} data-testid="song-detail-playhead" />
+              )}
+            </div>
           )}
           <div data-testid="song-detail-artist">{song.artist}</div>
           <div data-testid="song-detail-duration">Dauer: {formatDuration(song.duration_ms)}</div>

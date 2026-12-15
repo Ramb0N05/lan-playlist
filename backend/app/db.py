@@ -75,6 +75,10 @@ def _migrate(engine) -> None:
         tc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
         if "cover_url_300" not in tc_cols:
             conn.execute(text("ALTER TABLE track_cache ADD COLUMN cover_url_300 TEXT"))
+        # D-500: version of the reporting daemon on the device row
+        pd_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(playback_devices)"))]
+        if "daemon_version" not in pd_cols:
+            conn.execute(text("ALTER TABLE playback_devices ADD COLUMN daemon_version TEXT"))
         # D-450: persisted quota cooldowns (new table; create_all covers fresh DBs, this
         # guard covers existing ones - same idempotent pattern as the column adds above)
         if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='quota_cooldowns'")).scalar():

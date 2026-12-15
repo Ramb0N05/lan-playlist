@@ -874,3 +874,25 @@ def test_d499_waveforms_endpoint_serves_bpms_in_daemon_mode(db, event, song, mon
     _api_mode(monkeypatch)
     res = public_routes.public_waveforms(ids="trk-rec", db=db)
     assert res["bpms"] == {}  # api mode: no bpms
+
+
+# --- D-500: daemon version in the heartbeat, stored on the device, served by admin devices ---
+
+
+def test_d500_heartbeat_stores_daemon_version_and_devices_endpoint_serves_it(db, event, song, device, monkeypatch):
+    from app.routes import admin_playback as ap
+
+    _daemon_mode(monkeypatch)
+    beat = _beat(PLAYING)
+    beat["daemon_version"] = "9.9.9-test"
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    assert wr.get_recording(db, event.id, "trk-rec") is None  # no waveform fields needed for this test
+    dev = db.execute(__import__("sqlalchemy").select(__import__("app.models", fromlist=["PlaybackDevice"]).PlaybackDevice)).scalars().first()
+    assert dev.daemon_version == "9.9.9-test"
+    res = ap.list_devices(db=db, admin=_actor(db))
+    assert res["devices"][0]["daemon_version"] == "9.9.9-test"
+    # a later beat without the field keeps the last known version (persistent display value)
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 2000}), db=db, x_device_token="tok")
+    db.commit()
+    assert dev.daemon_version == "9.9.9-test"

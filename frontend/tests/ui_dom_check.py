@@ -181,6 +181,7 @@ def post_daemon_log() -> None:
         json={
             "spotify_process_status": "running",
             "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000},
+            "daemon_version": "0.10.0",  # D-500: stored on the device, shown in the daemon log tab
             "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
             "log": [
                 {"seq": 1, "boot_id": "ui-boot", "ts": to_iso(datetime.now(timezone.utc)), "level": "INFO", "logger": "daemon", "message": "Daemon gestartet"},
@@ -1333,6 +1334,27 @@ def main() -> int:
 
         check("d494-dialog-waveform-api-mode", c_d494_dialog_waveform_api_mode)
 
+        # --- D-500: the dialog waveform sits directly under the cover (before the text details) ---
+        def c_d500_dialog_waveform_under_cover():
+            set_daemon_playback(True, 30000)
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-1']").click()
+            time.sleep(1.2)
+            order = driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                "const cover = d.querySelector(\"[data-testid='song-detail-cover']\");"
+                "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
+                "const artist = d.querySelector(\"[data-testid='song-detail-artist']\");"
+                "return {wfAfterCover: !!(cover && wf && cover.compareDocumentPosition(wf) & Node.DOCUMENT_POSITION_FOLLOWING),"
+                " wfBeforeArtist: !!(wf && artist && wf.compareDocumentPosition(artist) & Node.DOCUMENT_POSITION_FOLLOWING)};"
+            )
+            assert order["wfAfterCover"], f"D-500: waveform must come directly after the cover: {order}"
+            assert order["wfBeforeArtist"], f"D-500: waveform must sit before the text details: {order}"
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+
+        check("d500-dialog-waveform-under-cover", c_d500_dialog_waveform_under_cover)
+
         # --- D-453/D-485: waveform background on queue cards (stereo halves with data,
         #     nothing at all without data - no placeholder anymore) ---
         def c_d453_waveforms():
@@ -2453,6 +2475,9 @@ def main() -> int:
             # MOD-362: "Letzter Heartbeat:" line under the Daemon-Log heading (de-DE, seeded device)
             hb = text_of("daemon-last-heartbeat")
             assert hb.startswith("Letzter Heartbeat: ") and hb != "Letzter Heartbeat: -", f"heartbeat line: {hb!r}"
+            # D-500: daemon version of the reporting device, persistent display value
+            dv = text_of("daemon-version")
+            assert dv == "Daemon-Version: 0.10.0", f"daemon version line: {dv!r}"
             # D-107: export buttons in their own row below the filters, not inside them
             filter_ids = [e.get_attribute("data-testid") for e in has("log-filters-daemon").find_elements(By.CSS_SELECTOR, "[data-testid]")]
             assert "export-log-daemon" not in filter_ids and "export-json-daemon" not in filter_ids, filter_ids

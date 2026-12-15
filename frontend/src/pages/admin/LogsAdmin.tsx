@@ -16,6 +16,7 @@ interface DeviceItem {
   id: number;
   name: string;
   last_seen: string | null;
+  daemon_version: string | null; // D-500
 }
 
 const LEVEL_CLASS: Record<string, string> = {
@@ -54,6 +55,8 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
   const devices = usePollingQuery<{ devices: DeviceItem[] }>(["admin-devices"], "/api/admin/devices");
   const title = source === "backend" ? "Backend-Log" : "Daemon-Log";
   const lastSeen = source === "daemon" ? devices.data?.devices?.[0]?.last_seen ?? null : null;
+  // D-500: daemon version of the reporting device - persistent display value, also when offline
+  const daemonVersion = source === "daemon" ? devices.data?.devices?.[0]?.daemon_version ?? null : null;
   // MOD-379: export builds the file from the currently loaded entries (filters applied)
   const entries = logs.data?.entries ?? [];
   const exportLog = () =>
@@ -65,9 +68,14 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
       <Card>
         <h2 className="mb-2 text-lg font-semibold">{title}</h2>
         {source === "daemon" && (
-          <div className="mb-2 text-sm" data-testid="daemon-last-heartbeat">
-            Letzter Heartbeat: {lastSeen ? formatDateTime(lastSeen) : "-"}
-          </div>
+          <>
+            <div className="mb-2 text-sm" data-testid="daemon-last-heartbeat">
+              Letzter Heartbeat: {lastSeen ? formatDateTime(lastSeen) : "-"}
+            </div>
+            <div className="mb-2 text-sm" data-testid="daemon-version">
+              Daemon-Version: {daemonVersion ?? "-"}
+            </div>
+          </>
         )}
         <div className="mb-2 flex flex-wrap gap-2" data-testid={`log-filters-${source}`}>
           <Select value={level} onChange={(e) => setLevel(e.target.value)} data-testid={`log-filter-level-${source}`}>

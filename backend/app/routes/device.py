@@ -61,6 +61,8 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         raise HTTPException(422, {"error": {"code": "missing_playback", "message": "Heartbeat ohne playback-Feld (leichtes Payload muss playback enthalten)"}})
     device.last_seen = utcnow_iso()
     device.spotify_process_status = payload.get("spotify_process_status")
+    if payload.get("daemon_version"):
+        device.daemon_version = str(payload["daemon_version"])  # D-500: persists, shown even when offline
     # MOD-130: daemon log entries are stored separately (dedup by boot_id+seq),
     # NOT merged into last_report_json (no keep-last-known for logs)
     log_entries = payload.pop("log", None)

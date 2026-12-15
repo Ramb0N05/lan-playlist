@@ -126,6 +126,7 @@ class PlaybackDevice(Base):
     last_report_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     restart_on_exit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     listener_address: Mapped[str | None] = mapped_column(String, nullable=True)
+    daemon_version: Mapped[str | None] = mapped_column(String, nullable=True)  # D-500: version of the reporting daemon (heartbeat field daemon_version)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
 
 

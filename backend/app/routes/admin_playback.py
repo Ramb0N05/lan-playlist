@@ -103,7 +103,7 @@ def register_device(payload: dict, db: Session = Depends(get_db), admin: User = 
 @router.get("/devices")
 def list_devices(db: Session = Depends(get_db), admin: User = Depends(require_permission("device.manage"))):
     devices = db.execute(select(PlaybackDevice)).scalars().all()
-    return {"devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "spotify_process_status": d.spotify_process_status, "listener_address": d.listener_address, "restart_on_exit": bool(d.restart_on_exit)} for d in devices]}
+    return {"devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "spotify_process_status": d.spotify_process_status, "listener_address": d.listener_address, "restart_on_exit": bool(d.restart_on_exit), "daemon_version": d.daemon_version} for d in devices]}  # D-500: daemon_version
 
 
 @router.put("/devices/{device_id}/token")
