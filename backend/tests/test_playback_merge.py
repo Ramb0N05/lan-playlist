@@ -569,6 +569,9 @@ def test_d466_watchdog_snapshot_completes_daemon_fields_without_db_match(mdb):
 
 
 def test_d466_stale_watchdog_snapshot_does_not_complete_daemon_fields(mdb):
+    # D-479 (aendert D-466): the track-id adoption no longer needs a fresh snapshot when
+    # title/artist match, but the field completion (full artist chain) still does - so a
+    # stale snapshot still must not overwrite the daemon's fields
     _watchdog(
         mdb,
         ts=to_iso(datetime.now(timezone.utc) - timedelta(hours=2)),
@@ -580,5 +583,66 @@ def test_d466_stale_watchdog_snapshot_does_not_complete_daemon_fields(mdb):
     _add_device(mdb, {"playback": {"playing": True, "title": "Neuer Song", "artist": "Erster", "position_ms": 1000}}, age_sec=1)
     state = playback_svc.build_current_playback_state(mdb)
     assert state["source"] == "daemon"
-    assert state["track_id"] is None  # stale snapshot: no adoption
-    assert state["artist"] == "Erster"  # daemon value stays
+    assert state["track_id"] == "t9"  # adopted beyond the freshness window (D-479, title/artist match)
+    assert state["artist"] == "Erster"  # daemon value stays (field completion still gated on wd_fresh)
+
+
+# --- D-479: cover of an unknown track persists beyond the watchdog freshness window ---
+
+
+def test_d479_unknown_track_cover_stable_beyond_freshness_window(mdb):
+    # daemon plays a track outside the event queue; the watchdog snapshot (hours old, the
+    # watchdog only ticks every 60 s) carries the same normalized title/artist plus covers,
+    # and the TrackCache row (filled by the watchdog get_track fallback) has the cover
+    now = datetime.now(timezone.utc)
+    stale = to_iso(now - timedelta(hours=1))
+    mdb.add(TrackCache(spotify_track_id="ux", title="Manueller Song", artist="Fremd", duration_ms=123000,
+                       cover_url="http://img/u64", cover_url_300="http://img/u300", fetched_at=stale))
+    _watchdog(
+        mdb,
+        ts=stale,
+        current_track="ux",
+        current_title="Manueller Song",
+        current_artist="Fremd",
+        current_cover_url="http://img/wd64",
+        current_cover_url_300="http://img/wd300",
+        progress_ms=1000,
+    )
+    _add_device(mdb, {"playback": {"playing": True, "title": "Manueller Song", "artist": "Fremd", "position_ms": 5000}}, age_sec=1)
+    for _ in range(3):  # repeated reads (reload simulation) stay stable across watchdog intervals
+        state = playback_svc.build_current_playback_state(mdb, now=now)
+        assert state["source"] == "daemon"
+        assert state["track_id"] == "ux"
+        assert state["song_id"] is None  # no queue highlight (MOD-385)
+        assert state["cover_url"] == "http://img/u64"  # TrackCache cover wins (D-449)
+        assert state["cover_url_300"] == "http://img/u300"
+        assert state["duration_ms"] == 123000
+
+
+def test_d479_unknown_track_resolved_via_trackcache_when_snapshot_differs(mdb):
+    # the watchdog snapshot still shows the previous track - the TrackCache title/artist
+    # match resolves identity and cover of the unknown daemon track anyway (DB-only)
+    now = datetime.now(timezone.utc)
+    mdb.add(TrackCache(spotify_track_id="ux", title="Manueller Song", artist="Fremd", duration_ms=123000,
+                       cover_url="http://img/u64", cover_url_300="http://img/u300", fetched_at=to_iso(now)))
+    _watchdog(mdb, current_track="t3", current_title="Anderer", current_artist="Andere", progress_ms=1000)
+    _add_device(mdb, {"playback": {"playing": True, "title": "Manueller Song", "artist": "Fremd", "position_ms": 5000}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb, now=now)
+    assert state["source"] == "daemon"
+    assert state["track_id"] == "ux"
+    assert state["song_id"] is None
+    assert state["cover_url"] == "http://img/u64"
+    assert state["cover_url_300"] == "http://img/u300"
+    assert state["duration_ms"] == 123000
+
+
+def test_d479_unknown_track_without_any_db_row_has_no_cover_but_no_highlight(mdb):
+    # nothing known about the track at all: no cover, but also no queue highlight and no crash
+    _watchdog(mdb, current_track="t3", current_title="Anderer", current_artist="Andere", progress_ms=1000)
+    _add_device(mdb, {"playback": {"playing": True, "title": "Völlig neu", "artist": "Niemand", "position_ms": 5000, "duration_ms": 99000}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["track_id"] is None
+    assert state["song_id"] is None
+    assert state["cover_url"] is None
+    assert state["duration_ms"] == 99000  # daemon report fallback for the duration

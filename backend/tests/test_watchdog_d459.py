@@ -302,14 +302,16 @@ def test_daemon_path_adopts_watchdog_track_id_when_fresh_and_matching(db, event)
     assert state["cover_url_300"] == "http://img/w300"
 
 
-def test_daemon_path_ignores_stale_watchdog_snapshot(db, event):
+def test_daemon_path_ignores_watchdog_snapshot_with_mismatched_title(db, event):
+    # D-479: the normalized title/artist match is the guard for the adoption - a snapshot
+    # about a different track is never adopted, no matter its age
     now = datetime.now(timezone.utc)
     old = to_iso(now - timedelta(hours=2))
     db.add(TrackCache(spotify_track_id="wt1", title="Watch Song", artist="W", duration_ms=50000,
                       cover_url=None, cover_url_300=None, fetched_at=old))
     db.add(AppSetting(key="watchdog_last", value=json.dumps({
         "ts": old, "warnings": [], "playing": True, "current_track": "wt1",
-        "current_title": "Watch Song", "current_artist": "W",
+        "current_title": "Ganz anderer Song", "current_artist": "W",
     })))
     dev = PlaybackDevice(name="pc", device_token_hash="h", last_seen=to_iso(now), spotify_process_status="running",
                          last_report_json=json.dumps({"playback": {"playing": True, "title": "Watch Song", "artist": "W", "position_ms": 2000}}),
@@ -317,7 +319,34 @@ def test_daemon_path_ignores_stale_watchdog_snapshot(db, event):
     db.add(dev)
     db.commit()
     state = build_current_playback_state(db, now=now)
-    assert state["track_id"] is None  # stale snapshot: no adoption
+    assert state["track_id"] == "wt1"  # resolved via the TrackCache title/artist match (D-479), not the snapshot
+    assert state["song_id"] is None
+
+
+def test_daemon_path_adopts_track_id_beyond_freshness_window(db, event):
+    # D-479: the watchdog only ticks every 60 s - the adoption must not depend on the
+    # 5 s freshness window, otherwise the cover of an unknown track vanishes mid-song
+    now = datetime.now(timezone.utc)
+    old = to_iso(now - timedelta(hours=2))
+    db.add(TrackCache(spotify_track_id="wt1", title="Watch Song", artist="W", duration_ms=50000,
+                      cover_url="http://img/w64", cover_url_300="http://img/w300", fetched_at=old))
+    db.add(AppSetting(key="watchdog_last", value=json.dumps({
+        "ts": old, "warnings": [], "playing": True, "current_track": "wt1",
+        "current_title": "Watch Song", "current_artist": "W",
+        "current_cover_url": "http://img/wd64", "current_cover_url_300": "http://img/wd300",
+    })))
+    dev = PlaybackDevice(name="pc", device_token_hash="h", last_seen=to_iso(now), spotify_process_status="running",
+                         last_report_json=json.dumps({"playback": {"playing": True, "title": "Watch Song", "artist": "W", "position_ms": 2000}}),
+                         restart_on_exit=1, listener_address="10.0.0.9:9753", created_at=to_iso(now))
+    db.add(dev)
+    db.commit()
+    for _ in range(3):  # repeated reads (reload simulation) stay stable
+        state = build_current_playback_state(db, now=now)
+        assert state["source"] == "daemon"
+        assert state["track_id"] == "wt1"  # adopted even though the snapshot is hours old
+        assert state["song_id"] is None  # still no queue highlight (MOD-385)
+        assert state["cover_url"] == "http://img/w64"  # TrackCache wins over the snapshot (D-449)
+        assert state["cover_url_300"] == "http://img/w300"
 
 
 # --- 5e: shuffle auto-disable gate on foreign playlist ---

@@ -514,6 +514,38 @@ def test_monitoring_manual_queue_detected_when_not_in_event_songs(client, mdb):
     assert ct["duration_ms"] == 5555  # from the daemon report (no song match)
 
 
+def test_d479_unknown_track_cover_persists_on_public_and_monitoring(client, mdb):
+    # D-479: an unknown track (manual queue) keeps its large cover on Public Home
+    # (current-cover-large) and on the monitoring page for the whole song - also beyond
+    # the 5 s watchdog freshness window and across reloads (repeated reads), without a
+    # queue highlight
+    from app.models import TrackCache
+
+    now = datetime.now(timezone.utc)
+    stale = to_iso(now - timedelta(hours=1))  # watchdog snapshot older than any freshness window
+    _seed_song(mdb)
+    mdb.add(TrackCache(spotify_track_id="ux", title="Manueller Song", artist="Fremd", duration_ms=123000,
+                       cover_url="http://img/u64", cover_url_300="http://img/u300", fetched_at=stale))
+    mdb.add(AppSetting(key="watchdog_last", value=json.dumps({
+        "ts": stale, "warnings": [], "playing": True, "current_track": "ux",
+        "current_title": "Manueller Song", "current_artist": "Fremd", "progress_ms": 1000,
+        "current_cover_url": "http://img/wd64", "current_cover_url_300": "http://img/wd300",
+    })))
+    mdb.commit()
+    _seed_device(mdb, {"playing": True, "title": "Manueller Song", "artist": "Fremd", "position_ms": 5000, "duration_ms": 123000}, age_sec=1)
+    _login_admin(client)
+    for _ in range(2):  # second read = reload simulation, must be identical
+        pub = client.get("/api/public/status").json()["current"]
+        assert pub["song_id"] is None  # no queue highlight (MOD-385)
+        assert pub["cover_url"] == "http://img/u64"  # large cover on Public Home
+        assert pub["cover_url_300"] == "http://img/u300"
+        mon = client.get("/api/admin/playback/status").json()["current_track"]
+        assert mon["in_queue"] is False
+        assert mon["song_id"] is None
+        assert mon["cover_url"] == "http://img/u64"  # monitoring page cover
+        assert mon["cover_url_300"] == "http://img/u300"
+
+
 # --- MOD-356: event list carries the cached playlist name ---
 
 

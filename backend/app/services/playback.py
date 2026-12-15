@@ -264,6 +264,25 @@ def match_daemon_track(db: Session, event_id: int | None, title, artist, watchdo
     return None
 
 
+def match_cache_track(db: Session, title, artist, watchdog_track_id: str | None = None) -> TrackCache | None:
+    """D-479: DB-only title/artist resolution against the TrackCache for daemon
+    reports of tracks outside the event queue (the cache rows for such tracks are
+    filled by the watchdog's get_track fallback, D-459). Exactly one normalized
+    match -> that row; multiple matches -> prefer watchdog_track_id, else None
+    (ambiguous). Never calls the Spotify API."""
+    if not title or not artist:
+        return None
+    rows = db.execute(select(TrackCache)).scalars().all()
+    matches = [r for r in rows if _norm_text(r.title) == _norm_text(title) and _artist_matches(r.artist, artist)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1 and watchdog_track_id:
+        for r in matches:
+            if r.spotify_track_id == watchdog_track_id:
+                return r
+    return None
+
+
 def resolve_track_db(db: Session, track_id: str | None) -> dict | None:
     """DB-only track resolution (Song -> TrackCache); never calls the Spotify API."""
     if not track_id:
@@ -337,18 +356,28 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             except Exception:
                 wd_fresh = False
         if track_id is None:
-            # D-459: the daemon report carries no track id - adopt the watchdog
-            # snapshot's current_track when the snapshot is fresh and its normalized
-            # title/artist match the daemon report (no queue highlight: song_id stays None)
+            # D-459/D-479: the daemon report carries no track id - adopt the watchdog
+            # snapshot's current_track when its normalized title/artist match the daemon
+            # report (no queue highlight: song_id stays None). The title/artist match is
+            # the guard, so the adoption no longer requires a fresh snapshot (wd_fresh):
+            # the watchdog only ticks every 60 s and the identity/cover of an unknown
+            # track must survive beyond the freshness window
             if (
                 wd_track
-                and wd_fresh
                 and _norm_text(watchdog.get("current_title")) == _norm_text(daemon_playback.get("title"))
                 # D-466: the snapshot carries the full artist chain, the daemon only the
                 # first artist - match the daemon artist against the snapshot's chain
                 and _artist_matches(watchdog.get("current_artist"), daemon_playback.get("artist"))
             ):
                 track_id = wd_track
+        if track_id is None:
+            # D-479: additional DB-only stage - resolve the daemon report's title/artist
+            # against the TrackCache (filled by the watchdog's get_track fallback), so
+            # identity, duration and cover of an unknown track also resolve when the
+            # snapshot carries a different/stale track
+            cache_match = match_cache_track(db, daemon_playback.get("title"), daemon_playback.get("artist"), wd_track)
+            if cache_match is not None:
+                track_id = cache_match.spotify_track_id
         cache = db.get(TrackCache, track_id) if track_id else None
         # D-466: per-field fallback chain DB -> watchdog snapshot (same track, fresh) ->
         # daemon report: the Song row / TrackCache carry the full artist chain, the daemon
