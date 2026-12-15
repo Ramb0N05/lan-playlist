@@ -111,6 +111,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # finalize on track change/stop, request recording when data is missing
     waveform_ack = None
     record_request = None
+    wf_delta = None  # D-506: (samples, frontier) published to the SSE stream after commit
     if get_settings().waveform_source == "daemon":
         from ..services import waveform_recording
 
@@ -153,6 +154,8 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                             sess["levels"][idx] = waveform_recording.block_level(pair)
                             sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
                     waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_track, wf_duration, waveform_samples)
+                    if sess is not None:
+                        wf_delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
             if song_changed or not new_playback.get("playing"):
                 prev_song = None
                 if prev_playback.get("title"):
@@ -179,6 +182,20 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 if wf_mode == "partial_refetch":
                     record_request["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)
     db.commit()
+    # D-506: publish live events to all open SSE connections (thread-safe; the route
+    # runs in a worker thread, the stream generators live on the event loop)
+    from ..services import live as live_hub
+
+    try:
+        live_hub.publish("position", {
+            "position_ms": new_playback.get("position_ms"),
+            "is_playing": bool(new_playback.get("playing")),
+            "observed_at": utcnow_iso(),
+        })
+        if wf_delta is not None:
+            live_hub.publish("blocks", wf_delta)
+    except Exception:
+        pass  # never let the live stream break the heartbeat
     # MOD-357: a changed playback title/artist (song change) triggers an immediate
     # watchdog tick in the background (own DB session, in-flight guarded), so the
     # context check (foreign_context, manual queue) follows within seconds instead

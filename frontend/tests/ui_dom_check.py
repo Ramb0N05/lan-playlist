@@ -3428,19 +3428,80 @@ def main() -> int:
 
             check("d504-daemon-raw-blocks-channel-sync", c_d504_daemon_raw_blocks_and_channel_sync)
 
-            def c_d492_recording_poll_1s():
-                # D-492: daemon mode with a growing recording (t1) -> waveform_recording_needed
-                # true -> the page status poll runs at 1 s (nav stays at 5 s)
+            def c_d506_status_poll_5s_with_sse():
+                # D-506: daemon mode with a growing recording (t1) -> live data arrives via
+                # the SSE stream, so the page status poll stays at 5 s (nav stays at 5 s too)
                 driver.get(daemon_url)
                 time.sleep(1.5)
                 base = driver.execute_script("return window.__statusCalls")
-                time.sleep(3.5)
+                time.sleep(6.5)
                 calls = driver.execute_script("return window.__statusCalls")
-                # page poller ~3-4 calls at 1 s (+ nav 0-1 at 5 s); a 5 s idle poll would show <= 1
-                assert calls - base >= 3, f"D-492: recording-needed poll must be 1 s: {base} -> {calls}"
-                assert calls - base <= 6, f"D-492: poll faster than 1 s: {base} -> {calls}"
+                # 5 s poll (page + nav): at most ~2 calls in 6.5 s; a 1 s poll would show ~6
+                assert calls - base <= 3, f"D-506: with SSE active the status poll must stay 5 s: {base} -> {calls}"
+                assert calls - base >= 1, f"D-506: status poll did not fire at all: {base} -> {calls}"
 
-            check("d492-recording-poll-1s", c_d492_recording_poll_1s)
+            check("d506-status-poll-5s-with-sse", c_d506_status_poll_5s_with_sse)
+
+            def c_d506_sse_live_blocks_via_heartbeat():
+                # D-506: a daemon heartbeat carrying new waveform samples publishes a "blocks"
+                # SSE delta - the current song's bars grow within ~2 s even though the status
+                # poll runs at 5 s (the SSE stream, not the poll, delivered the update)
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                    time.sleep(0.25)
+                n0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
+                assert n0 == 160, f"D-506: initial 80 blocks x 2 = 160 bars: {n0}"
+                calls0 = driver.execute_script("return window.__statusCalls")
+                # force a song change in the stored report so the heartbeat opens a
+                # recording session for t1 (sessions open on song change + playing)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
+                # heartbeat with the next 50 blocks (80..129) -> SSE blocks delta
+                httpx.post(
+                    f"{daemon_url}/api/device/heartbeat",
+                    json={
+                        "spotify_process_status": "running",
+                        "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 13000},
+                        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                        "default_device": "d1",
+                        "waveform_samples": [[i, [0.3 + 0.05 * (i % 5), 0.3 + 0.05 * (i % 5)]] for i in range(80, 130)],
+                    },
+                    headers={"X-Device-Token": "tok"},
+                    timeout=5,
+                )
+                deadline = time.time() + 4  # well below the 5 s status poll
+                n1 = n0
+                while time.time() < deadline:
+                    n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
+                    if n1 == 260:
+                        break
+                    time.sleep(0.25)
+                calls1 = driver.execute_script("return window.__statusCalls")
+                assert n1 == 260, f"D-506: SSE blocks delta must grow the wave to 130 blocks x 2 = 260 bars: {n1}"
+                assert calls1 - calls0 <= 1, f"D-506: growth must come from SSE, not the 5 s poll: {calls0} -> {calls1}"
+                # restore the d493 seed state (t1 growing with 130 blocks at 8 s)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d506-sse-live-blocks-via-heartbeat", c_d506_sse_live_blocks_via_heartbeat)
+
+            def c_d506_sse_fallback_poll_1s():
+                # D-506 fallback: with the SSE stream unavailable (__noSse test hook) the page
+                # falls back to the D-492 path - 1 s status poll while recording is needed
+                driver.execute_script("window.__noSse = true;")
+                try:
+                    driver.get(daemon_url)
+                    time.sleep(1.5)
+                    base = driver.execute_script("return window.__statusCalls")
+                    time.sleep(3.5)
+                    calls = driver.execute_script("return window.__statusCalls")
+                    # page poller ~3-4 calls at 1 s (+ nav 0-1 at 5 s); a 5 s poll would show <= 1
+                    assert calls - base >= 3, f"D-506 fallback: poll must be 1 s: {base} -> {calls}"
+                    assert calls - base <= 6, f"D-506 fallback: poll faster than 1 s: {base} -> {calls}"
+                finally:
+                    driver.execute_script("window.__noSse = false; delete window.__noSse;")
+
+            check("d506-sse-fallback-poll-1s", c_d506_sse_fallback_poll_1s)
 
             def c_d493_controlled_waveform_refetch():
                 # D-493: while t1 records (growing), growing block counts trigger a

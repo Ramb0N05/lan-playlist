@@ -3,6 +3,7 @@ import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
 import { WAVEFORM_BLOCK_MS } from "./waveforms";
+import { sseFallbackActive } from "./liveStream";
 
 // NFR-004: live data via polling, default 10 s
 export const POLL_INTERVAL_MS = 10_000;
@@ -16,7 +17,13 @@ export const STATUS_POLL_IDLE_MS = 5_000;
 export const NAV_STATUS_POLL_MS = 5_000;
 
 export function statusRefetchInterval(query: { state: { data?: PublicStatus | null } }): number {
-  return query.state.data?.waveform_recording_needed === true ? STATUS_POLL_RECORDING_MS : STATUS_POLL_IDLE_MS;
+  // D-506: in daemon mode the live data (position, waveform blocks) arrives via the
+  // SSE stream, so the status poll stays at STATUS_POLL_IDLE_MS; only when the stream
+  // failed (fallback flag) does the D-492 1 s path apply again while recording is needed
+  const data = query.state.data;
+  const needed = data?.waveform_recording_needed === true;
+  const sseLive = data?.waveform_source === "daemon" && !sseFallbackActive();
+  return needed && !sseLive ? STATUS_POLL_RECORDING_MS : STATUS_POLL_IDLE_MS;
 }
 // local progress ticker: no network request
 export const PROGRESS_TICK_MS = 1_000;

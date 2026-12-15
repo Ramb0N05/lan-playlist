@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -209,6 +211,64 @@ async def public_status(db: Session = Depends(get_db)):
         "waveform_capture_available": _waveform_capture_available(db) if get_settings().waveform_source == "daemon" else None,
         "waveform_recording_needed": recording_needed,  # D-492
     }
+
+
+def _live_snapshot(db: Session) -> dict:
+    """D-506: the snapshot sent as the first SSE event after connect - position,
+    playing state, observed_at plus the live waveform fields (waveform_live values,
+    blocks_collected as the play frontier, waveform_bpm) of the current song."""
+    from ..services.playback import build_current_playback_state
+    from ..routes import device as _device_routes
+
+    state = build_current_playback_state(db)
+    snap = {
+        "position_ms": state.get("position_ms"),
+        "is_playing": bool(state.get("is_playing")),
+        "observed_at": state.get("observed_at"),
+        "track_id": state.get("track_id"),
+        "waveform_live": {},
+        "blocks_collected": 0,
+        "waveform_bpm": None,
+    }
+    event = _active_event(db)
+    if event is not None and get_settings().waveform_source == "daemon" and state.get("track_id"):
+        from ..services import waveform_recording
+
+        live = waveform_recording.live_waveform(db, event.id, state["track_id"])
+        sess = _device_routes._wf_sessions.get((event.id, state["track_id"]))
+        snap["waveform_live"] = live["values"]
+        # D-503: blocks_collected is the frontier of the current play (0 without session)
+        snap["blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
+        snap["waveform_bpm"] = live["bpm"]
+    return snap
+
+
+@router.get("/status/stream")
+async def public_status_stream(db: Session = Depends(get_db)):
+    """D-506: SSE stream (text/event-stream, public-readable in the LAN like /status,
+    R-02) for live data of the current song. First event is a full snapshot
+    (position_ms, is_playing, observed_at, waveform_live, blocks_collected as the
+    play frontier, waveform_bpm); afterwards a "position" event per heartbeat beat
+    and a "blocks" event with new waveform samples as delta; a ping comment line at
+    least every SSE_PING_SEC seconds."""
+    from ..services import live as live_hub
+
+    loop = asyncio.get_running_loop()
+    q = live_hub.subscribe(loop)
+
+    async def gen():
+        try:
+            yield live_hub.format_event("snapshot", _live_snapshot(db))
+            while True:
+                try:
+                    item = await asyncio.wait_for(q.get(), timeout=live_hub.SSE_PING_SEC)
+                    yield item
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+        finally:
+            live_hub.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/stats")

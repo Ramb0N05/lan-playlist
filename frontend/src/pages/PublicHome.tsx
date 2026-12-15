@@ -14,6 +14,7 @@ import { copyText } from "../lib/clipboard";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
 import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
+import { useStatusStream } from "../hooks/liveStream";
 import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
 type ChartData = StatsChartData;
@@ -71,6 +72,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // D-453: one batched waveform request for all queue tracks (long staleTime);
   // D-470: in mode "off" no waveform fetch happens at all
   const waveformMode = status.data?.waveform_source ?? "daemon"; // D-490: backend default is daemon
+  // D-506: live position + waveform blocks arrive via SSE in daemon mode (poll stays 5 s)
+  useStatusStream(waveformMode === "daemon");
   const waveforms = useWaveforms(status.data?.queue?.map((q) => q.spotify_track_id) ?? [], waveformMode !== "off");
   const [copied, setCopied] = useState(false);
   // D-446/D-458: song detail dialog (queue covers + large current cover open it)

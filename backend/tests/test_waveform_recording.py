@@ -984,3 +984,74 @@ def test_d503_blocks_collected_is_play_frontier_not_row_length(db, event, song, 
     res = _asyncio.run(public_routes.public_status(db=db))
     assert res["current"]["waveform_blocks_collected"] == 3  # new play frontier, not 100
     device_routes._wf_sessions.clear()
+
+
+# --- D-506: SSE status stream (snapshot, position/blocks delta, ping, play frontier) ---
+
+
+async def test_d506_sse_stream_snapshot_delta_and_ping(db, event, song, device, monkeypatch):
+    import asyncio as _asyncio
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": [], "loopback_available": True})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in _pulse_blocks(60, 5).items()])  # 120 BPM
+    db.commit()
+    monkeypatch.setattr(live_hub, "SSE_PING_SEC", 0.2)  # fast ping for the test
+    resp = await public_routes.public_status_stream(db=db)
+    assert resp.media_type == "text/event-stream"
+    it = resp.body_iterator.__aiter__()
+    try:
+        first = await _asyncio.wait_for(it.__anext__(), timeout=2)
+        assert "event: snapshot" in first
+        snap = json.loads(first.split("data: ", 1)[1].strip())
+        assert snap["position_ms"] == 3000 and snap["is_playing"] is True
+        assert snap["waveform_live"]["0"] == [0.8, 0.8] and len(snap["waveform_live"]) == 60
+        assert snap["blocks_collected"] == 0  # no recording session -> frontier 0 (D-503)
+        assert snap["waveform_bpm"] is not None and abs(snap["waveform_bpm"] - 120) <= 3
+        # a published position event reaches the open connection
+        live_hub.publish("position", {"position_ms": 4200, "is_playing": True, "observed_at": "t"})
+        second = await _asyncio.wait_for(it.__anext__(), timeout=2)
+        assert "event: position" in second and "4200" in second
+        # afterwards a ping comment line (SSE_PING_SEC patched to 0.2 s)
+        third = await _asyncio.wait_for(it.__anext__(), timeout=2)
+        assert third.strip() == ": ping"
+    finally:
+        await resp.body_iterator.aclose()
+    assert not live_hub._subscribers  # unsubscribed on generator exit
+
+
+def test_d506_heartbeat_publishes_position_and_blocks_with_frontier(db, event, song, device, monkeypatch):
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    samples = [[0, [0.5, 0.5]], [1, [0.6, 0.6]]]
+    device_routes.heartbeat(_beat(PLAYING, samples=samples), db=db, x_device_token="tok")
+    db.commit()
+    kinds = [e for e, _ in events]
+    assert "position" in kinds
+    pos = next(d for e, d in events if e == "position")
+    assert pos["position_ms"] == 3000 and pos["is_playing"] is True and pos["observed_at"]
+    assert "blocks" in kinds
+    blocks = next(d for e, d in events if e == "blocks")
+    assert blocks["samples"] == samples
+    assert blocks["blocks_collected"] == 2  # frontier of the current play (D-503), not row length
+    device_routes._wf_sessions.clear()
+
+
+def test_d506_heartbeat_without_samples_publishes_only_position(db, event, song, device, monkeypatch):
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    db.commit()
+    assert [e for e, _ in events] == ["position"]  # no waveform delta without samples
+    device_routes._wf_sessions.clear()

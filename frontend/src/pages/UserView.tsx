@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
 import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
+import { useStatusStream } from "../hooks/liveStream";
 import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -28,6 +29,8 @@ export function UserView() {
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: statusRefetchInterval });
   // D-453: batched waveform request for all own songs; D-470: no fetch in mode "off"
   const waveformMode = status.data?.waveform_source ?? "daemon"; // D-490: backend default is daemon
+  // D-506: live position + waveform blocks arrive via SSE in daemon mode (poll stays 5 s)
+  useStatusStream(waveformMode === "daemon");
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
   const progressMs = useSmoothProgress(status.data?.current ?? null);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
