@@ -125,6 +125,17 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
           {waveformMode !== "off" && wf?.values && (
             <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
               <WaveformBackground buckets={wf.values} testId="song-detail-waveform-bars" viewBoxWidth={wf.viewBoxWidth} />
+              {/* D-512 (aendert D-499): the BPM badge lives in the waveform area (like the
+                  queue cards) and is visible on ALL viewports - no separate "BPM: ..." line;
+                  without waveform data there is no badge at all */}
+              {bpm != null && (
+                <span
+                  data-testid="song-detail-waveform-bpm"
+                  className="absolute right-1 top-1/2 z-10 -translate-y-1/2 text-xs text-neutral-300"
+                >
+                  {Math.round(bpm)} BPM
+                </span>
+              )}
               {playheadPct !== null && (
                 <span className="absolute inset-y-0 w-0.5 bg-emerald-400" style={{ left: `${playheadPct}%` }} data-testid="song-detail-playhead" />
               )}
@@ -132,8 +143,6 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
           )}
           <div data-testid="song-detail-artist">{song.artist}</div>
           <div data-testid="song-detail-duration">Dauer: {formatDuration(song.duration_ms)}</div>
-          {/* D-499: total BPM line, visible on all devices (daemon mode with a recording) */}
-          <div data-testid="song-detail-bpm">BPM: {bpm != null ? Math.round(bpm) : "–"}</div>
           <div data-testid="song-detail-user">
             {song.privileged ? (
               <span className="whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid="privileged-badge-song-detail">

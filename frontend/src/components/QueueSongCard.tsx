@@ -182,7 +182,7 @@ export function QueueSongCard({
       data-testid={testIds.row}
       // B6: every queue row is its own card; E8: no border (aendert D-429), the position
       // span gets a fixed width (room for three-digit positions) so the rest never shifts
-      className={`relative flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 ${
+      className={`relative flex h-[72px] items-center gap-1 overflow-hidden rounded-lg px-2 py-1 ${
         isCurrent ? "font-semibold text-emerald-300" : ""
       }`}
     >

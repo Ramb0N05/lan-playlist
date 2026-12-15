@@ -3646,9 +3646,16 @@ def main() -> int:
                 assert "120" in badge["text"], f"D-499: t1 i%5 pattern -> 120 BPM: {badge}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
                 time.sleep(1.2)
-                bpm_line = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-bpm']\"); return el ? el.textContent : null;")
-                assert bpm_line and bpm_line.startswith("BPM: ") and bpm_line != "BPM: –", f"D-499: dialog BPM line: {bpm_line!r}"
-                assert "86" in bpm_line, f"D-499: t2 i%7 pattern -> ~86 BPM: {bpm_line!r}"
+                # D-512 (aendert D-499): the dialog BPM lives in the waveform area (testid
+                # song-detail-waveform-bpm), not in a separate "BPM: ..." line anymore
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-bpm']"), "D-512: the separate BPM line must be gone"
+                bpm_badge = driver.execute_script(
+                    "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
+                    "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-bpm']\") : null;"
+                    "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
+                )
+                assert bpm_badge and bpm_badge["display"] != "none", f"D-512: dialog waveform BPM badge on desktop: {bpm_badge}"
+                assert "86" in bpm_badge["text"], f"D-499: t2 i%7 pattern -> ~86 BPM: {bpm_badge}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
                 time.sleep(0.5)
                 driver.set_window_size(390, 844)
@@ -3657,10 +3664,64 @@ def main() -> int:
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
                     "return el ? getComputedStyle(el).display : null;"
                 )
-                assert disp == "none", f"D-499: mobile viewport must hide the waveform BPM badge: {disp}"
+                assert disp == "none", f"D-499: mobile viewport must hide the queue-card waveform BPM badge: {disp}"
+                # D-512: in the dialog the waveform BPM badge stays visible on mobile
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                time.sleep(1.2)
+                bpm_badge_m = driver.execute_script(
+                    "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
+                    "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-bpm']\") : null;"
+                    "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
+                )
+                assert bpm_badge_m and bpm_badge_m["display"] != "none" and "86" in bpm_badge_m["text"], f"D-512: dialog waveform BPM badge must be visible on mobile too: {bpm_badge_m}"
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
                 driver.set_window_size(1280, 2000)
 
             check("d499-bpm-badge-desktop-dialog-mobile-hidden", c_d499_bpm_badge_desktop_dialog_mobile_hidden)
+
+            def c_d512_queue_card_fixed_height_on_current_toggle():
+                # D-512a: the queue card has a fixed height that covers the bold current song -
+                # offsetHeight must be identical before/after the isCurrent transition and
+                # the content must not be clipped (scrollHeight <= clientHeight)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                driver.get(daemon_url)
+                time.sleep(1.5)
+
+                def card_metrics():
+                    return driver.execute_script(
+                        "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                        "return li ? {h: li.offsetHeight, sh: li.scrollHeight, ch: li.clientHeight, current: li.className.includes('font-semibold')} : null;"
+                    )
+
+                m1 = card_metrics()
+                assert m1 and not m1["current"], f"D-512 seed: row 1 must not be current yet: {m1}"
+                h1 = m1["h"]
+                # make row 1 the current song (it already is the reported song - force the
+                # highlight via a fresh report with a changed position to retrigger)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 9000})
+                deadline = time.time() + 8
+                m2 = m1
+                while time.time() < deadline:
+                    m2 = card_metrics()
+                    if m2 and m2["current"]:
+                        break
+                    time.sleep(0.25)
+                assert m2 and m2["current"], f"D-512: row 1 must become current: {m2}"
+                assert m2["h"] == h1, f"D-512: card height changed on isCurrent toggle: {h1} -> {m2['h']}"
+                assert m2["sh"] <= m2["ch"], f"D-512: card content clipped (bold current song must fit): scrollHeight {m2['sh']} > clientHeight {m2['ch']}"
+                # and back: song change to t2 -> row 1 loses the highlight, height identical
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
+                deadline = time.time() + 8
+                m3 = m2
+                while time.time() < deadline:
+                    m3 = card_metrics()
+                    if m3 and not m3["current"]:
+                        break
+                    time.sleep(0.25)
+                assert m3 and not m3["current"] and m3["h"] == h1, f"D-512: height must stay identical after losing current: {h1} vs {m3}"
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d512-queue-card-fixed-height", c_d512_queue_card_fixed_height_on_current_toggle)
 
             def c_d486_waveform_after_song_change_without_reload():
                 # D-486: load while t1 is the current song with a growing recording (live
