@@ -109,6 +109,13 @@ export function PlaylistAdmin() {
     mutationFn: (id: number) => api.post(`/api/admin/playlist/songs/${id}/waveform/invalidate`, {}),
     onError: (e: any) => setMessage(e.message),
   });
+  // D-495: invalidate ALL stored waveforms of the active event (daemon mode only)
+  const [wfAllMessage, setWfAllMessage] = useState<string | null>(null);
+  const invalidateAllWaveforms = useMutation({
+    mutationFn: () => api.post("/api/admin/playlist/waveforms/invalidate", {}),
+    onSuccess: (data: any) => setWfAllMessage(`Waveforms zur Neuaufzeichnung markiert (${data?.invalidated ?? 0}).`),
+    onError: (e: any) => setMessage(e.message),
+  });
   // MOD-399 (D-089): manual shuffle + auto-shuffle toggle
   const shuffle = useMutation({
     mutationFn: () => api.post("/api/admin/playlist/shuffle", {}),
@@ -320,15 +327,24 @@ export function PlaylistAdmin() {
         {/* block 9: heading row with the sync button right-aligned (only with playlist.sync) */}
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-lg font-semibold">Songs</h2>
-          {/* D-489 (aendert block 9): sync as 32x32 IconBtn with tooltip, symbol distinct
-              from the waveform re-record ⟳; the canSync permission gate stays */}
-          {canSync && (
-            <IconBtn testId="sync-playlist" title="Synchronisieren" onClick={() => syncNow.mutate()} disabled={syncNow.isPending}>
-              ⇄
-            </IconBtn>
-          )}
+          <div className="flex items-center gap-2">
+            {/* D-495: invalidate all waveforms - only in daemon mode, left of the sync button */}
+            {p?.waveform_source === "daemon" && (
+              <Button variant="ghost" onClick={() => invalidateAllWaveforms.mutate()} disabled={invalidateAllWaveforms.isPending} testId="invalidate-all-waveforms">
+                Waveforms invalidieren
+              </Button>
+            )}
+            {/* D-489 (aendert block 9): sync as 32x32 IconBtn with tooltip, symbol distinct
+                from the waveform re-record ⟳; the canSync permission gate stays */}
+            {canSync && (
+              <IconBtn testId="sync-playlist" title="Synchronisieren" onClick={() => syncNow.mutate()} disabled={syncNow.isPending}>
+                ⇄
+              </IconBtn>
+            )}
+          </div>
         </div>
         {syncMessage && <div className="mb-2 text-sm text-amber-400" data-testid="sync-message">{syncMessage}</div>}
+        {wfAllMessage && <div className="mb-2 text-sm text-amber-400" data-testid="invalidate-all-waveforms-message">{wfAllMessage}</div>}
         {/* D-104: the override comment sits directly under the heading, above the table and the mobile card list, full width */}
         <Input className="mb-2 w-full max-w-full" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
         {isMobile ? (

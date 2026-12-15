@@ -3487,6 +3487,48 @@ def main() -> int:
 
             check("d487-waveform-reset-hidden-off", c_d487_waveform_reset_button_hidden_in_off_mode)
 
+            def c_d495_invalidate_all_hidden_off():
+                # D-495: still on off_url (logged in as admin) - the button must not render
+                # outside daemon mode
+                time.sleep(0.5)
+                n = driver.execute_script("return document.querySelectorAll(\"[data-testid='invalidate-all-waveforms']\").length;")
+                assert n == 0, f"D-495: mode off must not render the invalidate-all button: {n}"
+
+            check("d495-invalidate-all-hidden-off", c_d495_invalidate_all_hidden_off)
+
+            def c_d495_invalidate_all_daemon():
+                # D-495: daemon mode - button visible, click invalidates every recording row
+                driver.get(daemon_url)  # still logged in as admin on this origin (d487 check)
+                time.sleep(1.2)
+                _wait_for("nav-admin").click()
+                _wait_for("tab-playlist").click()
+                _wait_for("song-row-1")
+                btn = _wait_for("invalidate-all-waveforms")
+                assert btn.text == "Waveforms invalidieren", f"D-495: button text: {btn.text!r}"
+                btn.click()
+                from sqlalchemy import select as _select
+
+                deadline = time.time() + 6
+                n = -1
+                while time.time() < deadline:
+                    holder = {}
+
+                    def _fn(db, holder=holder):
+                        holder["n"] = len(db.execute(_select(TrackWaveformRecording).where(
+                            TrackWaveformRecording.event_id == 1, TrackWaveformRecording.status == "invalidated"
+                        )).scalars().all())
+
+                    _with_db(daemon_db, _fn)
+                    n = holder.get("n", -1)
+                    if n == 3:  # t1 (already invalidated by d487) + t2 + t3
+                        break
+                    time.sleep(0.3)
+                assert n == 3, f"D-495: all 3 recording rows must be invalidated: {n}"
+                msg = _wait_for("invalidate-all-waveforms-message", timeout=5)
+                assert "Neuaufzeichnung" in msg.text, f"D-495: success message: {msg.text!r}"
+
+            check("d495-invalidate-all-daemon", c_d495_invalidate_all_daemon)
+
             def c_d470_off_renders_no_waveform():
                 driver.get(off_url)
                 time.sleep(1.5)

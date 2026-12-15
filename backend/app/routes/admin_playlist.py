@@ -239,6 +239,25 @@ async def unassign(song_id: int, db: Session = Depends(get_db), actor: User = De
     return {"ok": True}
 
 
+@router.post("/waveforms/invalidate")
+async def invalidate_all_waveforms(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """D-495: invalidate ALL stored daemon waveforms of the active event (re-record on
+    the next play of each song). Idempotent; response {"ok": true, "invalidated": n}."""
+    from ..services import audit, waveform_recording
+
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    n = waveform_recording.invalidate_all(db, event.id)
+    audit.log_action(
+        db, "waveform_invalidate",
+        {"event_id": event.id, "scope": "all", "invalidated": n},
+        actor_user_id=actor.id,
+    )
+    db.commit()
+    return {"ok": True, "invalidated": n}
+
+
 @router.post("/songs/{song_id}/waveform/invalidate")
 async def invalidate_song_waveform(song_id: int, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
     """D-487: mark the song's stored daemon waveform (active event) for re-recording -

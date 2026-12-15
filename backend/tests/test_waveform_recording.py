@@ -609,3 +609,42 @@ def test_d493_heartbeat_record_request_carries_missing_blocks(db, event, song, d
     res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}, samples=[[500, [0.7, 0.7]]]), db=db, x_device_token="tok")
     assert 500 not in res["waveform_record_requested"]["missing_blocks"]
     assert res["waveform_record_requested"]["missing_blocks"] == [i for i in range(500, 601) if i != 500]
+
+
+# --- D-495: invalidate ALL waveforms of the active event ---
+
+
+def test_d495_invalidate_all_marks_every_row_and_audits(db, event, song):
+    import asyncio
+
+    from app.models import AuditLog
+    from app.routes import admin_playlist as ap
+    from sqlalchemy import select as _select
+
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2)
+    db.add(other)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]]])
+    wr.merge_samples(db, event.id, "trk-other", 8000, [[0, [0.4, 0.4]]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    res = asyncio.run(ap.invalidate_all_waveforms(db=db, actor=_actor(db)))
+    assert res == {"ok": True, "invalidated": 2}
+    db.commit()
+    assert wr.get_recording(db, event.id, "trk-rec").status == "invalidated"
+    assert wr.get_recording(db, event.id, "trk-other").status == "invalidated"
+    entries = db.execute(_select(AuditLog).where(AuditLog.action == "waveform_invalidate")).scalars().all()
+    assert any(json.loads(e.payload_json).get("scope") == "all" and json.loads(e.payload_json).get("invalidated") == 2 for e in entries)
+    # idempotent: second call flips nothing
+    assert asyncio.run(ap.invalidate_all_waveforms(db=db, actor=_actor(db))) == {"ok": True, "invalidated": 0}
+
+
+def test_d495_invalidate_all_endpoint_permission(api_client):
+    c, db, event, song = api_client
+    r = c.post("/api/auth/login", json={"username": "plain", "password": "user-password-123"})
+    assert r.status_code == 200
+    assert c.post("/api/admin/playlist/waveforms/invalidate").status_code == 403
+    r = c.post("/api/auth/login", json={"username": "adm", "password": "admin-password-123"})
+    assert r.status_code == 200
+    r = c.post("/api/admin/playlist/waveforms/invalidate")
+    assert r.status_code == 200 and r.json() == {"ok": True, "invalidated": 0}  # no rows yet

@@ -243,6 +243,21 @@ def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str
     return out
 
 
+def invalidate_all(db: Session, event_id: int, now: datetime | None = None) -> int:
+    """D-495: mark every recording row of the event as "invalidated" (re-record on the
+    next play); returns the number of rows flipped. Values stay stored and served."""
+    now = now or _now()
+    rows = db.execute(select(TrackWaveformRecording).where(TrackWaveformRecording.event_id == event_id)).scalars().all()
+    n = 0
+    for row in rows:
+        if row.status != "invalidated":
+            row.status = "invalidated"
+            row.updated_at = to_iso(now)
+            n += 1
+    db.flush()
+    return n
+
+
 def delete_event_recordings(db: Session, event_id: int) -> int:
     """Cleanup hook: drop the event-scoped recording rows when an event ends."""
     rows = db.execute(select(TrackWaveformRecording).where(TrackWaveformRecording.event_id == event_id)).scalars().all()
