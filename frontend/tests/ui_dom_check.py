@@ -3436,7 +3436,7 @@ def main() -> int:
                 assert stats["n"] == 3000, f"D-504: 1500 raw blocks (300..1799) x 2 halves = 3000 bars expected after reload: {stats}"
                 assert stats["vb"] == "0 0 1800 100", f"D-504: viewBox stays ceil(180000/100) = 1800 raw blocks: {stats}"
                 assert abs(stats["firstX"] - 300.04) < 0.01, f"D-481/D-504/D-520: first bar must sit at raw block x=300 plus half gap (300.04), got {stats['firstX']}"
-                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)  # pulse every 7 blocks -> ~86 BPM (D-505)  # restore
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)  # restore (BPM is daemon-reported, D-519)
 
             check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
 
@@ -3775,7 +3775,7 @@ def main() -> int:
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
                 )
                 assert badge and badge["display"] != "none", f"D-499: desktop must show the waveform BPM badge: {badge}"
-                # D-511: estimator output within +-3 BPM of the 120 BPM fixture pattern
+                # D-519: daemon-reported BPM stored on the recording row (exact value)
                 assert badge["text"].split()[0] == "120", f"D-519: t1 daemon-reported 120 BPM: {badge}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
                 time.sleep(1.2)
