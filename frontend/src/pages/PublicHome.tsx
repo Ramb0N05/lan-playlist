@@ -69,11 +69,6 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // D-470: in mode "off" no waveform fetch happens at all
   const waveformMode = status.data?.waveform_source ?? "api";
   const waveforms = useWaveforms(status.data?.queue?.map((q) => q.spotify_track_id) ?? [], waveformMode !== "off");
-  // D-473: daemon mode without an online/loopback-capable daemon -> placeholder + hint
-  const waveformHint =
-    waveformMode === "daemon" && status.data?.waveform_capture_available === false
-      ? "Keine Waveform verfügbar – Daemon offline oder kein Loopback-Zugriff"
-      : null;
   const [copied, setCopied] = useState(false);
   // D-446/D-458: song detail dialog (queue covers + large current cover open it)
   const [detail, setDetail] = useState<SongDetail | null>(null);
@@ -318,7 +313,6 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
                   waveformViewBoxWidth={wf?.viewBoxWidth}
-                  waveformHint={wf?.values ? null : waveformHint}
                   trailing={
                     q.privileged ? (
                       <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>

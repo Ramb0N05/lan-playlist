@@ -6,44 +6,47 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
 
-// D-453: flat placeholder wave (mid-height) when no waveform data exists yet
-const PLACEHOLDER_WAVE = 50;
-
 // Subtle waveform as a background over the whole card area (inset-0, behind the text,
-// low opacity - readability of the text is preserved). With data: one bar per value;
-// without data: one flat placeholder bar. D-473: viewBoxWidth is 300 for api
-// buckets, the song duration in seconds for daemon bars (bar i = second i); the
-// bars carry a height transition so a growing daemon wave visibly grows with the song.
+// low opacity - readability of the text is preserved). D-485: without data nothing
+// is rendered at all (no placeholder - the card looks exactly like mode "off"); with data
+// the upper card half (y 0..50) shows the left channel, the lower half (50..100) the
+// right channel, both over exactly the same bucket indices (synchronized, no offset).
+// viewBoxWidth is 300 for api buckets, ceil(durationMs / 500) display buckets for
+// daemon mode (D-485); newly appearing bars grow in via the waveform-bar-in keyframe,
+// bars with an unchanged value do not re-animate (stable keys), and the height/y
+// transition smooths growing bars between status polls.
 function WaveformBackground({
   buckets,
   testId,
   viewBoxWidth = 300,
-  hint,
 }: {
-  buckets?: (number | null)[] | null;
+  buckets?: ([number, number] | null)[] | null;
   testId: string;
   viewBoxWidth?: number;
-  hint?: string | null;
 }) {
   const values = buckets && buckets.length ? buckets : null;
+  if (!values) return null; // D-485: no data -> no placeholder, render nothing
   return (
     <span
       aria-hidden="true"
       data-testid={testId}
-      title={hint ?? undefined}
-      className={`pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-25 ${values ? "waveform-active" : "waveform-placeholder"}`}
+      className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-25"
     >
       <svg viewBox={`0 0 ${viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
-        {values
-          ? // D-461: buckets are 0..255 but the viewBox is 100 high - map to 0..100
-            // (y = 100 - v*100/255, height = max(0.5, v*100/255)) so values >= 100 no
-            // longer fill the whole card height and the wave stays a wave
-            values.map((v, i) => {
-              if (v === null || v === undefined) return null; // D-473: unconfirmed second (gap) renders no bar
-              const h = Math.max(0.5, (v * 100) / 255);
-              return <rect key={i} className="waveform-bar" x={i} y={100 - h} width={1} height={h} fill="currentColor" />;
-            })
-          : <rect x={0} y={100 - PLACEHOLDER_WAVE} width={viewBoxWidth} height={PLACEHOLDER_WAVE} fill="currentColor" />}
+        {values.map((v, i) => {
+          if (v === null || v === undefined) return null; // D-481: gap renders no bar
+          // D-461/D-485: values are 0..255, each half is 50 high - map to 0..50
+          // (h = max(0.5, v*50/255)); top half anchored at the midline growing up
+          // (y = 50 - h), bottom half anchored at the midline growing down (y = 50)
+          const hl = Math.max(0.5, (v[0] * 50) / 255);
+          const hr = Math.max(0.5, (v[1] * 50) / 255);
+          return (
+            <g key={i}>
+              <rect className="waveform-bar waveform-bar-top" x={i} y={50 - hl} width={1} height={hl} fill="currentColor" />
+              <rect className="waveform-bar waveform-bar-bottom" x={i} y={50} width={1} height={hr} fill="currentColor" />
+            </g>
+          );
+        })}
       </svg>
     </span>
   );
@@ -126,7 +129,6 @@ export function QueueSongCard({
   onCoverClick,
   waveform,
   waveformViewBoxWidth,
-  waveformHint,
   showWaveform = true,
 }: {
   item: QueueSongItem;
@@ -137,10 +139,9 @@ export function QueueSongCard({
   actions?: ReactNode; // optional action area at the end of the row (e.g. Entfernen)
   testIds: QueueSongTestIds;
   onCoverClick?: (item: QueueSongItem) => void; // D-446: cover opens the song detail dialog (public home only)
-  waveform?: (number | null)[] | null; // D-453: buckets for the background waveform (undefined -> placeholder)
-  waveformViewBoxWidth?: number; // D-473: viewBox width (300 api buckets, song seconds in daemon mode)
-  waveformHint?: string | null; // D-473: title hint on the placeholder (daemon mode without loopback/online daemon)
-  showWaveform?: boolean; // D-470: false in mode "off" - neither wave nor placeholder is rendered
+  waveform?: ([number, number] | null)[] | null; // D-453/D-485: stereo display buckets for the background waveform (null -> nothing rendered)
+  waveformViewBoxWidth?: number; // D-485: viewBox width (300 api buckets, ceil(durationMs/500) daemon display buckets)
+  showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -153,9 +154,10 @@ export function QueueSongCard({
       }`}
     >
       {/* D-453: waveform as a dezent background over the whole card, behind all content;
-          D-470: in mode "off" nothing waveform-related is rendered at all */}
+          D-470: in mode "off" nothing waveform-related is rendered at all; D-485:
+          without data the component renders nothing (no placeholder) */}
       {showWaveform && (
-        <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} viewBoxWidth={waveformViewBoxWidth ?? 300} hint={waveformHint} />
+        <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} viewBoxWidth={waveformViewBoxWidth ?? 300} />
       )}
       {isCurrent && (
         <span

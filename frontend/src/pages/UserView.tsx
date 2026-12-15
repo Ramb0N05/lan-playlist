@@ -29,11 +29,6 @@ export function UserView() {
   // D-453: batched waveform request for all own songs; D-470: no fetch in mode "off"
   const waveformMode = status.data?.waveform_source ?? "api";
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
-  // D-473: daemon mode without an online/loopback-capable daemon -> placeholder + hint
-  const waveformHint =
-    waveformMode === "daemon" && status.data?.waveform_capture_available === false
-      ? "Keine Waveform verfügbar – Daemon offline oder kein Loopback-Zugriff"
-      : null;
   const progressMs = useSmoothProgress(status.data?.current ?? null);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
   useEffect(() => {
@@ -233,7 +228,6 @@ export function UserView() {
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
                   waveformViewBoxWidth={wf?.viewBoxWidth}
-                  waveformHint={wf?.values ? null : waveformHint}
                   onCoverClick={() => openDetail(s)}
                   actions={
                     s.removable ? (

@@ -1,18 +1,30 @@
 // D-453: batched waveform fetch - one request for all track ids of the visible cards,
 // long staleTime (waveforms are effectively immutable per track).
 // D-470: in mode "off" no waveform fetch happens at all.
+// D-484: daemon-mode values are [l, r] stereo pairs on a 100 ms grid (api mode keeps
+// its 300 plain 0..255 buckets). D-485: display merges the 100 ms blocks into
+// WAVEFORM_DISPLAY_BUCKET_MS display buckets (max of the blocks per channel).
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
 
 const WAVEFORM_STALE_TIME_MS = 30 * 60_000;
 
+// D-485: the 100 ms capture blocks are merged into 500 ms display buckets
+export const WAVEFORM_DISPLAY_BUCKET_MS = 500;
+// capture grid of the daemon recording (D-484)
+export const WAVEFORM_BLOCK_MS = 100;
+
+export type WavePair = [number, number];
+// api mode: plain 0..255 bucket; daemon mode: [l, r] RMS pair 0..1; null = gap (D-481)
+type RawWaveValue = number | WavePair | null;
+
 export function useWaveforms(ids: (string | null | undefined)[], enabled = true) {
   const unique = Array.from(new Set(ids.filter((x): x is string => !!x))).sort();
-  return useQuery<Record<string, (number | null)[]>>({
+  return useQuery<Record<string, RawWaveValue[]>>({
     queryKey: ["waveforms", ...unique],
     queryFn: async () => {
-      const res = await api.get<{ waveforms: Record<string, (number | null)[]> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
+      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
       return res.waveforms ?? {};
     },
     staleTime: WAVEFORM_STALE_TIME_MS,
@@ -20,54 +32,72 @@ export function useWaveforms(ids: (string | null | undefined)[], enabled = true)
   });
 }
 
-// D-473: scale raw daemon values (RMS 0..1) against the current maximum to 0..255,
-// so the wave does not jump while it grows (api-mode buckets are already 0..255).
-// D-481: null entries (seconds before a partial recording started) stay null and
-// render as gaps - the wave keeps its original offset instead of sliding to bar 0
-export function normalizeWaveValues(values: (number | null)[]): (number | null)[] {
+function normalizeChannel(values: (number | null)[]): (number | null)[] {
+  // D-473: scale raw values against the channel maximum to 0..255 so the wave does not
+  // jump while it grows (api-mode buckets are already 0..255). D-481: null stays null.
   const max = values.reduce<number>((m, v) => Math.max(m, v ?? 0), 0);
   if (max <= 0) return values.map((v) => (v === null ? null : 0));
   return values.map((v) => (v === null ? null : Math.round((v / max) * 255)));
 }
 
-export interface CardWaveform {
-  values: (number | null)[] | null; // sparse: array index = second (daemon) or bucket (api)
-  viewBoxWidth: number; // 300 for api buckets, song duration in seconds for daemon
+// D-484/D-485: normalize per channel to 0..255 and upmix api-mode mono buckets to
+// [v, v], so every card waveform is a stereo pair list ([l, r] | null)
+export function normalizeWaveValues(values: RawWaveValue[]): (WavePair | null)[] {
+  const l = normalizeChannel(values.map((v) => (Array.isArray(v) ? v[0] : v)));
+  const r = normalizeChannel(values.map((v) => (Array.isArray(v) ? v[1] : v)));
+  return values.map((_, i) => (l[i] === null ? null : [l[i] as number, r[i] as number]));
 }
 
-// D-470/D-473: pick the waveform of one song card per the configured source mode
+// D-485: merge the source blocks into display buckets - per channel the maximum of
+// the blocks in the bucket; a bucket with only null entries stays a gap (D-481)
+export function bucketWaveValues(values: (WavePair | null)[], sourceMs: number, bucketMs: number = WAVEFORM_DISPLAY_BUCKET_MS): (WavePair | null)[] {
+  if (!values.length || bucketMs <= sourceMs) return values;
+  const per = Math.max(1, Math.round(bucketMs / sourceMs));
+  const out: (WavePair | null)[] = [];
+  for (let b = 0; b * per < values.length; b++) {
+    const slice = values.slice(b * per, (b + 1) * per);
+    const present = slice.filter((v): v is WavePair => v !== null);
+    if (!present.length) {
+      out.push(null);
+      continue;
+    }
+    out.push([Math.max(...present.map((p) => p[0])), Math.max(...present.map((p) => p[1]))]);
+  }
+  return out;
+}
+
+export interface CardWaveform {
+  values: (WavePair | null)[] | null; // sparse display buckets; null = no data (renders nothing, D-485)
+  viewBoxWidth: number; // ceil(durationMs / 500) daemon display buckets, 300 for api buckets
+}
+
+// D-470/D-473/D-485: pick the waveform of one song card per the configured source mode
 // (disjunct decision tree). Returns null in mode "off" (nothing is rendered at all).
 export function cardWaveform(
   mode: "off" | "api" | "daemon" | undefined,
   trackId: string,
   durationMs: number,
-  waveforms: Record<string, (number | null)[]> | undefined,
+  waveforms: Record<string, RawWaveValue[]> | undefined,
   current: PublicStatus["current"],
 ): CardWaveform | null {
   if (mode === "off") return null;
-  const durationS = Math.max(1, Math.round(durationMs / 1000));
   if (mode === "daemon") {
-    // growing: only the confirmed seconds of the current song, live from the status poll
+    // D-485: viewBox width = display buckets over the song duration
+    const viewBoxWidth = Math.max(1, Math.ceil(durationMs / WAVEFORM_DISPLAY_BUCKET_MS));
+    // growing: only the confirmed 100 ms blocks of the current song, live from the status poll
     const live = current && current.spotify_track_id === trackId ? current.waveform_live : undefined;
     if (live && Object.keys(live).length > 0) {
       const idxs = Object.keys(live).map(Number).sort((a, b) => a - b);
-      const sparse: (number | null)[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
-      for (const k of idxs) {
-        const v = live[String(k)];
-        // D-484: live values are [l, r] pairs; D-485 reworks the stereo rendering - until
-        // then the louder channel stands in for the bar
-        sparse[k] = Array.isArray(v) ? Math.max(v[0], v[1]) : v;
-      }
-      const present = sparse.filter((v): v is number => v !== null);
-      const max = Math.max(...present);
-      const scaled = sparse.map((v) => (v === null ? null : max <= 0 ? 0 : Math.round((v / max) * 255)));
-      return { values: scaled, viewBoxWidth: durationS };
+      const sparse: RawWaveValue[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
+      for (const k of idxs) sparse[k] = live[String(k)];
+      return { values: bucketWaveValues(normalizeWaveValues(sparse), WAVEFORM_BLOCK_MS), viewBoxWidth };
     }
-    // complete/partial recordings come via the batched waveforms endpoint (per-second values)
+    // complete/partial recordings come via the batched waveforms endpoint (100 ms stereo blocks)
     const rec = waveforms?.[trackId];
-    if (rec && rec.length) return { values: normalizeWaveValues(rec), viewBoxWidth: durationS };
-    return { values: null, viewBoxWidth: durationS };
+    if (rec && rec.length) return { values: bucketWaveValues(normalizeWaveValues(rec), WAVEFORM_BLOCK_MS), viewBoxWidth };
+    return { values: null, viewBoxWidth };
   }
-  // api mode: unchanged D-453 path (300 buckets 0..255)
-  return { values: waveforms?.[trackId] ?? null, viewBoxWidth: 300 };
+  // api mode: unchanged D-453 path (300 buckets 0..255, upmixed to both halves, no bucketing)
+  const api = waveforms?.[trackId] ?? null;
+  return { values: api ? normalizeWaveValues(api) : null, viewBoxWidth: 300 };
 }

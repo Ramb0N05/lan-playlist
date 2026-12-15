@@ -156,6 +156,8 @@ Song cards can show a waveform background. The source is configured via `WAVEFOR
 
 `/api/public/status` reports the active mode as `waveform_source`. In `daemon` mode a growing recording appears live on the current song's card via the 2 s status poll (`waveform_live` carries `[l, r]` pairs per 100 ms slot, D-483/D-484/D-473); finished recordings (complete/partial) are served as 100 ms stereo values via `GET /api/public/waveforms`, and a partial recording that started mid-song keeps its original offset - the slots before the first recorded one are null gaps, so the wave does not slide to the card start after a reload (D-481). Legacy 1 s mono recordings (pre-D-484) are upsampled 10x on read, so they keep displaying unchanged.
 
+Card rendering (D-485): the upper card half shows the left channel, the lower half the right channel over the same bucket indices (synchronized stereo halves, each mapped to 0..50 of the 100-high viewBox). The 100 ms capture blocks are merged into 500 ms display buckets (per-channel maximum of the 5 blocks, `WAVEFORM_DISPLAY_BUCKET_MS`); the api mode keeps its 300 buckets upmixed to both halves. Newly appearing bars grow in over 300 ms (`waveform-bar-in` keyframe, anchored at the card midline), growing bars are smoothed by the height/y transition; without data the card renders no waveform at all - identical to mode `off` (no placeholder wave, no hint).
+
 ## Backup
 
 SQLite only (NFR-003): stop the container and copy the volume file:

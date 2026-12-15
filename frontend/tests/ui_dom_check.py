@@ -1257,7 +1257,8 @@ def main() -> int:
 
         check("d446-song-detail-dialog", c_d446_song_detail_dialog)
 
-        # --- D-453: waveform background on queue cards (active with data, placeholder without) ---
+        # --- D-453/D-485: waveform background on queue cards (stereo halves with data,
+        #     nothing at all without data - no placeholder anymore) ---
         def c_d453_waveforms():
             driver.get(BACKEND_URL)
             time.sleep(1.5)
@@ -1270,26 +1271,33 @@ def main() -> int:
                 " z: el ? getComputedStyle(el).zIndex : null, pos: el ? getComputedStyle(el).position : null};"
             )
             assert w1["cls"] and "waveform-active" in w1["cls"], f"D-453: t1 must render the real waveform: {w1}"
-            assert w1["rects"] == 300, f"D-453: 300 bucket bars expected: {w1}"
-            # D-461 geometry: the seeded buckets vary, so the bars must have differing
-            # heights within the 0..100 viewBox (y = 100 - h, height = h, h <= 100) -
-            # values >= 100 must no longer fill the full card height
+            # D-485: 300 api buckets, each rendered as two bars (left half top, right half bottom)
+            assert w1["rects"] == 600, f"D-485: 300 buckets x 2 channel halves = 600 bars expected: {w1}"
+            # D-461/D-485 geometry: the seeded buckets vary, so the bars must have differing
+            # heights within their 50-high half (top: y + height = 50, bottom: y = 50,
+            # height <= 50) - values >= 100 must not fill the whole card height anymore
             wgeo = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
                 "const rects = Array.from(el.querySelectorAll('rect'));"
                 "return {heights: rects.map((r) => Number(r.getAttribute('height'))),"
-                " ys: rects.map((r) => Number(r.getAttribute('y')))};"
+                " ys: rects.map((r) => Number(r.getAttribute('y'))),"
+                " cls: rects.map((r) => r.getAttribute('class'))};"
             )
             hs = wgeo["heights"]
             assert len(set(hs)) > 50, f"D-461: bars must have varying heights (wave, not a filled area): {len(set(hs))} distinct"
-            assert max(hs) <= 100.0001, f"D-461: bar height must stay within the 100-high viewBox: {max(hs)}"
-            assert all(abs(y + h - 100) < 0.001 for y, h in zip(wgeo["ys"], hs)), "D-461: y + height must equal 100 for every bar"
+            assert max(hs) <= 50.0001, f"D-485: bar height must stay within its 50-high half: {max(hs)}"
+            for y, h, c in zip(wgeo["ys"], hs, wgeo["cls"]):
+                if "waveform-bar-top" in c:
+                    assert abs(y + h - 50) < 0.001, f"D-485: top bar must end at the midline (y+height=50): {y}+{h}"
+                else:
+                    assert abs(y - 50) < 0.001, f"D-485: bottom bar must start at the midline (y=50): {y}"
             assert w1["pos"] == "absolute" and w1["z"] == "0", f"D-453: waveform must be an absolute background layer: {w1}"
+            # D-485: without data nothing is rendered at all (no placeholder bar, no element)
             w2 = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
-                "return {cls: el ? el.className : null, rects: el ? el.querySelectorAll('rect').length : 0};"
+                "return {present: !!el, rects: el ? el.querySelectorAll('rect').length : 0};"
             )
-            assert w2["cls"] and "waveform-placeholder" in w2["cls"] and "waveform-active" not in w2["cls"], f"D-453: t2 must render the flat placeholder: {w2}"
+            assert w2["present"] is False, f"D-485: t2 without data must render no waveform element: {w2}"
             # readability: the text column stays above the waveform background
             ztxt = driver.execute_script(
                 "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
@@ -3075,13 +3083,16 @@ def main() -> int:
 
         check("e8-dropdown-labels", c_e8_dropdown_labels)
 
-        # --- D-470/D-472/D-473: daemon mode - complete + growing waveform, live growth over
-        #     two status polls, playhead on the last bar; and mode "off" renders nothing ---
+        # --- D-470/D-472/D-473/D-484/D-485: daemon mode - complete + growing waveform (100 ms
+        #     stereo blocks merged to 500 ms display buckets, two bars per bucket), live growth
+        #     over two status polls, playhead on the last bar; and mode "off" renders nothing ---
         daemon_db = "ui-test-daemon.db"
         seed(SHOTS.parent / daemon_db)
-        # t1 (current, 200 s): growing recording with 8 confirmed seconds; t2 (180 s): complete
-        set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(8)}, "growing", 200000)
-        set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(180)}, "complete", 180000)
+        # D-484: seeded rows are on the 100 ms grid (block_ms=100); t1 (current, 200 s) growing
+        # with 8 confirmed seconds = 80 blocks -> 16 display buckets -> 32 bars;
+        # t2 (180 s) complete = 1800 blocks -> 360 buckets -> 720 bars
+        set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
+        set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)
         set_device_report(daemon_db, {"loopback_available": True}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
         daemon_proc = start_backend(port=8124, db_name=daemon_db, extra_env={"WAVEFORM_SOURCE": "daemon"})
         daemon_url = "http://127.0.0.1:8124"
@@ -3106,16 +3117,18 @@ def main() -> int:
                 )
 
             def c_d473_daemon_complete_and_growing():
-                # t2 has a complete daemon recording -> fully rendered immediately (180 bars)
+                # t2 has a complete daemon recording -> fully rendered immediately
+                # (1800 blocks -> 360 display buckets -> 720 bars, two per bucket)
                 w2 = _wave_stats(driver, daemon_url, "queue-item-2-waveform")
                 assert w2["cls"] and "waveform-active" in w2["cls"], f"D-472: complete recording must render active: {w2}"
-                assert w2["n"] == 180, f"D-472: 180 per-second bars expected for t2: {w2}"
-                assert w2["vb"] == "0 0 180 100", f"D-473: viewBox width = song seconds: {w2}"
-                # t1 is the current song with a growing recording -> only the 8 confirmed seconds
+                assert w2["n"] == 720, f"D-485: 360 buckets x 2 channel halves = 720 bars expected for t2: {w2}"
+                assert w2["vb"] == "0 0 360 100", f"D-485: viewBox width = ceil(180000/500) = 360 display buckets: {w2}"
+                # t1 is the current song with a growing recording -> only the 80 confirmed blocks
+                # (8 s) via the live override -> 16 buckets -> 32 bars
                 w1 = _wave_stats(driver, daemon_url, "queue-item-1-waveform")
-                assert w1["cls"] and "waveform-active" in w1["cls"], f"D-472: growing recording must render the confirmed seconds: {w1}"
-                assert w1["n"] == 8, f"D-473: growing renders only the 8 confirmed seconds: {w1}"
-                assert w1["vb"] == "0 0 200 100", f"D-473: viewBox width = duration seconds: {w1}"
+                assert w1["cls"] and "waveform-active" in w1["cls"], f"D-472: growing recording must render the confirmed blocks: {w1}"
+                assert w1["n"] == 32, f"D-485: growing renders the 8 confirmed seconds as 16 buckets x 2 = 32 bars: {w1}"
+                assert w1["vb"] == "0 0 400 100", f"D-485: viewBox width = ceil(200000/500) = 400 display buckets: {w1}"
 
             check("d473-daemon-complete-growing", c_d473_daemon_complete_and_growing)
 
@@ -3125,18 +3138,19 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
                     time.sleep(0.25)
                 n0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
-                assert n0 == 8, f"D-473: first poll shows 8 bars: {n0}"
-                # second poll: 5 more confirmed seconds (13 total) and the playhead advanced to 13 s
-                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(13)}, "growing", 200000)
+                assert n0 == 32, f"D-485: first poll shows 16 buckets x 2 = 32 bars: {n0}"
+                # second poll: 5 more confirmed seconds (13 s = 130 blocks -> 26 buckets -> 52 bars)
+                # and the playhead advanced to 13 s
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"position_ms": 13000})
                 deadline = time.time() + 9  # status poll is 2 s (D-483)
                 n1 = n0
                 while time.time() < deadline:
                     n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
-                    if n1 == 13:
+                    if n1 == 52:
                         break
                     time.sleep(0.5)
-                assert n1 == 13, f"D-473: growing waveform must grow to 13 bars over the next polls: {n1}"
+                assert n1 == 52, f"D-485: growing waveform must grow to 26 buckets x 2 = 52 bars over the next polls: {n1}"
                 # playhead (progress fill) sits on the last rendered bar
                 geo = driver.execute_script(
                     "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
@@ -3155,9 +3169,10 @@ def main() -> int:
             check("d473-growing-two-polls-playhead", c_d473_growing_over_two_polls_and_playhead)
 
             def c_d481_partial_recording_keeps_offset():
-                # D-481: t2's recording now starts at second 30 (partial - daemon started
-                # mid-song); after a reload the wave must begin at bar 30, not slide to bar 0
-                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(30, 180)}, "partial", 180000)
+                # D-481/D-484/D-485: t2's recording now starts at block 300 = second 30 (partial -
+                # daemon started mid-song); after a reload the wave must begin at display
+                # bucket 60 (= block 300 / 5), not slide to bucket 0
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(300, 1800)}, "partial", 180000)
                 driver.get(daemon_url)
                 deadline = time.time() + 8
                 stats = None
@@ -3173,10 +3188,10 @@ def main() -> int:
                         break
                     time.sleep(0.25)
                 assert stats and "waveform-active" in (stats["cls"] or ""), f"D-481: partial recording must render active: {stats}"
-                assert stats["n"] == 150, f"D-481: 150 bars (seconds 30..179) expected after reload: {stats}"
-                assert stats["vb"] == "0 0 180 100", f"D-481: viewBox stays song seconds: {stats}"
-                assert stats["firstX"] == 30, f"D-481: first bar must sit at x=30 (30 leading gaps), got {stats['firstX']}"
-                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(180)}, "complete", 180000)  # restore
+                assert stats["n"] == 600, f"D-485: 300 buckets (blocks 300..1799) x 2 halves = 600 bars expected after reload: {stats}"
+                assert stats["vb"] == "0 0 360 100", f"D-485: viewBox stays ceil(180000/500) = 360 buckets: {stats}"
+                assert stats["firstX"] == 60, f"D-481/D-485: first bar must sit at bucket x=60 (300 leading 100 ms gaps), got {stats['firstX']}"
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)  # restore
 
             check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
 

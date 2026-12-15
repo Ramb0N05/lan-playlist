@@ -152,10 +152,37 @@ body {
   }
 }
 
-/* D-473: a growing daemon waveform gets new bars per 2 s status poll (D-483) - the
-   height/y transition (same 300 ms as the queue wipe) smooths the growth */
+/* D-473/D-485: a growing daemon waveform gets new bars per 2 s status poll (D-483) -
+   the height/y transition (same 300 ms as the queue wipe) smooths the growth of bars
+   whose value increased between polls */
 .waveform-bar {
   transition:
     height 300ms ease-out,
     y 300ms ease-out;
+}
+
+/* D-485: newly appearing bars grow visibly from height 0 to their target (~300 ms
+   ease-out). The bars keep stable React keys, so an unchanged bar does not re-animate;
+   only genuinely new bars mount and run the keyframe. Top-half bars are anchored at
+   the card midline (transform-origin bottom), bottom-half bars at the midline too
+   (transform-origin top), so both halves grow outward from the middle */
+@keyframes waveform-bar-in {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+.waveform-bar-top {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: waveform-bar-in 300ms ease-out;
+}
+
+.waveform-bar-bottom {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: waveform-bar-in 300ms ease-out;
 }
