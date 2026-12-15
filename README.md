@@ -10,7 +10,7 @@ Components:
 - `frontend/` - React/TypeScript SPA (Tailwind, TanStack Query polling, recharts)
 - `daemon/` - small Python daemon running directly on the playback PC (process supervision, OS-level media control, HTTP command listener)
 
-Frontend polling (NFR-004): the public status (`/api/public/status` - Public Home, "Meine Übersicht", nav) is polled every **3 s** (D-482); stats, charts and the admin views poll every 10 s. The song progress itself is interpolated locally per animation frame between polls, so the display stays smooth without extra requests.
+Frontend polling (NFR-004): the public status (`/api/public/status` - Public Home, "Meine Übersicht", nav) is polled every **2 s** (D-483); stats, charts and the admin views poll every 10 s. The song progress itself is interpolated locally per animation frame between polls, so the display stays smooth without extra requests.
 
 LAN-only by design (NFR-001, NFR-002): do not expose the app to the internet, no tunnels, no public host mapping.
 
@@ -153,7 +153,7 @@ Song cards can show a waveform background. The source is configured via `WAVEFOR
 - `daemon`: recorded by the daemon via loopback capture of the default output on the playback PC (D-471..D-473, D-477), transported inside the heartbeat. No Spotify quota needed; requires loopback access: WASAPI loopback on Windows, on Linux `parecord`/`pactl` from `pulseaudio-utils` (or `pipewire-pulse` on PipeWire systems) recording the default sink's monitor. Without loopback access or an offline daemon the cards show a flat placeholder wave plus a hint.
 - `off`: no waveforms at all - the frontend renders neither wave nor placeholder.
 
-`/api/public/status` reports the active mode as `waveform_source`. In `daemon` mode a growing recording appears live on the current song's card via the 3 s status poll (about 3 new bars per poll, smoothed by a 300 ms CSS height transition, D-482/D-473); finished recordings (complete/partial) are served per second via `GET /api/public/waveforms`, and a partial recording that started mid-song keeps its original offset - the seconds before the first recorded one are null gaps, so the wave does not slide to the card start after a reload (D-481).
+`/api/public/status` reports the active mode as `waveform_source`. In `daemon` mode a growing recording appears live on the current song's card via the 2 s status poll (D-483/D-473); finished recordings (complete/partial) are served per second via `GET /api/public/waveforms`, and a partial recording that started mid-song keeps its original offset - the seconds before the first recorded one are null gaps, so the wave does not slide to the card start after a reload (D-481).
 
 ## Backup
 

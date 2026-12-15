@@ -258,7 +258,7 @@ def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     # drain the pipe continuously: uvicorn logs every request, and a full pipe would block
-    # the backend mid-run (with the 3 s status poll, D-482, that happens much sooner)
+    # the backend mid-run (with the 2 s status poll, D-483, that happens much sooner)
     import threading
 
     def _drain():
@@ -314,7 +314,7 @@ def main() -> int:
             driver.save_screenshot(str(SHOTS / f"{name}.png"))
 
         def has(testid: str, timeout: float = 6.0):
-            # wait for presence (D-482: with the 3 s status poll the backend is busier and
+            # wait for presence (D-483: with the 2 s status poll the backend is busier and
             # the initial render after driver.get can take longer than a fixed sleep);
             # absence checks use driver.find_elements(...) directly and stay immediate
             deadline = time.time() + timeout
@@ -808,29 +808,29 @@ def main() -> int:
             p2 = text_of("current-progress")
             c2 = driver.execute_script("return window.__statusCalls")
             assert p1 != p2, f"progress did not tick locally: {p1!r} == {p2!r}"
-            # D-462/D-482: two status pollers now exist (page + nav) - still at most one
-            # refetch per poller in a 2.5 s window with the 3 s poll (a 1 s poll would fire ~2x)
-            assert c2 - c1 <= 2, f"too many status requests in 2.5 s: {c1} -> {c2}"
+            # D-462/D-483: two status pollers now exist (page + nav) - still at most two
+            # refetches per poller in a 2.5 s window with the 2 s poll (a 1 s poll would fire ~2x)
+            assert c2 - c1 <= 4, f"too many status requests in 2.5 s: {c1} -> {c2}"
 
         check("progress-ticks-locally", c_progress_ticks_locally)
 
-        def c_status_poll_3s():
-            time.sleep(4.0)  # total ~8 s since load: each 3 s poller fired ~2x plus the initial load,
-            # D-462/D-482: two pollers exist (page + nav), so ~6 calls; a 10 s poll would show only ~2
+        def c_status_poll_2s():
+            time.sleep(4.0)  # total ~8 s since load: each 2 s poller fired ~4x plus the initial load,
+            # D-462/D-483: two pollers exist (page + nav), so ~10 calls; a 10 s poll would show only ~2
             calls = driver.execute_script("return window.__statusCalls")
-            assert calls <= 8, f"status polled too often: {calls} calls in ~8 s"
-            assert calls >= 3, f"status poll did not fire as expected (3 s): {calls} calls in ~8 s"
+            assert calls <= 13, f"status polled too often: {calls} calls in ~8 s"
+            assert calls >= 6, f"status poll did not fire as expected (2 s): {calls} calls in ~8 s"
 
-        check("status-poll-3s", c_status_poll_3s)
+        check("status-poll-2s", c_status_poll_2s)
 
-        # --- PLA-031/052: refetch at the expected song end (before the next 3 s poll) ---
+        # --- PLA-031/052: refetch at the expected song end (before the next 2 s poll) ---
         set_daemon_playback(True, 198500)  # duration 200000 ms -> ends in 1.5 s
         driver.get(BACKEND_URL)
         time.sleep(1.0)
 
         def c_song_end_refetch():
             base = driver.execute_script("return window.__statusCalls")
-            time.sleep(2.5)  # song ends after ~1.5 s -> refetch must have fired before the next 3 s poll
+            time.sleep(2.5)  # song ends after ~1.5 s -> refetch must have fired before the next 2 s poll
             calls = driver.execute_script("return window.__statusCalls")
             assert calls >= base + 1, f"no song-end refetch: {base} -> {calls}"
 
@@ -2065,15 +2065,15 @@ def main() -> int:
 
         check("monitoring-progress-ticks", c_monitoring_progress_ticks)
 
-        def c_monitoring_poll_3s():
-            # MOD-363/D-482: monitoring status polls every 3 s like the public page -
-            # in a 6.5 s window at least 2 and at most 4 polls (a 5 s poll would show only 1)
+        def c_monitoring_poll_2s():
+            # MOD-363/D-483: monitoring status polls every 2 s like the public page -
+            # in a 4.5 s window at least 2 and at most 4 polls (a 3 s poll would show at most 2)
             base = driver.execute_script("return window.__monCalls")
-            time.sleep(6.5)
+            time.sleep(4.5)
             calls = driver.execute_script("return window.__monCalls")
-            assert 2 <= calls - base <= 4, f"monitoring status poll is not the 3 s cadence: {base} -> {calls}"
+            assert 2 <= calls - base <= 4, f"monitoring status poll is not the 2 s cadence: {base} -> {calls}"
 
-        check("monitoring-poll-3s", c_monitoring_poll_3s)
+        check("monitoring-poll-2s", c_monitoring_poll_2s)
 
         def c_gap2_admin():
             # MOD-366: no side-by-side input/button/label pair in the admin UI uses another gap than gap-2
@@ -2959,7 +2959,7 @@ def main() -> int:
             )
             assert dropdown_label == pub_attr, f"D-443: dropdown label {dropdown_label!r} must equal public label {pub_attr!r}"
             # monitoring shows the identical line inside monitoring-status (JS reads with a
-            # deadline: the 3 s status poll (D-482) replaces DOM nodes more often than 5 s did)
+            # deadline: the 2 s status poll (D-483) replaces DOM nodes more often than 5 s did)
             _wait_for("tab-monitoring").click()
             _wait_for("monitoring-admin")
             deadline = time.time() + 8
@@ -3052,7 +3052,7 @@ def main() -> int:
             ]})
             driver.get(BACKEND_URL)
             time.sleep(1.2)
-            _wait_for("nav-admin").click()  # wait, not has(): the 3 s status poll (D-482) keeps the backend busier, so the nav can render later
+            _wait_for("nav-admin").click()  # wait, not has(): the 2 s status poll (D-483) keeps the backend busier, so the nav can render later
             time.sleep(0.8)
             _wait_for("tab-monitoring").click()
             _wait_for("watchdog-warnings")
@@ -3129,7 +3129,7 @@ def main() -> int:
                 # second poll: 5 more confirmed seconds (13 total) and the playhead advanced to 13 s
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(13)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"position_ms": 13000})
-                deadline = time.time() + 9  # status poll is 3 s (D-482)
+                deadline = time.time() + 9  # status poll is 2 s (D-483)
                 n1 = n0
                 while time.time() < deadline:
                     n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")

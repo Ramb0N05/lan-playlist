@@ -5,8 +5,8 @@ import type { PublicStatus } from "../api/types";
 
 // NFR-004: live data via polling, default 10 s
 export const POLL_INTERVAL_MS = 10_000;
-// public status poll: 3 s (progress itself ticks locally every second, D-482)
-export const STATUS_POLL_INTERVAL_MS = 3_000;
+// public status poll: 2 s (progress itself ticks locally every second, D-483, aendert D-482)
+export const STATUS_POLL_INTERVAL_MS = 2_000;
 // local progress ticker: no network request
 export const PROGRESS_TICK_MS = 1_000;
 

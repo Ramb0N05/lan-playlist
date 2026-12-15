@@ -1,5 +1,5 @@
 // ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
-// Status polls every 3 s (D-482); the progress display interpolates locally with a 1 s tick (no network).
+// Status polls every 2 s (D-483); the progress display interpolates locally with a 1 s tick (no network).
 import { useEffect, useState } from "react";
 import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
