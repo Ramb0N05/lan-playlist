@@ -1384,6 +1384,26 @@ def main() -> int:
 
         check("d453-waveforms", c_d453_waveforms)
 
+        # --- D-496: channel sync - both stereo halves use exactly the same bucket indices ---
+        def c_d496_channel_sync():
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                time.sleep(0.25)
+            sync = driver.execute_script(
+                "const svg = document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
+                "const top = Array.from(svg.querySelectorAll('rect.waveform-bar-top')).map((r) => Number(r.getAttribute('x')));"
+                "const bottom = Array.from(svg.querySelectorAll('rect.waveform-bar-bottom')).map((r) => Number(r.getAttribute('x')));"
+                "return {top, bottom};"
+            )
+            top, bottom = sync["top"], sync["bottom"]
+            assert top and len(top) == 300, f"D-496: 300 top-half bars expected: {len(top)}"
+            assert top == bottom, f"D-496: top and bottom half must use identical bucket indices ({len(top)} vs {len(bottom)})"
+            assert top == sorted(top), "D-496: bucket indices must be ascending"
+
+        check("d496-channel-sync", c_d496_channel_sync)
+
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()
         time.sleep(0.5)
@@ -3341,6 +3361,40 @@ def main() -> int:
                 assert w3["n"] == 1200, f"D-491: 600 buckets x 2 halves = 1200 bars expected: {w3}"
 
             check("d491-short-song-100ms-buckets", c_d491_short_song_uses_100ms_buckets)
+
+            def c_d496_daemon_merge_max_and_channel_sync():
+                # D-496: t2 complete recording (1800 blocks of 0.2 + 0.07*(i%7)) -> 360 display
+                # buckets of 5 blocks; each bucket must show the per-channel MAXIMUM of its 5
+                # blocks (not mean/median), and both stereo halves must share the same indices
+                raw = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t2", timeout=5).json()["waveforms"]["t2"]
+                blocks = [v if isinstance(v, list) else [v, v] for v in raw]
+                max_l = max(b[0] for b in blocks)
+                max_r = max(b[1] for b in blocks)
+                expected_h = []
+                for b in range(360):
+                    slice5 = blocks[b * 5:(b + 1) * 5]
+                    vl = round(max(x[0] for x in slice5) / max_l * 255)
+                    hl = max(0.5, vl * 50 / 255)
+                    expected_h.append(hl)
+                driver.get(daemon_url)
+                time.sleep(1.5)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                res = driver.execute_script(
+                    "const svg = document.querySelector(\"[data-testid='queue-item-2-waveform'] svg\");"
+                    "const top = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
+                    "const bottom = Array.from(svg.querySelectorAll('rect.waveform-bar-bottom'));"
+                    "return {xsTop: top.map((r) => Number(r.getAttribute('x'))),"
+                    " xsBottom: bottom.map((r) => Number(r.getAttribute('x'))),"
+                    " hTop: top.map((r) => Number(r.getAttribute('height')))};"
+                )
+                assert res["xsTop"] == res["xsBottom"], f"D-496: daemon halves must share bucket indices: {len(res['xsTop'])} vs {len(res['xsBottom'])}"
+                assert len(res["hTop"]) == 360, f"D-496: 360 buckets expected: {len(res['hTop'])}"
+                for b, (got, exp) in enumerate(zip(res["hTop"], expected_h)):
+                    assert abs(got - exp) < 0.51, f"D-496: bucket {b} must render the max of its 5 blocks: got {got}, expected {exp}"
+
+            check("d496-daemon-merge-max-channel-sync", c_d496_daemon_merge_max_and_channel_sync)
 
             def c_d492_recording_poll_1s():
                 # D-492: daemon mode with a growing recording (t1) -> waveform_recording_needed
