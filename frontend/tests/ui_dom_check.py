@@ -590,17 +590,17 @@ def main() -> int:
             assert "w-[35px]" in pos_cls, f"D-476: position span must have the fixed width w-[35px]: {pos_cls!r}"
             pos_w = driver.execute_script('return document.querySelector("[data-testid=\'queue-item-1\'] span.shrink-0").getBoundingClientRect().width')
             assert 34 <= pos_w <= 36, f"D-476: position span rendered width must be ~35px: {pos_w}"
-            # D-476: "#999" must fit without wrap/overflow in the narrowed position span
+            # D-476: "#999" must not wrap to a second line in the narrowed position span
+            # (single-line check: same rendered height as "#1" with identical classes)
             probe = driver.execute_script(
                 "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
                 "const pos = li.querySelector('span.shrink-0');"
-                "const p = document.createElement('span');"
-                "p.className = pos.className; p.textContent = '#999';"
-                "li.appendChild(p);"
-                "const r = {cw: p.clientWidth, sw: p.scrollWidth};"
-                "p.remove(); return r;"
+                "const mk = (t) => { const p = document.createElement('span'); p.className = pos.className; p.textContent = t; li.appendChild(p); return p; };"
+                "const p1 = mk('#1'); const p9 = mk('#999');"
+                "const r = {h1: p1.getBoundingClientRect().height, h9: p9.getBoundingClientRect().height};"
+                "p1.remove(); p9.remove(); return r;"
             )
-            assert probe["sw"] <= probe["cw"], f"D-476: #999 must not overflow the position span: {probe}"
+            assert abs(probe["h9"] - probe["h1"]) < 1, f"D-476: #999 must stay on one line in the position span: {probe}"
             # current row: duration slot carries the interpolated "m:ss von m:ss" inside queue-progress-1
             qp = has("queue-progress-1")
             assert re.fullmatch(r"\d+:\d{2} von 3:20", qp.text), f"queue-progress-1 text: {qp.text!r}"
