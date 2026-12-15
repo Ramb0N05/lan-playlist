@@ -1799,6 +1799,17 @@ def main() -> int:
             )
             time.sleep(0.4)
             assert not has("reset-fixed-time").get_attribute("disabled"), "fixed mode must enable the time field"
+            # D-514: the preview line next to the dropdown shows the next reset term
+            # (fixed mode always computes -> a de-DE date+time, never "–" here)
+            deadline = time.time() + 6
+            prev = ""
+            while time.time() < deadline:
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='reset-preview']"):
+                    prev = text_of("reset-preview")
+                if re.match(r"Vorschau nächster Reset: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}", prev or ""):
+                    break
+                time.sleep(0.3)
+            assert re.match(r"Vorschau nächster Reset: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}", prev or ""), f"D-514: preview line: {prev!r}"
             driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='sunrise-source']\");"
                 "const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;"

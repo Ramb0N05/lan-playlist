@@ -1,8 +1,10 @@
 // ANF-070, ANF-071: event form with concept prefill, config view, status changes, spotify auth.
 import { useEffect, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
+import { useDebouncedValue } from "../../hooks/debounce";
 import { usePollingQuery } from "../../hooks/polling";
+import { formatDateTime } from "../../lib/datetime";
 import { Button, Card, Input, Select, Toggle } from "../../components/ui";
 
 interface EventItem {
@@ -78,6 +80,21 @@ export function EventAdmin() {
     reset_fixed_time: "06:00",
   });
   const [message, setMessage] = useState<string | null>(null);
+
+  // D-514: reset-term preview - the dropdown/time changes are debounced (~300 ms) and
+  // the preview of the next reset for today's event day is loaded from the backend
+  const debouncedSource = useDebouncedValue(form.sunrise_source, 300);
+  const debouncedFixedTime = useDebouncedValue(form.reset_fixed_time, 300);
+  const resetPreview = useQuery<{ ts: string | null; source: string; error: string | null }>({
+    queryKey: ["reset-preview", activeEvent?.id, debouncedSource, debouncedFixedTime],
+    queryFn: () =>
+      api.get<{ ts: string | null; source: string; error: string | null }>(
+        `/api/admin/events/${activeEvent?.id}/reset-preview?source=${encodeURIComponent(debouncedSource)}` +
+          (debouncedFixedTime ? `&fixed_time=${encodeURIComponent(debouncedFixedTime)}` : ""),
+      ),
+    enabled: !!activeEvent,
+    refetchOnWindowFocus: false,
+  });
 
   // when an event is active, the form switches to edit mode and is prefilled with its values
   const [editMode, setEditMode] = useState(false);
@@ -279,6 +296,10 @@ export function EventAdmin() {
                 </option>
               ))}
             </Select>
+            {/* D-514: preview of the next reset term next to the dropdown ("-" when frozen) */}
+            <div className="text-sm text-neutral-400 md:col-span-2" data-testid="reset-preview">
+              Vorschau nächster Reset: {resetPreview.data?.ts ? formatDateTime(resetPreview.data.ts) : "–"}
+            </div>
           </div>
           <div className="contents">
             {/* block 12: fixed time only active in Bürokratenmodus (fixed) */}

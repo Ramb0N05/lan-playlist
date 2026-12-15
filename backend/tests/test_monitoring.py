@@ -913,3 +913,78 @@ def test_d513_monitoring_current_track_cover_url_large(client, mdb):
     ct = client.get("/api/admin/playback/status").json()["current_track"]
     assert ct["cover_url_large"] == "http://img/t1-640"
     assert ct["cover_url_300"] == "http://img/t1-300"
+
+
+# --- D-514: GET /api/admin/events/{id}/reset-preview (no persistence, error codes) ---
+
+
+def test_d514_reset_preview_fixed_mode_without_persistence(client, mdb, monkeypatch):
+    from app.services import reset_time
+
+    _login_admin(client)
+    settings_before = mdb.execute(__import__("sqlalchemy").select(__import__("app.models", fromlist=["AppSetting"]).AppSetting)).all()
+    res = client.get("/api/admin/events/1/reset-preview?source=fixed&fixed_time=07:30")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["source"] == "fixed" and body["error"] is None and body["ts"] is not None
+    assert "T07:30" in body["ts"]
+    # no persistence: no SunriseTime row, no AppSetting write
+    from app.models import AppSetting, SunriseTime
+
+    assert mdb.execute(__import__("sqlalchemy").select(SunriseTime)).all() == []
+    settings_after = mdb.execute(__import__("sqlalchemy").select(AppSetting)).all()
+    assert len(settings_after) == len(settings_before)
+
+
+def test_d514_reset_preview_validation_and_404(client, mdb):
+    _login_admin(client)
+    assert client.get("/api/admin/events/1/reset-preview?source=bogus").status_code == 422
+    assert client.get("/api/admin/events/1/reset-preview?source=fixed&fixed_time=99:99").status_code == 422
+    assert client.get("/api/admin/events/999/reset-preview").status_code == 404
+
+
+def test_d514_reset_preview_sunrise_mocked_and_ephemeris_missing(client, mdb, monkeypatch):
+    from datetime import datetime, timezone as tz
+
+    from app.services import reset_time
+
+    _login_admin(client)
+    fixed = datetime(2026, 6, 21, 2, 43, tzinfo=tz.utc)
+    monkeypatch.setattr(reset_time, "sunrise_utc", lambda *a, **k: fixed)
+    monkeypatch.setattr(reset_time, "ephemeris_available", lambda: True)
+    body = client.get("/api/admin/events/1/reset-preview?source=sunrise").json()
+    assert body["ts"] == fixed.isoformat() and body["source"] == "sunrise" and body["error"] is None
+    # ephemeris missing + no rise -> ts null with error code, no 500
+    monkeypatch.setattr(reset_time, "sunrise_utc", lambda *a, **k: None)
+    monkeypatch.setattr(reset_time, "ephemeris_available", lambda: False)
+    body = client.get("/api/admin/events/1/reset-preview?source=sunrise").json()
+    assert body["ts"] is None and body["error"] == "ephemeris_missing"
+
+
+def test_d514_reset_preview_kad_weather_down_and_mars_lock_not_written(client, mdb, monkeypatch):
+    from datetime import datetime, timedelta, timezone as tz
+
+    from app.models import AppSetting
+    from app.services import reset_time
+
+    _login_admin(client)
+
+    def boom(*a, **k):
+        raise RuntimeError("open-meteo down")
+
+    monkeypatch.setattr(reset_time, "fetch_hourly_temps", boom)
+    body = client.get("/api/admin/events/1/reset-preview?source=kad_sun").json()
+    assert body["ts"] is None and body["error"] == "weather_unavailable"
+
+    # kad_mars frost-day fallback: same rise twice, but the double-use lock must NOT
+    # be written (db=None in the preview)
+    today = datetime.now(timezone.utc).date()
+    hours = [datetime(today.year, today.month, today.day) + timedelta(hours=i) for i in range(24)]
+    monkeypatch.setattr(reset_time, "fetch_hourly_temps", lambda *a, **k: (hours, [10.0] * 24))  # flat -> frost day
+    rise = datetime.now(tz.utc).replace(microsecond=0) + timedelta(hours=3)
+    monkeypatch.setattr(reset_time, "body_rise_utc", lambda *a, **k: rise)
+    monkeypatch.setattr(reset_time, "ephemeris_available", lambda: True)
+    b1 = client.get("/api/admin/events/1/reset-preview?source=kad_mars").json()
+    b2 = client.get("/api/admin/events/1/reset-preview?source=kad_mars").json()
+    assert b1["ts"] == rise.isoformat() and b2["ts"] == rise.isoformat()  # no lock -> same rise
+    assert mdb.get(AppSetting, "last_mars_fallback_1") is None  # nothing persisted

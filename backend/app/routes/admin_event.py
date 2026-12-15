@@ -251,6 +251,55 @@ async def update_config(event_id: int, payload: EventConfigUpdateRequest, db: Se
     return {"ok": True}
 
 
+@router.get("/events/{event_id}/reset-preview")
+async def reset_preview(
+    event_id: int,
+    source: str = "sunrise",
+    fixed_time: str | None = None,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission("events.manage")),
+):
+    """D-514: preview of the next reset term for today's event day - computed via
+    compute_reset_utc WITHOUT persistence (db=None, so the kad_mars double-use lock is
+    not written; no SunriseTime row, no AppSetting write). Ephemeris missing,
+    open-meteo down or TIME FROZEN -> {"ts": null, "source": ..., "error": code},
+    never a 500."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from ..services import reset_time
+
+    if source not in reset_time.RESET_MODES:
+        raise HTTPException(422, {"error": {"code": "invalid_source", "message": f"Unbekannter Reset-Modus: {source}"}})
+    if fixed_time is not None and reset_time.parse_fixed_time(fixed_time) is None:
+        raise HTTPException(422, {"error": {"code": "invalid_fixed_time", "message": "fixed_time muss hh:mm sein"}})
+    event = db.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Veranstaltung nicht gefunden"}})
+    local_day = datetime.now(ZoneInfo(event.timezone)).date()  # today's event day
+    cfg = SimpleNamespace(sunrise_source=source, reset_fixed_time=fixed_time)
+    try:
+        result = await reset_time.compute_reset_utc(event, cfg, local_day, db=None)
+    except Exception:
+        result = None
+    if result is not None:
+        ts, src = result
+        return {"ts": ts.isoformat(), "source": src, "error": None}
+    # TIME FROZEN - derive a specific error code without any write
+    if source in ("kad_sun", "kad_mars"):
+        try:
+            reset_time.fetch_hourly_temps(event.location_lat, event.location_lng, event.timezone)
+            code = "time_frozen" if reset_time.ephemeris_available() else "ephemeris_missing"
+        except Exception:
+            code = "weather_unavailable"
+    elif source in ("sunrise", "mars"):
+        code = "ephemeris_missing" if not reset_time.ephemeris_available() else "time_frozen"
+    else:
+        code = "time_frozen"
+    return {"ts": None, "source": source, "error": code}
+
+
 @router.post("/events/{event_id}/finish")
 def finish_event(event_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
     event = db.get(Event, event_id)
