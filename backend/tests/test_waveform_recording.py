@@ -87,7 +87,8 @@ def test_merge_seek_back_keeps_existing_values(db, event, song):
     ack = wr.merge_samples(db, event.id, "trk-rec", 10000, [[5, 0.1]])
     db.commit()
     assert ack == 5
-    assert wr.recording_values(wr.get_recording(db, event.id, "trk-rec")) == [0.9, 0.8]
+    # D-481: values keep their second offset - leading None up to second 5
+    assert wr.recording_values(wr.get_recording(db, event.id, "trk-rec")) == [None] * 5 + [0.9, 0.8]
 
 
 def test_merge_double_send_deduplicates(db, event, song):
@@ -233,6 +234,41 @@ def test_waveforms_endpoint_ignores_recordings_in_api_mode(db, event, song, monk
     db.commit()
     res = public_routes.public_waveforms(ids="trk-rec", db=db)
     assert res["waveforms"] == {}
+
+
+# --- D-481: partial recordings keep their second offset in the complete read path ---
+
+
+def test_d481_partial_recording_keeps_offset(db, event, song):
+    # recording started at second 30 (daemon started mid-song): the values list carries
+    # 30 leading None so bar i stays second i after a reload
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[30, 0.5], [32, 0.9]])
+    status = wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    assert status == "partial"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    values = wr.recording_values(row)
+    assert len(values) == 33
+    assert values[:30] == [None] * 30
+    assert values[30] == 0.5 and values[31] is None and values[32] == 0.9
+
+
+def test_d481_waveforms_endpoint_serves_offset(db, event, song, monkeypatch):
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[30, 0.5], [31, 0.9]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    res = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert res["waveforms"]["trk-rec"] == [None] * 30 + [0.5, 0.9]
+
+
+def test_d481_complete_recording_stays_dense_from_second_zero(db, event, song, monkeypatch):
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, 0.5] for i in range(10)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    res = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert res["waveforms"]["trk-rec"] == [0.5] * 10  # complete -> unchanged, no padding
 
 
 async def test_status_live_fields_in_daemon_mode(db, event, song, device, monkeypatch):

@@ -3125,6 +3125,32 @@ def main() -> int:
 
             check("d473-growing-two-polls-playhead", c_d473_growing_over_two_polls_and_playhead)
 
+            def c_d481_partial_recording_keeps_offset():
+                # D-481: t2's recording now starts at second 30 (partial - daemon started
+                # mid-song); after a reload the wave must begin at bar 30, not slide to bar 0
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(30, 180)}, "partial", 180000)
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                stats = None
+                while time.time() < deadline:
+                    stats = driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                        "const svg = el ? el.querySelector('svg') : null;"
+                        "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
+                        "return {cls: el ? el.className : null, n: rects.length, vb: svg ? svg.getAttribute('viewBox') : null,"
+                        " firstX: rects.length ? Number(rects[0].getAttribute('x')) : null};"
+                    )
+                    if stats and stats["n"] > 0:
+                        break
+                    time.sleep(0.25)
+                assert stats and "waveform-active" in (stats["cls"] or ""), f"D-481: partial recording must render active: {stats}"
+                assert stats["n"] == 150, f"D-481: 150 bars (seconds 30..179) expected after reload: {stats}"
+                assert stats["vb"] == "0 0 180 100", f"D-481: viewBox stays song seconds: {stats}"
+                assert stats["firstX"] == 30, f"D-481: first bar must sit at x=30 (30 leading gaps), got {stats['firstX']}"
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(180)}, "complete", 180000)  # restore
+
+            check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
+
             def c_d470_off_renders_no_waveform():
                 driver.get(off_url)
                 time.sleep(1.5)

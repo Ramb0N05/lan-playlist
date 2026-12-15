@@ -9,10 +9,10 @@ const WAVEFORM_STALE_TIME_MS = 30 * 60_000;
 
 export function useWaveforms(ids: (string | null | undefined)[], enabled = true) {
   const unique = Array.from(new Set(ids.filter((x): x is string => !!x))).sort();
-  return useQuery<Record<string, number[]>>({
+  return useQuery<Record<string, (number | null)[]>>({
     queryKey: ["waveforms", ...unique],
     queryFn: async () => {
-      const res = await api.get<{ waveforms: Record<string, number[]> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
+      const res = await api.get<{ waveforms: Record<string, (number | null)[]> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
       return res.waveforms ?? {};
     },
     staleTime: WAVEFORM_STALE_TIME_MS,
@@ -21,11 +21,13 @@ export function useWaveforms(ids: (string | null | undefined)[], enabled = true)
 }
 
 // D-473: scale raw daemon values (RMS 0..1) against the current maximum to 0..255,
-// so the wave does not jump while it grows (api-mode buckets are already 0..255)
-export function normalizeWaveValues(values: number[]): number[] {
-  const max = values.reduce((m, v) => Math.max(m, v), 0);
-  if (max <= 0) return values.map(() => 0);
-  return values.map((v) => Math.round((v / max) * 255));
+// so the wave does not jump while it grows (api-mode buckets are already 0..255).
+// D-481: null entries (seconds before a partial recording started) stay null and
+// render as gaps - the wave keeps its original offset instead of sliding to bar 0
+export function normalizeWaveValues(values: (number | null)[]): (number | null)[] {
+  const max = values.reduce<number>((m, v) => Math.max(m, v ?? 0), 0);
+  if (max <= 0) return values.map((v) => (v === null ? null : 0));
+  return values.map((v) => (v === null ? null : Math.round((v / max) * 255)));
 }
 
 export interface CardWaveform {
@@ -39,7 +41,7 @@ export function cardWaveform(
   mode: "off" | "api" | "daemon" | undefined,
   trackId: string,
   durationMs: number,
-  waveforms: Record<string, number[]> | undefined,
+  waveforms: Record<string, (number | null)[]> | undefined,
   current: PublicStatus["current"],
 ): CardWaveform | null {
   if (mode === "off") return null;

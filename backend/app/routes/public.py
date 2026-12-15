@@ -210,7 +210,9 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
             except Exception:
                 continue
     # D-472: in mode "daemon" the finished daemon recordings (complete|partial) are
-    # served here as per-second RMS values (bar i = second i, raw 0..1 floats)
+    # served here as per-second RMS values (bar i = second i, raw 0..1 floats,
+    # None-padded up to the highest recorded second so partial recordings keep
+    # their offset, D-481)
     if get_settings().waveform_source == "daemon":
         from ..services import waveform_recording
 

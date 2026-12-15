@@ -117,10 +117,16 @@ def needs_recording(db: Session, event_id: int, track_id: str) -> bool:
     return row is None or row.status != "complete"
 
 
-def recording_values(row: TrackWaveformRecording) -> list[float]:
-    """Per-second RMS values ordered by second index (bar i = second i)."""
+def recording_values(row: TrackWaveformRecording) -> list[float | None]:
+    """Per-second RMS values ordered by second index (bar i = second i). D-481: the list
+    is padded with None up to the highest recorded second, so a recording that started
+    mid-song (e.g. at second 30) keeps its offset after a reload - the leading nulls
+    render as gaps (D-473), they never slide the wave to the card start."""
     seconds = _load_seconds(row)
-    return [seconds[k] for k in sorted(seconds)]
+    if not seconds:
+        return []
+    top = max(seconds)
+    return [seconds.get(k) for k in range(top + 1)]
 
 
 def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
@@ -137,10 +143,11 @@ def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
     }
 
 
-def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[float]]:
-    """Complete read path for mode "daemon": per-second values for every track
-    with a finished (complete|partial) recording of the active event."""
-    out: dict[str, list[float]] = {}
+def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[float | None]]:
+    """Complete read path for mode "daemon": per-second values (None-padded up to the
+    highest recorded second, D-481) for every track with a finished (complete|partial)
+    recording of the active event."""
+    out: dict[str, list[float | None]] = {}
     if not track_ids:
         return out
     rows = db.execute(
