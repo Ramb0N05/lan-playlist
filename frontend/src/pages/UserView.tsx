@@ -56,7 +56,9 @@ export function UserView() {
     if (st !== "growing" && st !== "partial") return;
     const id = setInterval(() => {
       const c = queryClient.getQueryData<PublicStatus>(["public-status"])?.current;
-      const blocks = c?.waveform_blocks_collected ?? 0;
+      // D-503/D-506: blocks_collected is the play frontier (0 without a session); the
+      // growth signal for the controlled refetch is the number of live 100 ms values
+      const blocks = Object.keys(c?.waveform_live ?? {}).length;
       const now = Date.now();
       const ref = wfGrowRef.current;
       if (blocks > ref.seen && now - ref.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {

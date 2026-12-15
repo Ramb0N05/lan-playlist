@@ -3226,7 +3226,7 @@ def main() -> int:
         # with 8 confirmed seconds = 80 blocks -> 160 bars (D-504: raw blocks, no merge);
         # t2 (180 s) complete = 1800 blocks -> 3600 bars
         set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
-        set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)
+        set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)  # pulse every 7 blocks -> ~86 BPM (D-505)
         # D-504: short song t3 (60 s) with a complete 600-block recording -> 600 raw
         # 100 ms blocks rendered as-is (no special short-song path anymore)
         def _add_short_song(db):
@@ -3382,7 +3382,7 @@ def main() -> int:
                 assert stats["n"] == 3000, f"D-504: 1500 raw blocks (300..1799) x 2 halves = 3000 bars expected after reload: {stats}"
                 assert stats["vb"] == "0 0 1800 100", f"D-504: viewBox stays ceil(180000/100) = 1800 raw blocks: {stats}"
                 assert stats["firstX"] == 300, f"D-481/D-504: first bar must sit at raw block x=300 (300 leading 100 ms gaps), got {stats['firstX']}"
-                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)  # restore
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)  # pulse every 7 blocks -> ~86 BPM (D-505)  # restore
 
             check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
 
@@ -3399,7 +3399,7 @@ def main() -> int:
 
             def c_d504_daemon_raw_blocks_and_channel_sync():
                 # D-504 (aendert D-485/D-496): no 500 ms merge anymore - t2's complete recording
-                # (1800 blocks of 0.2 + 0.07*(i%7)) renders as 1800 raw blocks x 2 halves = 3600
+                # (1800 blocks, pulse every 7th) renders as 1800 raw blocks x 2 halves = 3600
                 # bars; each bar must show its OWN block's normalized value (not a max-of-5
                 # bucket merge), and both stereo halves must share the same x indices
                 raw = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t2", timeout=5).json()["waveforms"]["t2"]
@@ -3446,6 +3446,8 @@ def main() -> int:
                 # D-506: a daemon heartbeat carrying new waveform samples publishes a "blocks"
                 # SSE delta - the current song's bars grow within ~2 s even though the status
                 # poll runs at 5 s (the SSE stream, not the poll, delivered the update)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
                 driver.get(daemon_url)
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
@@ -3488,7 +3490,7 @@ def main() -> int:
             def c_d506_sse_fallback_poll_1s():
                 # D-506 fallback: with the SSE stream unavailable (__noSse test hook) the page
                 # falls back to the D-492 path - 1 s status poll while recording is needed
-                driver.execute_script("window.__noSse = true;")
+                hook = driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__noSse = true;"})
                 try:
                     driver.get(daemon_url)
                     time.sleep(1.5)
@@ -3499,7 +3501,7 @@ def main() -> int:
                     assert calls - base >= 3, f"D-506 fallback: poll must be 1 s: {base} -> {calls}"
                     assert calls - base <= 6, f"D-506 fallback: poll faster than 1 s: {base} -> {calls}"
                 finally:
-                    driver.execute_script("window.__noSse = false; delete window.__noSse;")
+                    driver.execute_cdp_cmd("Page.removeScriptToEvaluateOnNewDocument", {"identifier": hook["identifier"]})
 
             check("d506-sse-fallback-poll-1s", c_d506_sse_fallback_poll_1s)
 
