@@ -20,6 +20,7 @@ V-05: Backend sends its version with every response (X-App-Version header); fron
 ## Structure (R-01..R-02)
 R-01: Repository layout follows spec section 21 (`backend/`, `daemon/`, `frontend/`, `spec/`, workflows in `.github/workflows/`).
 R-02: One Docker container via `docker-compose.yml`; SQLite in a volume; LAN-only, no reverse proxy, no public exposure.
+R-03: The daemon heartbeat (ANF-107) carries `log`/`log_ack` (MOD-130) and, in waveform mode `daemon` (D-470..D-473), `waveform_samples`/`waveform_ack` plus the `waveform_record_requested` request - see the README daemon section.
 
 ## CI (C-01..C-02)
 C-01: All automated tests run in GitHub Actions; after each push, check workflow results and fix until green.

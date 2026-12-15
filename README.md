@@ -87,6 +87,13 @@ The daemon reads its config as TOML (`DAEMON_CONFIG` env var, or
 `./lan-playlist-daemon.toml`, or `~/.config/lan-playlist-daemon/config.toml`);
 the old `DAEMON_*` environment variables still work as fallback.
 
+Heartbeat protocol (ANF-107, every `heartbeat_interval_sec`): the light beat carries
+`playback` and optional `log` entries (acknowledged via `log_ack`). In waveform mode
+`daemon` (D-471/D-472) it additionally carries `waveform_samples` ((second_index, value)
+pairs since the last `waveform_ack`, acknowledged via `waveform_ack` in the response),
+and the backend answers with `waveform_record_requested` when it wants the daemon to
+record the current track; `loopback_available` rides along in the heavy payload.
+
 The install script installs the console entry point into a venv that is
 executable by the service user (`[project.scripts]` in
 `daemon/pyproject.toml`; the unit runs as the logged-in desktop user and
