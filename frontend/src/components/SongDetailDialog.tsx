@@ -119,8 +119,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
             />
           )}
           {/* D-494 + D-500: full waveform of the song directly under the cover (before the
-              text details), same pipeline as the cards (normalize + bucket rules incl.
-              D-491, mode off -> no waveform); for the currently playing song a live
+              text details), same pipeline as the cards (normalize, raw 100 ms blocks per
+              D-504, mode off -> no waveform); for the currently playing song a live
               position marker sits on the wave (no text) */}
           {waveformMode !== "off" && wf?.values && (
             <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">

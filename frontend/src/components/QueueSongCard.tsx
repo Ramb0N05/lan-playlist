@@ -6,13 +6,17 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
 
+// D-504: SVG node budget per visible page - beyond 50,000 waveform bar nodes the bars
+// switch to path rendering (one path per channel half, same look, same testids)
+export const WAVEFORM_SVG_NODE_BUDGET = 50_000;
+
 // Subtle waveform as a background over the whole card area (inset-0, behind the text,
 // low opacity - readability of the text is preserved). D-485: without data nothing
 // is rendered at all (no placeholder - the card looks exactly like mode "off"); with data
 // the upper card half (y 0..50) shows the left channel, the lower half (50..100) the
-// right channel, both over exactly the same bucket indices (synchronized, no offset).
-// viewBoxWidth is 300 for api buckets, ceil(durationMs / 500) display buckets for
-// daemon mode (D-485); newly appearing bars grow in via the waveform-bar-in keyframe,
+// right channel, both over exactly the same block indices (synchronized, no offset).
+// viewBoxWidth is 300 for api buckets, ceil(durationMs / 100) raw 100 ms blocks for
+// daemon mode (D-504); newly appearing bars grow in via the waveform-bar-in keyframe,
 // bars with an unchanged value do not re-animate (stable keys), and the height/y
 // transition smooths growing bars between status polls.
 export function WaveformBackground({
@@ -26,6 +30,33 @@ export function WaveformBackground({
 }) {
   const values = buckets && buckets.length ? buckets : null;
   if (!values) return null; // D-485: no data -> no placeholder, render nothing
+  // D-504: beyond the node budget render one path per channel half instead of 2 rects
+  // per block (same geometry: bar i spans x i..i+1, top half anchored at the midline
+  // growing up, bottom half growing down)
+  if (values.length * 2 > WAVEFORM_SVG_NODE_BUDGET) {
+    let topD = "";
+    let bottomD = "";
+    for (let i = 0; i < values.length; i++) {
+      const v = values[i];
+      if (v === null || v === undefined) continue; // D-481: gap renders no bar
+      const hl = Math.max(0.5, (v[0] * 50) / 255);
+      const hr = Math.max(0.5, (v[1] * 50) / 255);
+      topD += `M${i} 50L${i} ${50 - hl}L${i + 1} ${50 - hl}L${i + 1} 50Z`;
+      bottomD += `M${i} 50L${i} ${50 + hr}L${i + 1} ${50 + hr}L${i + 1} 50Z`;
+    }
+    return (
+      <span
+        aria-hidden="true"
+        data-testid={testId}
+        className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-25"
+      >
+        <svg viewBox={`0 0 ${viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
+          <path className="waveform-bar waveform-bar-top" d={topD} fill="currentColor" />
+          <path className="waveform-bar waveform-bar-bottom" d={bottomD} fill="currentColor" />
+        </svg>
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden="true"
@@ -140,8 +171,8 @@ export function QueueSongCard({
   actions?: ReactNode; // optional action area at the end of the row (e.g. Entfernen)
   testIds: QueueSongTestIds;
   onCoverClick?: (item: QueueSongItem) => void; // D-446: cover opens the song detail dialog (public home only)
-  waveform?: ([number, number] | null)[] | null; // D-453/D-485: stereo display buckets for the background waveform (null -> nothing rendered)
-  waveformViewBoxWidth?: number; // D-485: viewBox width (300 api buckets, ceil(durationMs/500) daemon display buckets)
+  waveform?: ([number, number] | null)[] | null; // D-453/D-504: stereo values per 100 ms block for the background waveform (null -> nothing rendered)
+  waveformViewBoxWidth?: number; // D-504: viewBox width (300 api buckets, ceil(durationMs/100) daemon 100 ms blocks)
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
   waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
 }) {

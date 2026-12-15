@@ -3217,18 +3217,18 @@ def main() -> int:
 
         check("e8-dropdown-labels", c_e8_dropdown_labels)
 
-        # --- D-470/D-472/D-473/D-484/D-485: daemon mode - complete + growing waveform (100 ms
-        #     stereo blocks merged to 500 ms display buckets, two bars per bucket), live growth
+        # --- D-470/D-472/D-473/D-484/D-504: daemon mode - complete + growing waveform (raw
+        #     100 ms stereo blocks, two bars per block, no 500 ms merge), live growth
         #     over two status polls, playhead on the last bar; and mode "off" renders nothing ---
         daemon_db = "ui-test-daemon.db"
         seed(SHOTS.parent / daemon_db)
         # D-484: seeded rows are on the 100 ms grid (block_ms=100); t1 (current, 200 s) growing
-        # with 8 confirmed seconds = 80 blocks -> 16 display buckets -> 32 bars;
-        # t2 (180 s) complete = 1800 blocks -> 360 buckets -> 720 bars
+        # with 8 confirmed seconds = 80 blocks -> 160 bars (D-504: raw blocks, no merge);
+        # t2 (180 s) complete = 1800 blocks -> 3600 bars
         set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
         set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)
-        # D-491: short song t3 (60 s < 150 s) with a complete 600-block recording -> the
-        # raw 100 ms blocks are the display buckets (no 500 ms merge)
+        # D-504: short song t3 (60 s) with a complete 600-block recording -> 600 raw
+        # 100 ms blocks rendered as-is (no special short-song path anymore)
         def _add_short_song(db):
             from sqlalchemy import select as _sel
 
@@ -3265,17 +3265,17 @@ def main() -> int:
 
             def c_d473_daemon_complete_and_growing():
                 # t2 has a complete daemon recording -> fully rendered immediately
-                # (1800 blocks -> 360 display buckets -> 720 bars, two per bucket)
+                # (1800 raw 100 ms blocks -> 3600 bars, two per block, D-504)
                 w2 = _wave_stats(driver, daemon_url, "queue-item-2-waveform")
                 assert w2["cls"] and "waveform-active" in w2["cls"], f"D-472: complete recording must render active: {w2}"
-                assert w2["n"] == 720, f"D-485: 360 buckets x 2 channel halves = 720 bars expected for t2: {w2}"
-                assert w2["vb"] == "0 0 360 100", f"D-485: viewBox width = ceil(180000/500) = 360 display buckets: {w2}"
+                assert w2["n"] == 3600, f"D-504: 1800 raw 100 ms blocks x 2 channel halves = 3600 bars expected for t2: {w2}"
+                assert w2["vb"] == "0 0 1800 100", f"D-504: viewBox width = ceil(180000/100) = 1800 raw blocks: {w2}"
                 # t1 is the current song with a growing recording -> only the 80 confirmed blocks
-                # (8 s) via the live override -> 16 buckets -> 32 bars
+                # (8 s) via the live override -> 160 bars
                 w1 = _wave_stats(driver, daemon_url, "queue-item-1-waveform")
                 assert w1["cls"] and "waveform-active" in w1["cls"], f"D-472: growing recording must render the confirmed blocks: {w1}"
-                assert w1["n"] == 32, f"D-485: growing renders the 8 confirmed seconds as 16 buckets x 2 = 32 bars: {w1}"
-                assert w1["vb"] == "0 0 400 100", f"D-485: viewBox width = ceil(200000/500) = 400 display buckets: {w1}"
+                assert w1["n"] == 160, f"D-504: growing renders the 80 confirmed blocks as 80 x 2 = 160 bars: {w1}"
+                assert w1["vb"] == "0 0 2000 100", f"D-504: viewBox width = ceil(200000/100) = 2000 raw blocks: {w1}"
 
             check("d473-daemon-complete-growing", c_d473_daemon_complete_and_growing)
 
@@ -3296,8 +3296,8 @@ def main() -> int:
                     "return {cls: card.className, w: card.getBoundingClientRect().width, bars, vb: svg ? svg.getAttribute('viewBox') : null, ph: !!ph, phLeft: ph ? ph.style.left : null};"
                 )
                 assert "max-w-5xl" in info["cls"] and "w-96" not in info["cls"], f"D-494: dialog must be content-width (max-w-5xl): {info}"
-                assert info["bars"] == 32, f"D-494: t1 growing 80 blocks -> 16 buckets x 2 = 32 bars: {info}"
-                assert info["vb"] == "0 0 400 100", f"D-494: viewBox ceil(200000/500)=400: {info}"
+                assert info["bars"] == 160, f"D-494/D-504: t1 growing 80 raw blocks -> 80 x 2 = 160 bars: {info}"
+                assert info["vb"] == "0 0 2000 100", f"D-494/D-504: viewBox ceil(200000/100)=2000: {info}"
                 assert info["ph"], f"D-494: current song must show the live playhead marker: {info}"
                 # t2 has no live relation; its dialog shows the stored complete wave
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
@@ -3310,7 +3310,7 @@ def main() -> int:
                     "const svg = wf ? wf.querySelector('svg') : null;"
                     "return {bars: svg ? svg.querySelectorAll('rect.waveform-bar').length : 0, ph: !!d.querySelector(\"[data-testid='song-detail-playhead']\")};"
                 )
-                assert info2["bars"] == 720, f"D-494: t2 complete 1800 blocks -> 360 buckets x 2 = 720 bars: {info2}"
+                assert info2["bars"] == 3600, f"D-494/D-504: t2 complete 1800 raw blocks -> 3600 bars: {info2}"
                 assert info2["ph"] is False, f"D-494: no playhead for a non-current song: {info2}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
 
@@ -3322,8 +3322,8 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
                     time.sleep(0.25)
                 n0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
-                assert n0 == 32, f"D-485: first poll shows 16 buckets x 2 = 32 bars: {n0}"
-                # second poll: 5 more confirmed seconds (13 s = 130 blocks -> 26 buckets -> 52 bars)
+                assert n0 == 160, f"D-504: first poll shows 80 raw blocks x 2 = 160 bars: {n0}"
+                # second poll: 5 more confirmed seconds (13 s = 130 blocks -> 260 bars)
                 # and the playhead advanced to 13 s
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"position_ms": 13000})
@@ -3331,10 +3331,10 @@ def main() -> int:
                 n1 = n0
                 while time.time() < deadline:
                     n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
-                    if n1 == 52:
+                    if n1 == 260:
                         break
                     time.sleep(0.5)
-                assert n1 == 52, f"D-485: growing waveform must grow to 26 buckets x 2 = 52 bars over the next polls: {n1}"
+                assert n1 == 260, f"D-504: growing waveform must grow to 130 raw blocks x 2 = 260 bars over the next polls: {n1}"
                 # playhead (progress fill) sits on the last rendered bar - D-488 eases the
                 # correction over ~1.5 s, so wait for the smoothed fill to converge
                 geo = None
@@ -3360,9 +3360,9 @@ def main() -> int:
             check("d473-growing-two-polls-playhead", c_d473_growing_over_two_polls_and_playhead)
 
             def c_d481_partial_recording_keeps_offset():
-                # D-481/D-484/D-485: t2's recording now starts at block 300 = second 30 (partial -
-                # daemon started mid-song); after a reload the wave must begin at display
-                # bucket 60 (= block 300 / 5), not slide to bucket 0
+                # D-481/D-484/D-504: t2's recording now starts at block 300 = second 30 (partial -
+                # daemon started mid-song); after a reload the wave must begin at raw
+                # block x=300, not slide to x=0
                 set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(300, 1800)}, "partial", 180000)
                 driver.get(daemon_url)
                 deadline = time.time() + 8
@@ -3379,37 +3379,35 @@ def main() -> int:
                         break
                     time.sleep(0.25)
                 assert stats and "waveform-active" in (stats["cls"] or ""), f"D-481: partial recording must render active: {stats}"
-                assert stats["n"] == 600, f"D-485: 300 buckets (blocks 300..1799) x 2 halves = 600 bars expected after reload: {stats}"
-                assert stats["vb"] == "0 0 360 100", f"D-485: viewBox stays ceil(180000/500) = 360 buckets: {stats}"
-                assert stats["firstX"] == 60, f"D-481/D-485: first bar must sit at bucket x=60 (300 leading 100 ms gaps), got {stats['firstX']}"
+                assert stats["n"] == 3000, f"D-504: 1500 raw blocks (300..1799) x 2 halves = 3000 bars expected after reload: {stats}"
+                assert stats["vb"] == "0 0 1800 100", f"D-504: viewBox stays ceil(180000/100) = 1800 raw blocks: {stats}"
+                assert stats["firstX"] == 300, f"D-481/D-504: first bar must sit at raw block x=300 (300 leading 100 ms gaps), got {stats['firstX']}"
                 set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)  # restore
 
             check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
 
-            def c_d491_short_song_uses_100ms_buckets():
-                # D-491: t3 (60 s < 150_000 ms) -> viewBoxWidth = ceil(60000/100) = 600 buckets,
-                # each rendered as two channel bars = 1200 rects (no 500 ms merge)
+            def c_d504_short_song_renders_raw_100ms_blocks():
+                # D-504 (aendert D-491): the short-song gate is gone - every song renders
+                # its raw 100 ms blocks; t3 (60 s, 600 blocks) -> viewBoxWidth = 600,
+                # each block two channel bars = 1200 rects
                 w3 = _wave_stats(driver, daemon_url, "queue-item-3-waveform")
-                assert w3["cls"] and "waveform-active" in w3["cls"], f"D-491: short song recording must render: {w3}"
-                assert w3["vb"] == "0 0 600 100", f"D-491: viewBox must be ceil(60000/100)=600 100-ms buckets: {w3}"
-                assert w3["n"] == 1200, f"D-491: 600 buckets x 2 halves = 1200 bars expected: {w3}"
+                assert w3["cls"] and "waveform-active" in w3["cls"], f"D-504: short song recording must render: {w3}"
+                assert w3["vb"] == "0 0 600 100", f"D-504: viewBox must be ceil(60000/100)=600 raw blocks: {w3}"
+                assert w3["n"] == 1200, f"D-504: 600 raw blocks x 2 halves = 1200 bars expected: {w3}"
 
-            check("d491-short-song-100ms-buckets", c_d491_short_song_uses_100ms_buckets)
+            check("d504-short-song-raw-100ms-blocks", c_d504_short_song_renders_raw_100ms_blocks)
 
-            def c_d496_daemon_merge_max_and_channel_sync():
-                # D-496: t2 complete recording (1800 blocks of 0.2 + 0.07*(i%7)) -> 360 display
-                # buckets of 5 blocks; each bucket must show the per-channel MAXIMUM of its 5
-                # blocks (not mean/median), and both stereo halves must share the same indices
+            def c_d504_daemon_raw_blocks_and_channel_sync():
+                # D-504 (aendert D-485/D-496): no 500 ms merge anymore - t2's complete recording
+                # (1800 blocks of 0.2 + 0.07*(i%7)) renders as 1800 raw blocks x 2 halves = 3600
+                # bars; each bar must show its OWN block's normalized value (not a max-of-5
+                # bucket merge), and both stereo halves must share the same x indices
                 raw = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t2", timeout=5).json()["waveforms"]["t2"]
                 blocks = [v if isinstance(v, list) else [v, v] for v in raw]
+                assert len(blocks) == 1800
                 max_l = max(b[0] for b in blocks)
                 max_r = max(b[1] for b in blocks)
-                expected_h = []
-                for b in range(360):
-                    slice5 = blocks[b * 5:(b + 1) * 5]
-                    vl = round(max(x[0] for x in slice5) / max_l * 255)
-                    hl = max(0.5, vl * 50 / 255)
-                    expected_h.append(hl)
+                expected_h = [max(0.5, (round(b[0] / max_l * 255) * 50) / 255) for b in blocks]
                 driver.get(daemon_url)
                 time.sleep(1.5)
                 deadline = time.time() + 8
@@ -3423,12 +3421,12 @@ def main() -> int:
                     " xsBottom: bottom.map((r) => Number(r.getAttribute('x'))),"
                     " hTop: top.map((r) => Number(r.getAttribute('height')))};"
                 )
-                assert res["xsTop"] == res["xsBottom"], f"D-496: daemon halves must share bucket indices: {len(res['xsTop'])} vs {len(res['xsBottom'])}"
-                assert len(res["hTop"]) == 360, f"D-496: 360 buckets expected: {len(res['hTop'])}"
+                assert res["xsTop"] == res["xsBottom"], f"D-504: daemon halves must share the raw block indices: {len(res['xsTop'])} vs {len(res['xsBottom'])}"
+                assert len(res["hTop"]) == 1800, f"D-504: 1800 raw blocks expected: {len(res['hTop'])}"
                 for b, (got, exp) in enumerate(zip(res["hTop"], expected_h)):
-                    assert abs(got - exp) < 0.51, f"D-496: bucket {b} must render the max of its 5 blocks: got {got}, expected {exp}"
+                    assert abs(got - exp) < 0.51, f"D-504: block {b} must render its own normalized value: got {got}, expected {exp}"
 
-            check("d496-daemon-merge-max-channel-sync", c_d496_daemon_merge_max_and_channel_sync)
+            check("d504-daemon-raw-blocks-channel-sync", c_d504_daemon_raw_blocks_and_channel_sync)
 
             def c_d492_recording_poll_1s():
                 # D-492: daemon mode with a growing recording (t1) -> waveform_recording_needed
@@ -3536,7 +3534,7 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
                     time.sleep(0.25)
                 n0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
-                assert n0 == 52, f"D-486: t1 live-growing first: 26 buckets x 2 = 52 bars: {n0}"
+                assert n0 == 260, f"D-486/D-504: t1 live-growing first: 130 raw blocks x 2 = 260 bars: {n0}"
                 # track change to t2 + t1 finalized as partial (same 130 blocks = 13 s)
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "partial", 200000)
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
@@ -3564,12 +3562,12 @@ def main() -> int:
                         "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
                         "return {present: !!el, n: rects.length};"
                     )
-                    if stats and stats["present"] and stats["n"] == 52:
+                    if stats and stats["present"] and stats["n"] == 260:
                         break
                     time.sleep(0.5)
-                assert stats and stats["present"] and stats["n"] == 52, (
+                assert stats and stats["present"] and stats["n"] == 260, (
                     f"D-486: after the song change t1's card must show the finalized recording "
-                    f"(26 buckets x 2 = 52 bars) without a reload: {stats}"
+                    f"(130 raw blocks x 2 = 260 bars) without a reload: {stats}"
                 )
 
             check("d486-song-change-waveform-no-reload", c_d486_waveform_after_song_change_without_reload)
