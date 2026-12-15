@@ -95,6 +95,11 @@ def _migrate(engine) -> None:
                 "status TEXT NOT NULL DEFAULT 'growing', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
                 "PRIMARY KEY (event_id, spotify_track_id))"
             ))
+        # D-484: block grid of the recording (100 ms stereo; existing rows stay legacy
+        # 1 s mono via the DEFAULT 1000 and are upsampled on read)
+        twr_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_waveform_recording)"))]
+        if "block_ms" not in twr_cols:
+            conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN block_ms INTEGER NOT NULL DEFAULT 1000"))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

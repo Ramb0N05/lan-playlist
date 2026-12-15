@@ -315,11 +315,14 @@ class TrackWaveform(Base):
 
 
 class TrackWaveformRecording(Base):
-    """D-472: daemon-recorded waveform (loopback RMS per second), event-scoped.
+    """D-472/D-484: daemon-recorded waveform (loopback RMS), event-scoped.
 
-    seconds = JSON object {"<second_index>": rms 0..1}; status "growing" while
-    the recording is in progress, finalized to "complete" (collected seconds cover
-    the full duration) or "partial" on track change/stop. PK (event_id,
+    seconds = JSON object {"<block_index>": [l, r]} with per-channel RMS 0..1 per
+    block of block_ms milliseconds (D-484: 100 ms stereo; legacy rows with
+    block_ms = 1000 hold one mono float per second and are upsampled on read).
+    Status "growing" while the recording is in progress, finalized to "complete"
+    (collected blocks * block_ms cover the full duration) or "partial" on track
+    change/stop ("invalidated" via the admin action, D-487). PK (event_id,
     spotify_track_id): recordings are never reused across events; rows of an
     archived event are deleted."""
 
@@ -329,7 +332,8 @@ class TrackWaveformRecording(Base):
     spotify_track_id: Mapped[str] = mapped_column(String, primary_key=True)
     seconds: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    status: Mapped[str] = mapped_column(String, nullable=False, default="growing")  # growing|complete|partial
+    status: Mapped[str] = mapped_column(String, nullable=False, default="growing")  # growing|complete|partial|invalidated
+    block_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=100)  # D-484; legacy rows migrated with 1000
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
 

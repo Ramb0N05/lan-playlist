@@ -127,14 +127,14 @@ async def public_status(db: Session = Depends(get_db)):
             "cover_url_300": (covers_300.get(track_id) if track_id else None) or playback_state.get("cover_url_300"),  # block 6
             "queue_state": compute_queue_state(db, playback_state, watchdog),  # MOD-364: identical classification as monitoring
         }
-        # D-472: live waveform fields for the current song (mode "daemon" only) - the
-        # stateless status poll carries the confirmed seconds collected so far
+        # D-472/D-484: live waveform fields for the current song (mode "daemon" only) -
+        # the stateless status poll carries the confirmed 100 ms stereo blocks so far
         if get_settings().waveform_source == "daemon" and track_id:
             from ..services import waveform_recording
 
             live = waveform_recording.live_waveform(db, event.id, track_id)
             current["waveform_recording_status"] = live["status"]
-            current["waveform_seconds_collected"] = live["seconds_collected"]
+            current["waveform_blocks_collected"] = live["blocks_collected"]
             current["waveform_live"] = live["values"]
     from ..services.playlist import song_display_fields
 
@@ -209,10 +209,10 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
                 out[tid] = json.loads(row.buckets)
             except Exception:
                 continue
-    # D-472: in mode "daemon" the finished daemon recordings (complete|partial) are
-    # served here as per-second RMS values (bar i = second i, raw 0..1 floats,
-    # None-padded up to the highest recorded second so partial recordings keep
-    # their offset, D-481)
+    # D-472/D-484: in mode "daemon" the finished daemon recordings (complete|partial)
+    # are served here as 100 ms stereo values (entry i = 100 ms slot i, [l, r] raw
+    # 0..1 floats, None-padded up to the highest recorded block so partial
+    # recordings keep their offset, D-481; legacy 1 s rows are upsampled 10x)
     if get_settings().waveform_source == "daemon":
         from ..services import waveform_recording
 

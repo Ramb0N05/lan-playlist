@@ -23,9 +23,9 @@ export interface PublicStatus {
     cover_url: string | null;
     cover_url_300: string | null; // block 6: ~300px variant for the large cover
     queue_state: "ok" | "foreign_playlist" | "manual_queue" | "unknown";
-    waveform_recording_status?: "growing" | "complete" | "partial" | null; // D-472: daemon mode, live recording state of the current song
-    waveform_seconds_collected?: number; // D-472: daemon mode, confirmed seconds so far
-    waveform_live?: Record<string, number>; // D-472: daemon mode, second_index -> RMS value (0..1)
+    waveform_recording_status?: "growing" | "complete" | "partial" | "invalidated" | null; // D-472/D-487: daemon mode, live recording state of the current song
+    waveform_blocks_collected?: number; // D-484: daemon mode, confirmed 100 ms blocks so far
+    waveform_live?: Record<string, [number, number]>; // D-484: daemon mode, 100 ms slot -> [l, r] RMS values (0..1)
   } | null;
   queue: {
     position: number;

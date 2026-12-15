@@ -91,14 +91,15 @@ the old `DAEMON_*` environment variables still work as fallback.
 
 Heartbeat protocol (ANF-107, every `heartbeat_interval_sec`): the light beat carries
 `playback` and optional `log` entries (acknowledged via `log_ack`). In waveform mode
-`daemon` (D-471/D-472) it additionally carries `waveform_samples` ((second_index, value)
-pairs since the last `waveform_ack`, acknowledged via `waveform_ack` in the response),
-and the backend answers with `waveform_record_requested` when it wants the daemon to
-record the current track; `loopback_available` rides along in the heavy payload.
+`daemon` (D-471/D-472) it additionally carries `waveform_samples` ((block_index, [l, r])
+stereo pairs per 100 ms block since the last `waveform_ack`, acknowledged via
+`waveform_ack` in the response, D-484), and the backend answers with
+`waveform_record_requested` when it wants the daemon to record the current track;
+`loopback_available` rides along in the heavy payload.
 Loopback capture (D-471/D-477): Windows via WASAPI loopback (sounddevice); Linux via a
 subprocess chain of system tools - `pactl get-default-sink` resolves the default sink,
-`parecord --raw --format=s16le --rate=44100 --channels=1 --device=<sink>.monitor` (or
-`@DEFAULT_MONITOR@`) records its monitor as raw PCM. This needs `pulseaudio-utils`
+`parecord --raw --format=s16le --rate=44100 --channels=2 --device=<sink>.monitor` (or
+`@DEFAULT_MONITOR@`) records its monitor as raw stereo PCM (D-484). This needs `pulseaudio-utils`
 (PulseAudio) or `pipewire-pulse` (PipeWire, which speaks the Pulse protocol incl.
 pactl/parecord); without those tools, without an audio server or without a monitor the
 daemon stays in the defined no-loopback state (WARNING log, no waveform data sent).
@@ -150,10 +151,10 @@ Monitoring shows the current song on both the public start page and the admin mo
 Song cards can show a waveform background. The source is configured via `WAVEFORM_SOURCE` (see `.env.example`):
 
 - `api` (default): fetched from Spotify `GET /v1/audio-analysis/{track_id}` (D-453). **Only works with a Spotify business account with extended quota** - with a normal Premium account this endpoint answers a permanent 403, waveforms stay empty and are retried after 24 h.
-- `daemon`: recorded by the daemon via loopback capture of the default output on the playback PC (D-471..D-473, D-477), transported inside the heartbeat. No Spotify quota needed; requires loopback access: WASAPI loopback on Windows, on Linux `parecord`/`pactl` from `pulseaudio-utils` (or `pipewire-pulse` on PipeWire systems) recording the default sink's monitor. Without loopback access or an offline daemon the cards show a flat placeholder wave plus a hint.
+- `daemon`: recorded by the daemon via loopback capture of the default output on the playback PC (D-471..D-473, D-477), transported inside the heartbeat as 100 ms stereo blocks (D-484). No Spotify quota needed; requires loopback access: WASAPI loopback on Windows, on Linux `parecord`/`pactl` from `pulseaudio-utils` (or `pipewire-pulse` on PipeWire systems) recording the default sink's monitor. Without data the cards render no waveform at all (D-485).
 - `off`: no waveforms at all - the frontend renders neither wave nor placeholder.
 
-`/api/public/status` reports the active mode as `waveform_source`. In `daemon` mode a growing recording appears live on the current song's card via the 2 s status poll (D-483/D-473); finished recordings (complete/partial) are served per second via `GET /api/public/waveforms`, and a partial recording that started mid-song keeps its original offset - the seconds before the first recorded one are null gaps, so the wave does not slide to the card start after a reload (D-481).
+`/api/public/status` reports the active mode as `waveform_source`. In `daemon` mode a growing recording appears live on the current song's card via the 2 s status poll (`waveform_live` carries `[l, r]` pairs per 100 ms slot, D-483/D-484/D-473); finished recordings (complete/partial) are served as 100 ms stereo values via `GET /api/public/waveforms`, and a partial recording that started mid-song keeps its original offset - the slots before the first recorded one are null gaps, so the wave does not slide to the card start after a reload (D-481). Legacy 1 s mono recordings (pre-D-484) are upsampled 10x on read, so they keep displaying unchanged.
 
 ## Backup
 

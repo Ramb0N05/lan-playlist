@@ -39,11 +39,13 @@ D-477 sources:
   https://github.com/python-sounddevice/python-sounddevice/issues/609
 
 Rules: recording happens only while the backend requested it (waveform_record_requested
-in the heartbeat response) AND a track is currently playing. Exactly one RMS value
-per second; the second index is mapped from progress_ms of the playback report
-(never from the wall clock), so seeks land in the right second and no bucket is
-written twice. Samples are transported in the heartbeat as waveform_samples since
-the last waveform_ack and deleted locally only after the ack.
+in the heartbeat response) AND a track is currently playing. D-484: blocks of
+BLOCK_MS = 100 ms with a per-channel RMS pair [l, r] (stereo; one input channel is
+upmixed to both, more than two channels evaluate only the first two); the block
+index is mapped from progress_ms of the playback report (never from the wall clock),
+so seeks land in the right block and no bucket is written twice. Samples are
+transported in the heartbeat as waveform_samples since the last waveform_ack and
+deleted locally only after the ack.
 """
 
 from __future__ import annotations
@@ -60,19 +62,23 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 44100
 BYTES_PER_SAMPLE = 2  # s16le
+BLOCK_MS = 100  # D-484: one 100 ms block per capture step (10 blocks per second)
+BLOCK_FRAMES = SAMPLE_RATE * BLOCK_MS // 1000  # 4410 frames per block
 
 
 class _LinuxLoopbackStream:
     """Stream facade over a `parecord --raw` subprocess so the capture loop treats
     Windows (sounddevice InputStream) and Linux (subprocess pipe) identically:
-    context manager + read(frames) -> (samples, overflowed). One read of
-    `sample_rate` frames consumes exactly sample_rate * 2 bytes of s16le PCM
-    (88200 bytes = one 1 s block at 44100 Hz). No audio device is touched by the
-    tests: the process factory is injectable (S-03)."""
+    context manager + read(frames) -> (samples, overflowed). One read of `frames`
+    frames consumes exactly frames * channels * 2 bytes of interleaved s16le PCM
+    (D-484: 4410 frames * 2 channels * 2 bytes = 17640 bytes = one 100 ms stereo
+    block at 44100 Hz). No audio device is touched by the tests: the process
+    factory is injectable (S-03)."""
 
-    def __init__(self, proc, sample_rate: int):
+    def __init__(self, proc, sample_rate: int, channels: int = 2):
         self._proc = proc
         self._sample_rate = int(sample_rate)
+        self.channels = int(channels)  # D-484: stereo loopback
 
     def __enter__(self):
         return self
@@ -89,19 +95,18 @@ class _LinuxLoopbackStream:
         return False
 
     def read(self, frames: int):
-        want = int(frames) * BYTES_PER_SAMPLE
+        want = int(frames) * BYTES_PER_SAMPLE * self.channels
         chunk = self._proc.stdout.read(want)
         if len(chunk) < want:
             raise RuntimeError("loopback stream ended (no PulseAudio/PipeWire server or monitor gone)")
-        pcm = array("h", chunk)  # s16le
+        pcm = array("h", chunk)  # s16le, interleaved channels
         if sys.byteorder == "big":
             pcm.byteswap()
         return [s / 32768.0 for s in pcm], False
 
 
 def rms_value(samples) -> float:
-    """RMS energy of one block (mono-mixed), clamped to 0..1. One value per second
-    is enough for the bar look (no FFT)."""
+    """RMS energy of one block (mono-mixed), clamped to 0..1."""
     vals = [float(s) for s in samples] if samples is not None else []
     if not vals:
         return 0.0
@@ -111,13 +116,35 @@ def rms_value(samples) -> float:
     return min(1.0, math.sqrt(acc / len(vals)))
 
 
-def second_index_for(progress_ms) -> int:
-    """Map the playback position to its second bucket (never the wall clock)."""
+def rms_stereo(samples, channels: int = 2) -> list[float]:
+    """D-484: per-channel RMS pair [l, r] of one interleaved block, clamped to 0..1.
+    Channel decision tree: exactly 1 channel -> the mono value is copied to both
+    channels (upmix); 2 channels -> one RMS per channel; more than 2 -> only the
+    first two channels are evaluated."""
+    vals = [float(s) for s in samples] if samples is not None else []
+    ch = int(channels) if channels else 2
+    if ch <= 1:
+        v = rms_value(vals)
+        return [v, v]
+    out = []
+    for c in range(2):
+        acc = 0.0
+        n = 0
+        for i in range(c, len(vals), ch):
+            acc += vals[i] * vals[i]
+            n += 1
+        out.append(min(1.0, math.sqrt(acc / n)) if n else 0.0)
+    return out
+
+
+def block_index_for(progress_ms) -> int:
+    """D-484: map the playback position to its 100 ms block index (never the wall
+    clock, so seeks land in the right block)."""
     try:
         ms = float(progress_ms or 0)
     except (TypeError, ValueError):
         ms = 0.0
-    return max(0, int(ms // 1000))
+    return max(0, int(ms // BLOCK_MS))
 
 
 class WaveformCapture:
@@ -132,7 +159,7 @@ class WaveformCapture:
         # defaults to subprocess.Popen. Signature: factory(cmd, stdout=..., stderr=...)
         self._process_factory = process_factory
         self._lock = threading.Lock()
-        self._pending: dict[int, float] = {}
+        self._pending: dict[int, list[float]] = {}  # block_index -> [l, r] (D-484)
         self._requested = False
         self._playing = False
         self._thread: threading.Thread | None = None
@@ -142,24 +169,25 @@ class WaveformCapture:
     # --- pure mapping (unit-tested without any audio device) ---
 
     @staticmethod
-    def rms(samples) -> float:
-        return rms_value(samples)
+    def rms(samples, channels: int = 2) -> list[float]:
+        return rms_stereo(samples, channels)
 
     @staticmethod
-    def second_for(progress_ms) -> int:
-        return second_index_for(progress_ms)
+    def block_for(progress_ms) -> int:
+        return block_index_for(progress_ms)
 
-    def ingest_block(self, samples, progress_ms) -> float | None:
-        """Map one audio block to its second bucket via progress_ms and store its RMS.
-        Returns the value, or None when the bucket already exists (no double write;
-        a seek backwards never overwrites)."""
-        idx = second_index_for(progress_ms)
+    def ingest_block(self, samples, progress_ms, channels: int = 2) -> list[float] | None:
+        """D-484: map one audio block to its 100 ms block index via progress_ms and
+        store its per-channel RMS pair [l, r]. Returns the pair, or None when the
+        block index already exists (no double write; a seek backwards never
+        overwrites)."""
+        idx = block_index_for(progress_ms)
         with self._lock:
             if idx in self._pending:
                 return None
-            value = rms_value(samples)
-            self._pending[idx] = value
-            return value
+            pair = rms_stereo(samples, channels)
+            self._pending[idx] = pair
+            return pair
 
     # --- state driven by the heartbeat loop ---
 
@@ -177,12 +205,12 @@ class WaveformCapture:
             return self._requested and self._playing
 
     def samples_since(self, ack_max: int) -> list[list]:
-        """(second_index, value) pairs newer than the last ack, sorted by second."""
+        """D-484: (block_index, [l, r]) pairs newer than the last ack, sorted by block."""
         with self._lock:
             return [[k, self._pending[k]] for k in sorted(self._pending) if k > ack_max]
 
     def ack(self, max_idx: int) -> None:
-        """Delete all samples confirmed by the backend (second_index <= ack)."""
+        """Delete all samples confirmed by the backend (block_index <= ack)."""
         with self._lock:
             for k in [k for k in self._pending if k <= max_idx]:
                 del self._pending[k]
@@ -228,7 +256,7 @@ class WaveformCapture:
                 extra = wasapi(loopback=True)  # Windows WASAPI loopback
             except TypeError:
                 extra = None
-        kwargs = {"device": output_device, "channels": 2, "samplerate": self._sample_rate, "dtype": "float32"}
+        kwargs = {"device": output_device, "channels": 2, "samplerate": self._sample_rate, "dtype": "float32"}  # D-484: stereo
         if extra is not None:
             kwargs["extra_settings"] = extra
         return sd.InputStream(**kwargs)
@@ -251,8 +279,8 @@ class WaveformCapture:
     def _open_stream_linux(self):
         """D-477: Linux loopback via the system-tool subprocess chain - `parecord
         --raw` (pulseaudio-utils, or pipewire-pulse on PipeWire systems) reading the
-        default monitor as raw s16le/44100/mono on stdout. No new Python dependency.
-        Missing tools raise and the caller stays in the no-loopback state."""
+        default monitor as raw s16le/44100/stereo on stdout (D-484). No new Python
+        dependency. Missing tools raise and the caller stays in the no-loopback state."""
         if not shutil.which("parecord"):
             raise RuntimeError("parecord not found - install pulseaudio-utils (PulseAudio) or pipewire-pulse (PipeWire)")
         device = self._default_monitor_device()
@@ -261,12 +289,12 @@ class WaveformCapture:
             "--raw",
             "--format=s16le",
             f"--rate={self._sample_rate}",
-            "--channels=1",
+            "--channels=2",  # D-484: stereo
             f"--device={device}",
         ]
         factory = self._process_factory or subprocess.Popen
         proc = factory(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        return _LinuxLoopbackStream(proc, self._sample_rate)
+        return _LinuxLoopbackStream(proc, self._sample_rate, channels=2)
 
     def _run(self) -> None:
         try:
@@ -286,7 +314,7 @@ class WaveformCapture:
                         # no request or no playing track -> record nothing
                         self._stop.wait(0.25)
                         continue
-                    data, _overflowed = stream.read(frames=self._sample_rate)  # one 1 s block
+                    data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)
                     playback = {}
                     try:
                         playback = self._control.get_state() if self._control is not None else {}
@@ -295,7 +323,8 @@ class WaveformCapture:
                     # Windows sounddevice returns a numpy array; the Linux subprocess
                     # stream returns a plain list of normalized floats
                     samples = data.flatten().tolist() if hasattr(data, "flatten") else list(data)
-                    self.ingest_block(samples, (playback or {}).get("position_ms"))
+                    channels = getattr(stream, "channels", 2)
+                    self.ingest_block(samples, (playback or {}).get("position_ms"), channels)
         except Exception as exc:
             logger.warning("waveform loopback capture stopped: %s", exc)
             self.loopback_available = False

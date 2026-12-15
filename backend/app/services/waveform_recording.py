@@ -1,12 +1,18 @@
-"""D-472: storage and merge logic for daemon-recorded waveforms (mode "daemon").
+"""D-472/D-484: storage and merge logic for daemon-recorded waveforms (mode "daemon").
 
-The daemon captures one RMS value per second of the loopback stream and transports
-(since the last waveform_ack) pairs (second_index, value) inside the heartbeat.
-Seconds are indexed via progress_ms on the daemon, so seeks land in the right
-second. Merge rules: double-sends deduplicate (same second_index keeps its first
-value - a seek backwards never overwrites existing values), the row is event-scoped
-(PK event_id+spotify_track_id) and finalized on track change/stop to "complete"
-when the collected seconds cover the full duration, else "partial".
+The daemon captures one per-channel RMS pair [l, r] per BLOCK_MS = 100 ms block of
+the loopback stream (D-484) and transports (since the last waveform_ack) pairs
+(block_index, [l, r]) inside the heartbeat. Block indices are mapped via
+progress_ms on the daemon, so seeks land in the right block. Merge rules:
+double-sends deduplicate (same block_index keeps its first value - a seek backwards
+never overwrites existing values), the row is event-scoped (PK event_id +
+spotify_track_id) and finalized on track change/stop to "complete" when the
+collected blocks cover the full duration (len(blocks) * block_ms >= duration_ms),
+else "partial".
+
+Legacy rows (D-484 migration: block_ms = 1000, one mono float per second) are
+upsampled on read - every value is repeated 10x and upmixed to [v, v] - so all
+read paths (live_waveform, recordings_map) always deliver 100 ms stereo data.
 """
 
 from __future__ import annotations
@@ -23,6 +29,9 @@ from ..timeutil import to_iso
 
 logger = logging.getLogger(__name__)
 
+BLOCK_MS = 100  # D-484: capture/grid block size in ms (legacy rows: 1000)
+LEGACY_BLOCK_MS = 1000
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -32,76 +41,125 @@ def get_recording(db: Session, event_id: int, track_id: str) -> TrackWaveformRec
     return db.get(TrackWaveformRecording, (event_id, track_id))
 
 
-def _load_seconds(row: TrackWaveformRecording) -> dict[int, float]:
+def _load_blocks(row: TrackWaveformRecording) -> dict[int, list[float]]:
+    """block_index -> [l, r]. Legacy mono floats are upmixed to [v, v]; malformed
+    entries are skipped."""
     try:
         raw = json.loads(row.seconds or "{}")
     except Exception:
         return {}
-    out: dict[int, float] = {}
+    out: dict[int, list[float]] = {}
     if isinstance(raw, dict):
         for k, v in raw.items():
             try:
-                out[int(k)] = float(v)
+                idx = int(k)
             except (TypeError, ValueError):
                 continue
+            if isinstance(v, (list, tuple)) and len(v) >= 2:
+                try:
+                    out[idx] = [float(v[0]), float(v[1])]
+                except (TypeError, ValueError):
+                    continue
+            else:
+                try:
+                    f = float(v)
+                except (TypeError, ValueError):
+                    continue
+                out[idx] = [f, f]
     return out
 
 
-def _save_seconds(row: TrackWaveformRecording, seconds: dict[int, float], now: datetime) -> None:
-    row.seconds = json.dumps({str(k): seconds[k] for k in sorted(seconds)}, separators=(",", ":"))
+def _save_blocks(row: TrackWaveformRecording, blocks: dict[int, list[float]], now: datetime) -> None:
+    row.seconds = json.dumps({str(k): blocks[k] for k in sorted(blocks)}, separators=(",", ":"))
     row.updated_at = to_iso(now)
 
 
+def _ensure_block_grid(row: TrackWaveformRecording) -> dict[int, list[float]]:
+    """D-484: bring a row onto the 100 ms grid. A legacy row (block_ms = 1000, one
+    mono float per second) is upsampled in place - every second value becomes 10
+    blocks of [v, v] - so no stored data is lost when new 100 ms samples merge."""
+    blocks = _load_blocks(row)
+    grid = row.block_ms or LEGACY_BLOCK_MS
+    if grid != BLOCK_MS:
+        factor = max(1, grid // BLOCK_MS)
+        expanded: dict[int, list[float]] = {}
+        for idx, pair in blocks.items():
+            for j in range(factor):
+                expanded[idx * factor + j] = pair
+        row.block_ms = BLOCK_MS
+        return expanded
+    return blocks
+
+
+def _normalize_sample(sample) -> tuple[int, list[float]] | None:
+    """Accept [idx, [l, r]] / [idx, v] list form and the dict form with both channels
+    ({"block_index"|"index": idx, "value"|"channels": [l, r] | v)."""
+    idx = value = None
+    if isinstance(sample, (list, tuple)) and len(sample) >= 2:
+        idx, value = sample[0], sample[1]
+    elif isinstance(sample, dict):
+        idx = sample.get("block_index", sample.get("index", sample.get("second_index")))
+        value = sample.get("value", sample.get("channels"))
+    try:
+        idx = int(idx)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            return idx, [float(value[0]), float(value[1])]
+        except (TypeError, ValueError):
+            return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return idx, [f, f]
+
+
 def merge_samples(db: Session, event_id: int, track_id: str, duration_ms: int, samples: list, now: datetime | None = None) -> int:
-    """Merge (second_index, value) pairs into the recording; returns the waveform_ack
-    (highest second_index handled, -1 for an empty list). Existing seconds are never
+    """Merge (block_index, [l, r]) pairs into the recording; returns the waveform_ack
+    (highest block_index handled, -1 for an empty list). Existing blocks are never
     overwritten (dedup + seek-back protection)."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
     if row is None:
         row = TrackWaveformRecording(
             event_id=event_id, spotify_track_id=track_id, seconds="{}", duration_ms=duration_ms or 0,
-            status="growing", created_at=to_iso(now), updated_at=to_iso(now),
+            status="growing", block_ms=BLOCK_MS, created_at=to_iso(now), updated_at=to_iso(now),
         )
         db.add(row)
-    seconds = _load_seconds(row)
+    blocks = _ensure_block_grid(row)
     ack = -1
     for sample in samples or []:
-        idx = value = None
-        if isinstance(sample, (list, tuple)) and len(sample) >= 2:
-            idx, value = sample[0], sample[1]
-        elif isinstance(sample, dict):
-            idx = sample.get("second_index", sample.get("index"))
-            value = sample.get("value")
-        try:
-            idx = int(idx)
-            value = float(value)
-        except (TypeError, ValueError):
+        parsed = _normalize_sample(sample)
+        if parsed is None:
             continue
+        idx, pair = parsed
         ack = max(ack, idx)
-        if idx not in seconds:  # first write wins: no duplicate buckets, no seek-back overwrite
-            seconds[idx] = value
+        if idx not in blocks:  # first write wins: no duplicate buckets, no seek-back overwrite
+            blocks[idx] = pair
     if duration_ms:
         row.duration_ms = int(duration_ms)
-    if seconds:
+    if blocks:
         row.status = "growing"
-    _save_seconds(row, seconds, now)
+    _save_blocks(row, blocks, now)
     db.flush()
     return ack
 
 
 def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: int | None = None, now: datetime | None = None) -> str | None:
     """Finalize a growing recording on track change/stop: "complete" when the
-    collected seconds cover the duration (seconds*1000 >= duration_ms), else
-    "partial". Returns the final status (None when no row exists)."""
+    collected blocks cover the duration (len(blocks) * block_ms >= duration_ms),
+    else "partial". Returns the final status (None when no row exists)."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
     if row is None:
         return None
     if duration_ms:
         row.duration_ms = int(duration_ms)
-    seconds = _load_seconds(row)
-    covered_ms = len(seconds) * 1000
+    blocks = _load_blocks(row)
+    block_ms = row.block_ms or LEGACY_BLOCK_MS
+    covered_ms = len(blocks) * block_ms
     row.status = "complete" if row.duration_ms > 0 and covered_ms >= row.duration_ms else "partial"
     row.updated_at = to_iso(now)
     db.flush()
@@ -110,44 +168,52 @@ def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: i
 
 def needs_recording(db: Session, event_id: int, track_id: str) -> bool:
     """The backend asks the daemon to (continue) recording when no row exists or
-    the existing row is not complete yet (partial -> supplement on replay, growing
-    -> keep the request alive across daemon restarts); a complete waveform is never
-    re-recorded."""
+    the existing row is not complete yet (partial/invalidated -> record again on
+    replay, growing -> keep the request alive across daemon restarts); a complete
+    waveform is never re-recorded."""
     row = get_recording(db, event_id, track_id)
     return row is None or row.status != "complete"
 
 
-def recording_values(row: TrackWaveformRecording) -> list[float | None]:
-    """Per-second RMS values ordered by second index (bar i = second i). D-481: the list
-    is padded with None up to the highest recorded second, so a recording that started
-    mid-song (e.g. at second 30) keeps its offset after a reload - the leading nulls
-    render as gaps (D-473), they never slide the wave to the card start."""
-    seconds = _load_seconds(row)
-    if not seconds:
+def recording_values(row: TrackWaveformRecording) -> list[list[float] | None]:
+    """D-484: values on the normalized 100 ms stereo grid, ordered by block position
+    (entry i = 100 ms slot i, [l, r]). D-481: the list is padded with None up to the
+    highest recorded block, so a recording that started mid-song keeps its offset
+    after a reload - the leading nulls render as gaps, they never slide the wave to
+    the card start. Legacy rows (block_ms = 1000) are upsampled 10x and upmixed."""
+    blocks = _load_blocks(row)
+    if not blocks:
         return []
-    top = max(seconds)
-    return [seconds.get(k) for k in range(top + 1)]
+    grid = row.block_ms or LEGACY_BLOCK_MS
+    factor = max(1, grid // BLOCK_MS)
+    top = max(blocks)
+    out: list[list[float] | None] = [None] * ((top + 1) * factor)
+    for idx, pair in blocks.items():
+        for j in range(factor):
+            out[idx * factor + j] = pair
+    return out
 
 
 def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
-    """Stateless live read for /api/public/status: collected seconds plus the
-    compact values of the current (possibly still growing) recording."""
+    """Stateless live read for /api/public/status: collected blocks plus the
+    100 ms-normalized stereo values of the current (possibly still growing)
+    recording."""
     row = get_recording(db, event_id, track_id)
     if row is None:
-        return {"status": None, "seconds_collected": 0, "values": {}}
-    seconds = _load_seconds(row)
+        return {"status": None, "blocks_collected": 0, "values": {}}
+    values = recording_values(row)
     return {
         "status": row.status,
-        "seconds_collected": len(seconds),
-        "values": {str(k): seconds[k] for k in sorted(seconds)},
+        "blocks_collected": len(values),
+        "values": {str(i): v for i, v in enumerate(values) if v is not None},
     }
 
 
-def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[float | None]]:
-    """Complete read path for mode "daemon": per-second values (None-padded up to the
-    highest recorded second, D-481) for every track with a finished (complete|partial)
-    recording of the active event."""
-    out: dict[str, list[float | None]] = {}
+def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[list[float] | None]]:
+    """Complete read path for mode "daemon": 100 ms-normalized stereo values
+    (None-padded up to the highest recorded block, D-481) for every track with a
+    finished (complete|partial) recording of the active event."""
+    out: dict[str, list[list[float] | None]] = {}
     if not track_ids:
         return out
     rows = db.execute(

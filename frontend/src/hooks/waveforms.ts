@@ -52,7 +52,12 @@ export function cardWaveform(
     if (live && Object.keys(live).length > 0) {
       const idxs = Object.keys(live).map(Number).sort((a, b) => a - b);
       const sparse: (number | null)[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
-      for (const k of idxs) sparse[k] = live[String(k)];
+      for (const k of idxs) {
+        const v = live[String(k)];
+        // D-484: live values are [l, r] pairs; D-485 reworks the stereo rendering - until
+        // then the louder channel stands in for the bar
+        sparse[k] = Array.isArray(v) ? Math.max(v[0], v[1]) : v;
+      }
       const present = sparse.filter((v): v is number => v !== null);
       const max = Math.max(...present);
       const scaled = sparse.map((v) => (v === null ? null : max <= 0 ? 0 : Math.round((v / max) * 255)));

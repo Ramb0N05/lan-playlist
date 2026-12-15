@@ -1,6 +1,6 @@
-"""D-471 tests: loopback capture mapping (RMS per second, progress_ms -> second index,
-seek handling, ack dedup) and the heartbeat transport of waveform_samples /
-waveform_ack / waveform_record_requested.
+"""D-471/D-484 tests: loopback capture mapping (100 ms blocks, per-channel stereo RMS,
+progress_ms -> block index, seek handling, ack dedup) and the heartbeat transport of
+waveform_samples / waveform_ack / waveform_record_requested.
 
 No real audio device and no real Spotify API anywhere (S-03): synthetic buffers
 against the pure mapping functions, the heartbeat loop is driven with injected
@@ -13,7 +13,7 @@ import asyncio
 
 import pytest
 
-from daemon.capture import WaveformCapture, rms_value, second_index_for
+from daemon.capture import BLOCK_MS, WaveformCapture, block_index_for, rms_stereo, rms_value
 from daemon.heartbeat import build_payload, heartbeat_loop
 
 
@@ -28,35 +28,61 @@ def test_rms_value_synthetic_buffer():
     assert rms_value([2.0] * 8) == 1.0  # clamped, never above 1
 
 
-def test_second_index_for_progress_ms_mapping():
-    assert second_index_for(0) == 0
-    assert second_index_for(999) == 0
-    assert second_index_for(1000) == 1
-    assert second_index_for(61500) == 61
-    assert second_index_for(None) == 0
-    assert second_index_for("bogus") == 0
+def test_rms_stereo_per_channel_interleaved():
+    # D-484: interleaved stereo - left all 0.5, right all 0.25
+    samples = [0.5, 0.25] * 50
+    l, r = rms_stereo(samples, 2)
+    assert l == pytest.approx(0.5)
+    assert r == pytest.approx(0.25)
+    assert rms_stereo([], 2) == [0.0, 0.0]
+    assert rms_stereo(None, 2) == [0.0, 0.0]
+    l, r = rms_stereo([2.0, 2.0] * 8, 2)
+    assert l == 1.0 and r == 1.0  # clamped, never above 1
+
+
+def test_rms_stereo_channel_decision_tree():
+    # exactly 1 channel -> same value copied to both channels (mono upmix)
+    assert rms_stereo([0.5] * 100, 1) == [pytest.approx(0.5), pytest.approx(0.5)]
+    # more than 2 channels -> only the first two are evaluated (interleaved, stride 3)
+    samples = [0.9, 0.5, 0.1] * 20  # L=0.9, R=0.5, extra channel ignored
+    l, r = rms_stereo(samples, 3)
+    assert l == pytest.approx(0.9)
+    assert r == pytest.approx(0.5)
+
+
+def test_block_index_for_progress_ms_mapping():
+    # D-484: 100 ms blocks - floor(progress_ms / 100)
+    assert BLOCK_MS == 100
+    assert block_index_for(0) == 0
+    assert block_index_for(99) == 0
+    assert block_index_for(100) == 1
+    assert block_index_for(61500) == 615
+    assert block_index_for(None) == 0
+    assert block_index_for("bogus") == 0
 
 
 def test_ingest_block_maps_via_progress_ms_no_double_bucket():
     cap = WaveformCapture()
-    assert cap.ingest_block([0.5] * 100, 0) == pytest.approx(0.5)  # second 0
-    assert cap.ingest_block([0.9] * 100, 500) is None  # same second bucket -> no double write
-    assert cap.samples_since(-1) == [[0, pytest.approx(0.5)]]
-    assert cap.ingest_block([0.9] * 100, 1000) == pytest.approx(0.9)  # second 1
+    assert cap.ingest_block([0.5, 0.5] * 50, 0, 2) == [pytest.approx(0.5), pytest.approx(0.5)]  # block 0
+    assert cap.ingest_block([0.9, 0.9] * 50, 50, 2) is None  # same block -> no double write
+    assert cap.samples_since(-1) == [[0, [pytest.approx(0.5), pytest.approx(0.5)]]]
+    assert cap.ingest_block([0.9, 0.1] * 50, 100, 2) == [pytest.approx(0.9), pytest.approx(0.1)]  # block 1
 
 
 def test_ingest_block_seek_back_does_not_overwrite():
     cap = WaveformCapture()
-    cap.ingest_block([0.8] * 100, 5000)  # second 5
-    assert cap.ingest_block([0.1] * 100, 2000) == pytest.approx(0.1)  # second 2 is a new bucket
-    assert cap.ingest_block([0.1] * 100, 5000) is None  # seek back to second 5 -> keeps 0.8
-    assert cap.samples_since(-1) == [[2, pytest.approx(0.1)], [5, pytest.approx(0.8)]]
+    cap.ingest_block([0.8, 0.8] * 50, 500, 2)  # block 5
+    assert cap.ingest_block([0.1, 0.1] * 50, 200, 2) == [pytest.approx(0.1), pytest.approx(0.1)]  # block 2 is a new bucket
+    assert cap.ingest_block([0.1, 0.1] * 50, 500, 2) is None  # seek back to block 5 -> keeps 0.8
+    samples = cap.samples_since(-1)
+    assert [s[0] for s in samples] == [2, 5]
+    assert samples[1][1] == [pytest.approx(0.8), pytest.approx(0.8)]
 
 
 def test_samples_since_and_ack_dedup():
     cap = WaveformCapture()
     for i in range(5):
-        cap.ingest_block([0.1 * (i + 1)] * 10, i * 1000)
+        cap.ingest_block([0.1 * (i + 1)] * 20, i * 100, 1)  # mono upmix -> [v, v]
     assert [s[0] for s in cap.samples_since(-1)] == [0, 1, 2, 3, 4]
     assert [s[0] for s in cap.samples_since(2)] == [3, 4]
     cap.ack(3)
@@ -173,7 +199,7 @@ async def _drive(clock, sends, responses, capture, max_beats=3):
 async def test_heartbeat_loop_transports_samples_and_applies_ack():
     clock = FakeClock()
     cap = StubCapture()
-    cap.pending = {0: 0.5, 1: 0.7, 2: 0.6}
+    cap.pending = {0: [0.5, 0.4], 1: [0.7, 0.7], 2: [0.6, 0.6]}  # D-484: [l, r] pairs
     sends = []
     req = {"spotify_track_id": "t1", "duration_ms": 10000}
     responses = [
@@ -184,8 +210,8 @@ async def test_heartbeat_loop_transports_samples_and_applies_ack():
     await _drive(clock, sends, responses, cap)
     assert cap.requested is True
     assert cap.started is True  # record request started the capture
-    assert "waveform_samples" in sends[0] and sends[0]["waveform_samples"] == [[0, 0.5], [1, 0.7], [2, 0.6]]
-    assert sends[1]["waveform_samples"] == [[0, 0.5], [1, 0.7], [2, 0.6]]  # not yet acked
+    assert "waveform_samples" in sends[0] and sends[0]["waveform_samples"] == [[0, [0.5, 0.4]], [1, [0.7, 0.7]], [2, [0.6, 0.6]]]
+    assert sends[1]["waveform_samples"] == [[0, [0.5, 0.4]], [1, [0.7, 0.7]], [2, [0.6, 0.6]]]  # not yet acked
     assert "waveform_samples" not in sends[2]  # acked -> silent again
     assert cap.pending == {}  # confirmed samples deleted locally
 
@@ -205,7 +231,7 @@ async def test_heartbeat_loop_silent_without_request():
 async def test_heartbeat_loop_resends_until_ack():
     clock = FakeClock()
     cap = StubCapture()
-    cap.pending = {0: 0.5, 1: 0.7, 2: 0.9}
+    cap.pending = {0: [0.5, 0.5], 1: [0.7, 0.7], 2: [0.9, 0.9]}
     sends = []
     req = {"spotify_track_id": "t1", "duration_ms": 10000}
     responses = [
@@ -215,29 +241,29 @@ async def test_heartbeat_loop_resends_until_ack():
         {"ok": True, "waveform_record_requested": req},
     ]
     await _drive(clock, sends, responses, cap, max_beats=4)
-    assert sends[1]["waveform_samples"] == [[0, 0.5], [1, 0.7], [2, 0.9]]  # resend until acked
-    assert sends[2]["waveform_samples"] == [[0, 0.5], [1, 0.7], [2, 0.9]]  # ack of beat 2 arrives with its response
-    assert sends[3]["waveform_samples"] == [[2, 0.9]]  # only unacked samples afterwards
-    assert cap.pending == {2: 0.9}
+    assert sends[1]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.7, 0.7]], [2, [0.9, 0.9]]]  # resend until acked
+    assert sends[2]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.7, 0.7]], [2, [0.9, 0.9]]]  # ack of beat 2 arrives with its response
+    assert sends[3]["waveform_samples"] == [[2, [0.9, 0.9]]]  # only unacked samples afterwards
+    assert cap.pending == {2: [0.9, 0.9]}
 
 
 def test_capture_discard_pending_clears_unacked_samples():
     # D-480: on a track change all not-yet-acked samples are dropped (they belong to
     # the previous track and must never be merged into the new track's row)
     cap = WaveformCapture()
-    cap.ingest_block([0.1, 0.2], 0)
-    cap.ingest_block([0.3, 0.4], 180000)  # second 180 of the previous track
-    assert cap.samples_since(-1) == [[0, cap.samples_since(-1)[0][1]], [180, cap.samples_since(-1)[1][1]]]
+    cap.ingest_block([0.1, 0.2], 0, 2)
+    cap.ingest_block([0.3, 0.4], 180000, 2)  # block 1800 of the previous track (D-484)
+    assert [s[0] for s in cap.samples_since(-1)] == [0, 1800]
     cap.discard_pending()
     assert cap.samples_since(-1) == []
-    cap.ingest_block([0.1], 0)  # the new track records from second 0 again
+    cap.ingest_block([0.1, 0.1], 0, 2)  # the new track records from block 0 again
     assert [k for k, _ in cap.samples_since(-1)] == [0]
 
 
 def test_build_payload_waveform_fields():
     payload = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False,
-                            playback={"playing": True, "title": "T"}, waveform_samples=[[0, 0.5]])
-    assert payload["waveform_samples"] == [[0, 0.5]]
+                            playback={"playing": True, "title": "T"}, waveform_samples=[[0, [0.5, 0.5]]])
+    assert payload["waveform_samples"] == [[0, [0.5, 0.5]]]
     assert "loopback_available" not in payload  # heavy-only
     payload = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False,
                             playback={"playing": True, "title": "T"}, waveform_samples=[])
@@ -256,13 +282,13 @@ import struct
 import subprocess
 import sys
 
-from daemon.capture import _LinuxLoopbackStream
+from daemon.capture import BLOCK_FRAMES, _LinuxLoopbackStream
 
 
-def _pcm_block(amplitude: float, seconds: int = 1, rate: int = 44100) -> bytes:
-    """One 1 s block of raw s16le mono PCM (rate * 2 = 88200 bytes at 44100 Hz)."""
-    n = rate * seconds
-    return struct.pack("<%dh" % n, *([int(amplitude * 32767)] * n))
+def _pcm_block(amplitude: float, frames: int = BLOCK_FRAMES) -> bytes:
+    """D-484: one 100 ms block of raw interleaved s16le stereo PCM
+    (frames * 2 channels * 2 bytes = 4410 * 4 = 17640 bytes at 44100 Hz)."""
+    return struct.pack("<%dh" % (frames * 2), *([int(amplitude * 32767)] * (frames * 2)))
 
 
 class _FakeProc:
@@ -284,18 +310,18 @@ class _FakeProc:
 
 
 def test_linux_reader_s16le_rms_and_block_boundaries():
-    rate = 44100
-    data = _pcm_block(0.5) + _pcm_block(0.25)  # two 1 s blocks = 2 * 88200 bytes
-    stream = _LinuxLoopbackStream(_FakeProc(data), rate)
-    samples1, overflowed = stream.read(frames=rate)
+    # D-484: one read of BLOCK_FRAMES frames consumes one 100 ms stereo block
+    data = _pcm_block(0.5) + _pcm_block(0.25)  # two 100 ms blocks = 2 * 17640 bytes
+    stream = _LinuxLoopbackStream(_FakeProc(data), 44100, channels=2)
+    samples1, overflowed = stream.read(frames=BLOCK_FRAMES)
     assert overflowed is False
-    assert len(samples1) == rate  # exactly one 1 s block (88200 bytes) per read
-    assert rms_value(samples1) == pytest.approx(0.5, abs=1e-3)
-    samples2, _ = stream.read(frames=rate)
-    assert len(samples2) == rate
-    assert rms_value(samples2) == pytest.approx(0.25, abs=1e-3)
+    assert len(samples1) == BLOCK_FRAMES * 2  # interleaved stereo
+    assert rms_stereo(samples1, 2) == [pytest.approx(0.5, abs=1e-3), pytest.approx(0.5, abs=1e-3)]
+    samples2, _ = stream.read(frames=BLOCK_FRAMES)
+    assert len(samples2) == BLOCK_FRAMES * 2
+    assert rms_stereo(samples2, 2) == [pytest.approx(0.25, abs=1e-3), pytest.approx(0.25, abs=1e-3)]
     with pytest.raises(RuntimeError):
-        stream.read(frames=rate)  # EOF -> defined stream-ended error, no partial block
+        stream.read(frames=BLOCK_FRAMES)  # EOF -> defined stream-ended error, no partial block
 
 
 def test_linux_default_monitor_device_resolution(monkeypatch):
@@ -335,7 +361,7 @@ def test_linux_missing_tools_stay_no_loopback(monkeypatch, caplog):
 def test_linux_run_ingests_via_progress_ms_seek_and_no_double_bucket(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
-    blocks = _pcm_block(0.8) + _pcm_block(0.4) + _pcm_block(0.1)  # three 1 s blocks
+    blocks = _pcm_block(0.8) + _pcm_block(0.4) + _pcm_block(0.1)  # three 100 ms blocks
     proc = _FakeProc(blocks)
     factory_calls = []
 
@@ -343,7 +369,7 @@ def test_linux_run_ingests_via_progress_ms_seek_and_no_double_bucket(monkeypatch
         factory_calls.append(cmd)
         return proc
 
-    positions = iter([5000, 1000, 5000])  # third block seeks back to second 5
+    positions = iter([500, 100, 500])  # third block seeks back to block 5
 
     class _Ctrl:
         def get_state(self):
@@ -351,14 +377,14 @@ def test_linux_run_ingests_via_progress_ms_seek_and_no_double_bucket(monkeypatch
 
     cap = WaveformCapture(control=_Ctrl(), process_factory=factory)
     cap.set_requested(True)
-    cap.sync_playback({"playing": True, "title": "T", "position_ms": 5000})
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 500})
     cap._run()  # ingests 3 blocks, the 4th read hits EOF -> stream-ended warning, run returns
     cmd = factory_calls[0]
     assert cmd[0] == "parecord"
-    assert "--raw" in cmd and "--format=s16le" in cmd and "--rate=44100" in cmd and "--channels=1" in cmd
+    assert "--raw" in cmd and "--format=s16le" in cmd and "--rate=44100" in cmd and "--channels=2" in cmd  # D-484: stereo
     assert any(a.startswith("--device=") for a in cmd)
     samples = cap.samples_since(-1)
-    assert [s[0] for s in samples] == [1, 5]  # second index mapped via progress_ms, never the wall clock
-    assert samples[0][1] == pytest.approx(0.4, abs=1e-3)  # second 1 from the second block
-    assert samples[1][1] == pytest.approx(0.8, abs=1e-3)  # second 5; the seek back did NOT overwrite it
+    assert [s[0] for s in samples] == [1, 5]  # block index mapped via progress_ms, never the wall clock
+    assert samples[0][1] == [pytest.approx(0.4, abs=1e-3), pytest.approx(0.4, abs=1e-3)]  # block 1 from the second block
+    assert samples[1][1] == [pytest.approx(0.8, abs=1e-3), pytest.approx(0.8, abs=1e-3)]  # block 5; the seek back did NOT overwrite it
     assert proc.terminated is True  # stream closed on exit

@@ -47,9 +47,10 @@ def _safe(fn, fallback):
 def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
-    D-471: the optional "waveform_samples" field carries (second_index, value) pairs
-    since the last waveform_ack - only present when there is something to send, so
-    without a recording request the daemon stays completely silent about waveforms."""
+    D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
+    stereo pairs since the last waveform_ack - only present when there is something
+    to send, so without a recording request the daemon stays completely silent
+    about waveforms."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
@@ -106,8 +107,9 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     response confirms and deletes them in the buffer. D-471: when a capture is
     given, each beat carries the waveform samples since the last waveform_ack
     (only while the backend requested recording and a track is playing - otherwise
-    no waveform data at all), a "waveform_ack" in the response confirms and
-    deletes them locally, and a "waveform_record_requested" starts the capture."""
+    no waveform data at all), a "waveform_ack" in the response confirms the highest
+    acked block index and deletes the samples locally, and a "waveform_record_requested"
+    starts the capture."""
     send = send or send_heartbeat
     sleep = sleep or asyncio.sleep
     monotonic = monotonic or time.monotonic
@@ -129,9 +131,9 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         key = (bool(playback.get("playing")), playback.get("title"), playback.get("artist"))
         track_changed = last_key is not None and key != last_key
         if capture is not None and track_changed and wf_reset_key != key:
-            # D-480: the old waveform_ack is a second index of the PREVIOUS track (e.g.
-            # its last second 180) - with it, samples_since(ack) would never deliver the
-            # new track's seconds 0..179. Reset the ack to -1 and drop the previous
+            # D-480: the old waveform_ack is a block index of the PREVIOUS track (e.g.
+            # its last block 1800) - with it, samples_since(ack) would never deliver the
+            # new track's blocks 0..1799. Reset the ack to -1 and drop the previous
             # track's unconfirmed samples so they are never merged into the new row.
             # Once per key change, so a failed beat does not discard fresh samples.
             last_waveform_ack = -1
