@@ -125,7 +125,9 @@ export function useSmoothProgress(track: ProgressSource | null | undefined): num
     const tick = (now: number) => {
       const dt = now - last;
       last = now;
-      const target = computeDisplayedMs(track, receivedAtRef.current, now);
+      // rAF timestamps live on the performance.now() timebase, receivedAt on Date.now() -
+      // compute the elapsed base with Date.now(), dt only measures the frame gap
+      const target = computeDisplayedMs(track, receivedAtRef.current, Date.now());
       const next = smoothStepMs(displayedRef.current, target, dt, track.is_playing);
       displayedRef.current = next;
       setDisplayedMs(next);
