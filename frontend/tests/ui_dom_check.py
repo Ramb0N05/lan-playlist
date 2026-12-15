@@ -3139,6 +3139,19 @@ def main() -> int:
         # t2 (180 s) complete = 1800 blocks -> 360 buckets -> 720 bars
         set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
         set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)
+        # D-491: short song t3 (60 s < 150 s) with a complete 600-block recording -> the
+        # raw 100 ms blocks are the display buckets (no 500 ms merge)
+        def _add_short_song(db):
+            from sqlalchemy import select as _sel
+
+            from app.models import Song as _Song
+
+            if db.execute(_sel(_Song).where(_Song.spotify_track_id == "t3")).scalar_one_or_none() is None:
+                db.add(_Song(event_id=1, spotify_track_id="t3", title="Kurzer", artist="Kurzband", duration_ms=60000,
+                             added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=3))
+
+        _with_db(daemon_db, _add_short_song)
+        set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
         set_device_report(daemon_db, {"loopback_available": True}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
         daemon_proc = start_backend(port=8124, db_name=daemon_db, extra_env={"WAVEFORM_SOURCE": "daemon"})
         daemon_url = "http://127.0.0.1:8124"
@@ -3247,6 +3260,16 @@ def main() -> int:
                 set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)  # restore
 
             check("d481-partial-recording-offset", c_d481_partial_recording_keeps_offset)
+
+            def c_d491_short_song_uses_100ms_buckets():
+                # D-491: t3 (60 s < 150_000 ms) -> viewBoxWidth = ceil(60000/100) = 600 buckets,
+                # each rendered as two channel bars = 1200 rects (no 500 ms merge)
+                w3 = _wave_stats(driver, daemon_url, "queue-item-3-waveform")
+                assert w3["cls"] and "waveform-active" in w3["cls"], f"D-491: short song recording must render: {w3}"
+                assert w3["vb"] == "0 0 600 100", f"D-491: viewBox must be ceil(60000/100)=600 100-ms buckets: {w3}"
+                assert w3["n"] == 1200, f"D-491: 600 buckets x 2 halves = 1200 bars expected: {w3}"
+
+            check("d491-short-song-100ms-buckets", c_d491_short_song_uses_100ms_buckets)
 
             def c_d486_waveform_after_song_change_without_reload():
                 # D-486: load while t1 is the current song with a growing recording (live

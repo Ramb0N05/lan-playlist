@@ -14,6 +14,8 @@ const WAVEFORM_STALE_TIME_MS = 30 * 60_000;
 export const WAVEFORM_DISPLAY_BUCKET_MS = 500;
 // capture grid of the daemon recording (D-484)
 export const WAVEFORM_BLOCK_MS = 100;
+// D-491: short songs show the raw 100 ms blocks as display buckets (no 500 ms merge)
+export const WAVEFORM_SHORT_SONG_MS = 150_000;
 
 export type WavePair = [number, number];
 // api mode: plain 0..255 bucket; daemon mode: [l, r] RMS pair 0..1; null = gap (D-481)
@@ -40,8 +42,11 @@ function normalizeChannel(values: (number | null)[]): (number | null)[] {
   return values.map((v) => (v === null ? null : Math.round((v / max) * 255)));
 }
 
-// D-484/D-485: normalize per channel to 0..255 and upmix api-mode mono buckets to
-// [v, v], so every card waveform is a stereo pair list ([l, r] | null)
+// D-484/D-485/D-491: normalize per channel to 0..255 over the ENTIRE present value
+// list (old + newly added values together) and upmix api-mode mono buckets to [v, v].
+// The scaling is deterministic: if the channel maximum is unchanged, no displayed bar
+// value changes (no re-scaling jump when missing values are added later). null gaps
+// (D-481) stay null.
 export function normalizeWaveValues(values: RawWaveValue[]): (WavePair | null)[] {
   const l = normalizeChannel(values.map((v) => (Array.isArray(v) ? v[0] : v)));
   const r = normalizeChannel(values.map((v) => (Array.isArray(v) ? v[1] : v)));
@@ -82,19 +87,21 @@ export function cardWaveform(
 ): CardWaveform | null {
   if (mode === "off") return null;
   if (mode === "daemon") {
-    // D-485: viewBox width = display buckets over the song duration
-    const viewBoxWidth = Math.max(1, Math.ceil(durationMs / WAVEFORM_DISPLAY_BUCKET_MS));
+    // D-485/D-491: display bucket size - short songs (< 150 s) show the raw 100 ms
+    // blocks as buckets, longer songs merge into 500 ms buckets; api mode stays at 300
+    const bucketMs = durationMs < WAVEFORM_SHORT_SONG_MS ? WAVEFORM_BLOCK_MS : WAVEFORM_DISPLAY_BUCKET_MS;
+    const viewBoxWidth = Math.max(1, Math.ceil(durationMs / bucketMs));
     // growing: only the confirmed 100 ms blocks of the current song, live from the status poll
     const live = current && current.spotify_track_id === trackId ? current.waveform_live : undefined;
     if (live && Object.keys(live).length > 0) {
       const idxs = Object.keys(live).map(Number).sort((a, b) => a - b);
       const sparse: RawWaveValue[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
       for (const k of idxs) sparse[k] = live[String(k)];
-      return { values: bucketWaveValues(normalizeWaveValues(sparse), WAVEFORM_BLOCK_MS), viewBoxWidth };
+      return { values: bucketWaveValues(normalizeWaveValues(sparse), WAVEFORM_BLOCK_MS, bucketMs), viewBoxWidth };
     }
     // complete/partial recordings come via the batched waveforms endpoint (100 ms stereo blocks)
     const rec = waveforms?.[trackId];
-    if (rec && rec.length) return { values: bucketWaveValues(normalizeWaveValues(rec), WAVEFORM_BLOCK_MS), viewBoxWidth };
+    if (rec && rec.length) return { values: bucketWaveValues(normalizeWaveValues(rec), WAVEFORM_BLOCK_MS, bucketMs), viewBoxWidth };
     return { values: null, viewBoxWidth };
   }
   // api mode: unchanged D-453 path (300 buckets 0..255, upmixed to both halves, no bucketing)
