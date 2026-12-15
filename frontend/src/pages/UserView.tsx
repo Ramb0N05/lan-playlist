@@ -44,23 +44,25 @@ export function UserView() {
     }
   }, [status.data?.current?.spotify_track_id, queryClient]);
   // D-493: controlled waveform refetch while the current song records (same rule as
-  // PublicHome - at most every 5 s when the collected block count grows, never per 1 s tick)
-  const wfGrowRef = useRef({ at: 0, blocks: -1 });
+  // PublicHome - gate checked on a 1 s timer, invalidate at most every 5 s)
+  const wfGrowRef = useRef({ at: 0, seen: -1 });
   useEffect(() => {
     const cur = status.data?.current;
     if (waveformMode !== "daemon" || !cur?.spotify_track_id) return;
     const st = cur.waveform_recording_status;
     if (st !== "growing" && st !== "partial") return;
-    const blocks = cur.waveform_blocks_collected ?? 0;
-    const now = Date.now();
-    const ref = wfGrowRef.current;
-    if (blocks > ref.blocks && now - ref.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
-      wfGrowRef.current = { at: now, blocks };
-      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
-    } else if (blocks !== ref.blocks) {
-      wfGrowRef.current = { at: ref.at, blocks };
-    }
-  }, [status.data?.current, waveformMode, queryClient]);
+    const id = setInterval(() => {
+      const c = queryClient.getQueryData<PublicStatus>(["public-status"])?.current;
+      const blocks = c?.waveform_blocks_collected ?? 0;
+      const now = Date.now();
+      const ref = wfGrowRef.current;
+      if (blocks > ref.seen && now - ref.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
+        wfGrowRef.current = { at: now, seen: blocks };
+        queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+      }
+    }, 1_000);
+    return () => clearInterval(id);
+  }, [waveformMode, status.data?.current?.spotify_track_id, status.data?.current?.waveform_recording_status, queryClient]);
   useEffect(() => {
     if (me.data?.display_name !== undefined) setDisplayName(me.data.display_name ?? "");
   }, [me.data?.display_name]);

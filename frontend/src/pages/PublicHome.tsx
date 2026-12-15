@@ -175,26 +175,27 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
 
   // D-493: while the current song records in daemon mode (growing/partial and the
   // collected block count grows), refresh the waveform queries in a controlled way -
-  // at most every 5 s, never on the 1 s poll tick - so supplemented values arrive
-  // without a reload; the song-change invalidation (D-486) stays
-  const wfGrowRef = useRef({ at: 0, blocks: -1 });
+  // the gate is checked on a 1 s timer (the status data itself may not change between
+  // polls), the invalidate fires at most every 5 s, never on the 1 s poll tick; the
+  // song-change invalidation (D-486) stays
+  const wfGrowRef = useRef({ at: 0, seen: -1 });
   useEffect(() => {
     const cur = s?.current;
     if (waveformMode !== "daemon" || !cur?.spotify_track_id) return;
     const st = cur.waveform_recording_status;
     if (st !== "growing" && st !== "partial") return;
-    const blocks = cur.waveform_blocks_collected ?? 0;
-    const now = Date.now();
-    const ref = wfGrowRef.current;
-    if (blocks > ref.blocks && now - ref.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
-      wfGrowRef.current = { at: now, blocks };
-      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
-    } else if (blocks !== ref.blocks) {
-      // track growth even inside the 5 s gate so the next gate check compares against
-      // the latest block count
-      wfGrowRef.current = { at: ref.at, blocks };
-    }
-  }, [s?.current, waveformMode, queryClient]);
+    const id = setInterval(() => {
+      const c = queryClient.getQueryData<PublicStatus>(["public-status"])?.current;
+      const blocks = c?.waveform_blocks_collected ?? 0;
+      const now = Date.now();
+      const ref = wfGrowRef.current;
+      if (blocks > ref.seen && now - ref.at >= WAVEFORM_GROW_REFETCH_MIN_MS) {
+        wfGrowRef.current = { at: now, seen: blocks };
+        queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+      }
+    }, 1_000);
+    return () => clearInterval(id);
+  }, [waveformMode, s?.current?.spotify_track_id, s?.current?.waveform_recording_status, queryClient]);
 
   const copyPlaylistLink = async () => {
     if (!s?.playlist_url) return;

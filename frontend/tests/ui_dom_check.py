@@ -1798,8 +1798,8 @@ def main() -> int:
             assert "h-8 w-8" in scls, f"D-489: sync button must be a 32x32 IconBtn: {scls!r}"
             heading_row = driver.execute_script(
                 "const b = document.querySelector(\"[data-testid='sync-playlist']\");"
-                "const row = b.parentElement; const h = row.querySelector('h2');"
-                "return {sameRow: !!h && Math.abs(h.getBoundingClientRect().y - b.getBoundingClientRect().y) < 24, cls: row.className};"
+                "const row = b.closest('.justify-between'); const h = row ? row.querySelector('h2') : null;"
+                "return {sameRow: !!h && Math.abs(h.getBoundingClientRect().y - b.getBoundingClientRect().y) < 24, cls: row ? row.className : null};"
             )
             assert heading_row["sameRow"] and "justify-between" in heading_row["cls"], heading_row
             # C8/C11: cover per row is exactly 48x48 from the 64x64 source (cover_url),
@@ -3500,8 +3500,16 @@ def main() -> int:
 
             def c_d495_invalidate_all_daemon():
                 # D-495: daemon mode - button visible, click invalidates every recording row
-                driver.get(daemon_url)  # still logged in as admin on this origin (d487 check)
+                driver.get(daemon_url)
                 time.sleep(1.2)
+                if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-admin']"):
+                    # not logged in on this origin anymore -> log in as admin
+                    _wait_for("nav-login").click()
+                    time.sleep(0.5)
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+                    time.sleep(1.5)
                 _wait_for("nav-admin").click()
                 _wait_for("tab-playlist").click()
                 _wait_for("song-row-1")
