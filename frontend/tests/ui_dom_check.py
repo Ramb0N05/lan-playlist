@@ -3467,12 +3467,13 @@ def main() -> int:
             check("d493-controlled-waveform-refetch", c_d493_controlled_waveform_refetch)
 
             def c_d498_position_never_behind_waveform():
-                # D-498: t1 has 80 confirmed blocks (waveform frontier = 8000 ms) while the
-                # playback report says position 1000 ms - the displayed position must snap
-                # to >= 0:08, stay monotonic across the 1 s recording poll (D-492) and never
-                # fall below the newest waveform frontier
-                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
-                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000})
+                # D-503 (aendert D-498): t1 has a COMPLETE recording (2000 blocks = the full
+                # 200 s song) while the playback report says position 30 s - the displayed
+                # position must follow the play (~0:30, monotonic) and must NOT be pinned at
+                # the song end (3:20): waveform_blocks_collected is the frontier of the
+                # current play (0 without a recording session), not the stored row length
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(2000)}, "complete", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000})
                 try:
                     driver.get(daemon_url)
                     time.sleep(2.5)
@@ -3483,11 +3484,11 @@ def main() -> int:
                         return int(m.group(1)) * 60 + int(m.group(2)) if m else None
 
                     p1 = prog_sec()
-                    assert p1 is not None and p1 >= 8, f"D-498: displayed position must be >= waveform frontier (8 s): {p1}"
+                    assert p1 is not None and 29 <= p1 <= 33, f"D-503/D-498: display must follow the play (~0:30), not the song end: {p1}"
                     time.sleep(2.5)
                     p2 = prog_sec()
                     assert p2 is not None and p2 >= p1, f"D-498: displayed position must be monotonic: {p1} -> {p2}"
-                    assert p2 >= 8, f"D-498: displayed position must stay >= waveform frontier: {p2}"
+                    assert p2 <= 36, f"D-503/D-498: display must not be pinned at the song end (3:20): {p2}"
                 finally:
                     # restore the d486 starting state (t1 growing with 130 blocks at 8 s)
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)

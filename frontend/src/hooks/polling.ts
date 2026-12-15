@@ -39,8 +39,10 @@ export interface ProgressSource {
   waveform_blocks_collected?: number | null; // D-498: daemon mode, confirmed 100 ms blocks of the current song
 }
 
-// D-498: lower bound for the displayed position from the newest waveform info -
-// the newest waveform_live/blocks_collected frontier (collected 100 ms blocks * 100 ms)
+// D-498/D-503: lower bound for the displayed position from the newest waveform info -
+// the frontier of the CURRENT play (waveform_blocks_collected = highest block index of
+// this play + 1, 0 without a recording session) * 100 ms; it restarts with every song
+// because the backend reports the new play's frontier, never the stored row length
 export function waveformFloorMs(track: ProgressSource | null | undefined): number {
   const blocks = track?.waveform_blocks_collected ?? 0;
   return Math.max(0, blocks) * WAVEFORM_BLOCK_MS;

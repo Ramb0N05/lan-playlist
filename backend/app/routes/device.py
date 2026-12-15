@@ -125,12 +125,16 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             wf_mode = waveform_recording.recording_mode(wf_row)
             if song_changed and new_playback.get("playing"):
                 # D-497: a new play of this track begins -> open its recording session
+                # D-503: "frontier" tracks the highest block index delivered in THIS
+                # play + 1 - the position floor of the status endpoint is derived from
+                # it, not from the length of the whole stored row
                 _wf_sessions[(wf_event.id, wf_track)] = {
                     "mode": wf_mode,
                     "existing": waveform_recording.block_indices(wf_row),
                     "new": set(),
                     "levels": {},
                     "samples": [],
+                    "frontier": 0,
                 }
             if isinstance(waveform_samples, list) and waveform_samples:
                 sess = _wf_sessions.get((wf_event.id, wf_track))
@@ -140,12 +144,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                     for idx, pair in waveform_recording.parse_samples(waveform_samples):
                         sess["samples"].append([idx, pair])
                         sess["levels"][idx] = waveform_recording.block_level(pair)
+                        sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
                 else:
                     if sess is not None:
                         for idx, pair in waveform_recording.parse_samples(waveform_samples):
                             if idx not in sess["existing"]:
                                 sess["new"].add(idx)
                             sess["levels"][idx] = waveform_recording.block_level(pair)
+                            sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
                     waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_track, wf_duration, waveform_samples)
             if song_changed or not new_playback.get("playing"):
                 prev_song = None

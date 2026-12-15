@@ -362,7 +362,9 @@ async def test_status_live_fields_in_daemon_mode(db, event, song, device, monkey
     assert res["waveform_capture_available"] is True
     cur = res["current"]
     assert cur["spotify_track_id"] == "trk-rec"
-    assert cur["waveform_blocks_collected"] == 3
+    # D-503: without a recording session (no heartbeat opened one here) the frontier
+    # is 0 - the floor is inactive and pins nothing; waveform_live still carries the row
+    assert cur["waveform_blocks_collected"] == 0
     assert cur["waveform_live"] == {"0": [0.5, 0.5], "1": [0.8, 0.8], "2": [0.3, 0.3]}
     assert cur["waveform_recording_status"] == "growing"
 
@@ -896,3 +898,37 @@ def test_d500_heartbeat_stores_daemon_version_and_devices_endpoint_serves_it(db,
     device_routes.heartbeat(_beat({**PLAYING, "position_ms": 2000}), db=db, x_device_token="tok")
     db.commit()
     assert dev.daemon_version == "9.9.9-test"
+
+
+# --- D-503 (aendert D-498): waveform_blocks_collected = frontier of the CURRENT play ---
+
+
+def test_d503_blocks_collected_is_play_frontier_not_row_length(db, event, song, device, monkeypatch):
+    import asyncio as _asyncio
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    # a COMPLETE recording already exists (100 blocks = full 10 s song)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    # a new play starts (heartbeat with song change) -> session opens with frontier 0
+    device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["spotify_track_id"] == "trk-rec"
+    # D-503: not the row length 100 (which would pin the position at the song end)
+    assert res["current"]["waveform_blocks_collected"] == 0
+    # blocks delivered in THIS play advance the frontier (highest index + 1)
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 3100}, samples=[[30, [0.6, 0.6]], [31, [0.6, 0.6]]]), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["waveform_blocks_collected"] == 32
+    # play ends, song plays again -> new session, the frontier restarts small
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 10000, "playing": False}), db=db, x_device_token="tok")
+    db.commit()
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 200}, samples=[[2, [0.7, 0.7]]]), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["waveform_blocks_collected"] == 3  # new play frontier, not 100
+    device_routes._wf_sessions.clear()

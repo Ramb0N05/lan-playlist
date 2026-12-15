@@ -134,7 +134,15 @@ async def public_status(db: Session = Depends(get_db)):
 
             live = waveform_recording.live_waveform(db, event.id, track_id)
             current["waveform_recording_status"] = live["status"]
-            current["waveform_blocks_collected"] = live["blocks_collected"]
+            # D-503 (aendert D-498): waveform_blocks_collected is the frontier of the
+            # CURRENT play (highest block index delivered in this play + 1), not the
+            # length of the whole stored row - otherwise a complete wave would pin the
+            # displayed position at the song end. Without a recording session (e.g.
+            # after a backend restart) it is 0 and the floor is inactive.
+            from ..routes import device as _device_routes
+
+            sess = _device_routes._wf_sessions.get((event.id, track_id))
+            current["waveform_blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
             current["waveform_live"] = live["values"]
             current["waveform_bpm"] = live["bpm"]  # D-499: live BPM of the current song
     from ..services.playlist import song_display_fields
