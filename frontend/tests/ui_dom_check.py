@@ -455,7 +455,7 @@ def main() -> int:
             assert box["w"] <= 300 + 1 and box["h"] <= 300 + 1, f"B7: cover must be capped at 300x300: {box}"
             assert abs(box["rowH"] - box["contentH"]) < 2, f"cover must not grow the row beyond the content: {box}"
             # C11: the large cover uses the 300x300 source
-            assert big.get_attribute("src") == "http://img/t1-300", f"large cover must use cover_url_300: {big.get_attribute('src')}"
+            assert big.get_attribute("src") == "http://img/t1-640", f"D-513: large cover must use the 640px source (cover_url_large): {big.get_attribute('src')}"
             # block 5: queue cover renders above the progress fill
             qcov_cls = has("cover-1").get_attribute("class") or ""
             assert "z-10" in qcov_cls and "relative" in qcov_cls
@@ -1236,7 +1236,7 @@ def main() -> int:
             assert dlg["href"] == "https://open.spotify.com/track/t1", f"D-446: spotify link: {dlg['href']!r}"
             # D-465: large cover after the heading - square, side = min(300px, dialog inner
             # width), horizontally centered in the dialog card (testid song-detail-cover kept)
-            assert dlg["coverSrc"] == "http://img/t1-300", f"D-465: cover src: {dlg}"
+            assert dlg["coverSrc"] == "http://img/t1-640", f"D-513/D-465: dialog cover src must use the 640px source: {dlg}"
             assert "cover-img" in (dlg["coverCls"] or ""), f"D-465: cover keeps the cover-img class: {dlg['coverCls']!r}"
             cover_geo = driver.execute_script(
                 "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
@@ -2143,7 +2143,7 @@ def main() -> int:
             assert abs(mbox["w"] - mbox["h"]) < 0.6, f"cover box not square: {mbox}"
             assert abs(mbox["h"] - (mbox["cardH"] - 32)) < 2, f"cover height must equal card inner height (cardH-32): {mbox}"
             assert abs(mbox["rowH"] - mbox["contentH"]) < 2, f"cover must not grow the row beyond the content: {mbox}"
-            assert mcov.get_attribute("src") == "http://img/t1-300", f"monitoring large cover must use cover_url_300: {mcov.get_attribute('src')}"
+            assert mcov.get_attribute("src") == "http://img/t1-640", f"D-513: monitoring large cover must use the 640px source: {mcov.get_attribute('src')}"
             # D-458: the large monitoring cover opens the song detail dialog
             mcov.click()
             time.sleep(0.8)
@@ -3670,7 +3670,8 @@ def main() -> int:
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
                 )
                 assert badge and badge["display"] != "none", f"D-499: desktop must show the waveform BPM badge: {badge}"
-                assert "120" in badge["text"], f"D-499: t1 i%5 pattern -> 120 BPM: {badge}"
+                # D-511: estimator output within +-3 BPM of the 120 BPM fixture pattern
+                assert int(badge["text"].split()[0]) in (118, 119, 120, 121, 122, 123), f"D-499: t1 i%5 pattern -> ~120 BPM: {badge}"
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
                 time.sleep(1.2)
                 # D-512 (aendert D-499): the dialog BPM lives in the waveform area (testid
@@ -3774,8 +3775,8 @@ def main() -> int:
 
             def c_d512_queue_card_fixed_height_on_current_toggle():
                 # D-512a: the queue card has a fixed height that covers the bold current song -
-                # offsetHeight must be identical before/after the isCurrent transition and
-                # the content must not be clipped (scrollHeight <= clientHeight)
+                # offsetHeight must be identical across isCurrent transitions (current -> not
+                # current -> current) and the content must not be clipped
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
                 driver.get(daemon_url)
                 time.sleep(1.5)
@@ -3786,33 +3787,30 @@ def main() -> int:
                         "return li ? {h: li.offsetHeight, sh: li.scrollHeight, ch: li.clientHeight, current: li.className.includes('font-semibold')} : null;"
                     )
 
-                m1 = card_metrics()
-                assert m1 and not m1["current"], f"D-512 seed: row 1 must not be current yet: {m1}"
+                def wait_for(current: bool):
+                    deadline = time.time() + 9
+                    m = None
+                    while time.time() < deadline:
+                        m = card_metrics()
+                        if m and m["current"] == current:
+                            return m
+                        time.sleep(0.25)
+                    return m
+
+                m1 = wait_for(True)  # seed report: Testlied is the current song
+                assert m1 and m1["current"], f"D-512 seed: row 1 must be current: {m1}"
                 h1 = m1["h"]
-                # make row 1 the current song (it already is the reported song - force the
-                # highlight via a fresh report with a changed position to retrigger)
-                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 9000})
-                deadline = time.time() + 8
-                m2 = m1
-                while time.time() < deadline:
-                    m2 = card_metrics()
-                    if m2 and m2["current"]:
-                        break
-                    time.sleep(0.25)
-                assert m2 and m2["current"], f"D-512: row 1 must become current: {m2}"
-                assert m2["h"] == h1, f"D-512: card height changed on isCurrent toggle: {h1} -> {m2['h']}"
-                assert m2["sh"] <= m2["ch"], f"D-512: card content clipped (bold current song must fit): scrollHeight {m2['sh']} > clientHeight {m2['ch']}"
-                # and back: song change to t2 -> row 1 loses the highlight, height identical
+                assert m1["sh"] <= m1["ch"], f"D-512: card content clipped while current: {m1}"
+                # song change to t2 -> row 1 loses the highlight, height identical
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
-                deadline = time.time() + 8
-                m3 = m2
-                while time.time() < deadline:
-                    m3 = card_metrics()
-                    if m3 and not m3["current"]:
-                        break
-                    time.sleep(0.25)
-                assert m3 and not m3["current"] and m3["h"] == h1, f"D-512: height must stay identical after losing current: {h1} vs {m3}"
+                m2 = wait_for(False)
+                assert m2 and not m2["current"], f"D-512: row 1 must lose current: {m2}"
+                assert m2["h"] == h1, f"D-512: card height changed on isCurrent toggle: {h1} -> {m2['h']}"
+                # back to t1 -> current again, height still identical
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                m3 = wait_for(True)
+                assert m3 and m3["current"] and m3["h"] == h1, f"D-512: height must stay identical after regaining current: {h1} vs {m3}"
+                assert m3["sh"] <= m3["ch"], f"D-512: card content clipped (bold current song must fit): {m3}"
 
             check("d512-queue-card-fixed-height", c_d512_queue_card_fixed_height_on_current_toggle)
 
