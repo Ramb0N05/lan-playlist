@@ -1055,3 +1055,79 @@ def test_d506_heartbeat_without_samples_publishes_only_position(db, event, song,
     db.commit()
     assert [e for e, _ in events] == ["position"]  # no waveform delta without samples
     device_routes._wf_sessions.clear()
+
+
+# --- D-508 (aendert D-503/D-498): a repeat of the same song resets the play frontier ---
+
+
+def test_d508_repeat_of_same_song_resets_play_frontier(db, event, song, device, monkeypatch):
+    import asyncio as _asyncio
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    # a COMPLETE recording already exists (100 blocks = the full 10 s song)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    # play 1 starts (song change) and delivers blocks up to index 90
+    device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 9000}, samples=[[89, [0.2, 0.2]], [90, [0.6, 0.6]]]), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["waveform_blocks_collected"] == 91  # frontier of play 1
+    # seamless repeat: same (playing, title, artist) key, position jumps back 9000 -> 200 (> 5 s)
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 200}, samples=[[2, [0.7, 0.7]]]), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    # D-508: the frontier reset - block 2 of the NEW play -> 3, not the old play's 91
+    assert res["current"]["waveform_blocks_collected"] == 3
+    # the previous play of this track was ended and counted (D-497 recording_plays)
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.recording_plays == 1
+    # a small backward jump (50 ms, report jitter) must NOT reset the frontier
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 150}), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["waveform_blocks_collected"] == 3, "small backward jump must not reset the play frontier"
+    device_routes._wf_sessions.clear()
+
+
+# --- D-509 (aendert D-506): SSE position events carry the track identity ---
+
+
+def test_d509_position_event_carries_track_identity(db, event, song, device, monkeypatch):
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    db.commit()
+    pos = next(d for e, d in events if e == "position")
+    assert pos["spotify_track_id"] == "trk-rec" and pos["song_id"] == song.id
+    # an unmatched title (song not in the queue) -> null identity, no crash
+    events.clear()
+    device_routes.heartbeat(_beat({"playing": True, "title": "Unbekannt", "artist": "Niemand", "position_ms": 500}), db=db, x_device_token="tok")
+    db.commit()
+    pos = next(d for e, d in events if e == "position")
+    assert pos["spotify_track_id"] is None and pos["song_id"] is None
+    device_routes._wf_sessions.clear()
+
+
+async def test_d509_sse_snapshot_carries_track_identity(db, event, song, device, monkeypatch):
+    import asyncio as _asyncio
+
+    _daemon_mode(monkeypatch)
+    device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": [], "loopback_available": True})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    resp = await public_routes.public_status_stream(db=db)
+    it = resp.body_iterator.__aiter__()
+    try:
+        first = await _asyncio.wait_for(it.__anext__(), timeout=2)
+        assert "event: snapshot" in first
+        snap = json.loads(first.split("data: ", 1)[1].strip())
+        assert snap["spotify_track_id"] == "trk-rec" and snap["song_id"] == song.id
+    finally:
+        await resp.body_iterator.aclose()

@@ -17,6 +17,10 @@ from ..timeutil import utcnow_iso
 
 router = APIRouter(prefix="/api/device", tags=["device"])
 
+# D-508: a repeat of the same song (same title/artist/playing key) whose position
+# jumps back by more than this is a new play - the play frontier resets
+REPEAT_JUMP_BACK_MS = 5000
+
 # D-497: in-memory per-play recording sessions, keyed (event_id, spotify_track_id).
 # A session opens when a matched track starts playing (song change to playing) and
 # closes on track change/stop; it accumulates the play's delivered block levels
@@ -92,12 +96,18 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # change records the playback start server-side (observed_via="daemon"), before the
     # commit; the marker last_play_start_{event_id} in record_play_observation keeps the
     # web_api fallback in watchdog_tick from double-counting the same start
+    hb_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+    # D-509: matched Song of the current playback (also while paused), used for the
+    # track identity of the SSE position events
+    hb_song = None
+    if hb_event is not None and new_playback.get("title"):
+        hb_song = match_daemon_track(db, hb_event.id, new_playback.get("title"), new_playback.get("artist"))
     if new_playback.get("playing") and new_playback.get("title"):
         from ..scheduler.jobs import record_daemon_play_seconds, record_play_observation
 
-        event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        event = hb_event
         if event is not None:
-            song = match_daemon_track(db, event.id, new_playback.get("title"), new_playback.get("artist"))
+            song = hb_song
             if song is not None:
                 if song_changed:
                     record_play_observation(db, event.id, song.spotify_track_id, observed_via="daemon")
@@ -124,7 +134,22 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             wf_track = wf_song.spotify_track_id
             wf_row = waveform_recording.get_recording(db, wf_event.id, wf_track)
             wf_mode = waveform_recording.recording_mode(wf_row)
-            if song_changed and new_playback.get("playing"):
+            # D-508: a seamless repeat of the same song keeps the (playing, title,
+            # artist) key unchanged, so song_changed stays False - detect it via the
+            # position jump back (> REPEAT_JUMP_BACK_MS) and reset the play frontier
+            repeat_play = False
+            if not song_changed and new_playback.get("playing") and prev_playback.get("playing") and prev_playback.get("title"):
+                same_track = (prev_playback.get("title"), prev_playback.get("artist")) == (new_playback.get("title"), new_playback.get("artist"))
+                if same_track:
+                    try:
+                        jump_back = float(prev_playback.get("position_ms") or 0) - float(new_playback.get("position_ms") or 0)
+                    except (TypeError, ValueError):
+                        jump_back = 0.0
+                    repeat_play = jump_back > REPEAT_JUMP_BACK_MS
+            if (song_changed or repeat_play) and new_playback.get("playing"):
+                if repeat_play:
+                    # D-508: the previous play of this track ends before the repeat starts
+                    _end_wf_play(db, wf_event.id, wf_track, wf_duration)
                 # D-497: a new play of this track begins -> open its recording session
                 # D-503: "frontier" tracks the highest block index delivered in THIS
                 # play + 1 - the position floor of the status endpoint is derived from
@@ -191,6 +216,11 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             "position_ms": new_playback.get("position_ms"),
             "is_playing": bool(new_playback.get("playing")),
             "observed_at": utcnow_iso(),
+            # D-509: track identity - the frontend applies the event only when it matches
+            # the current song, otherwise it refetches the status (a stale event must not
+            # patch its position into the previous song's current object)
+            "spotify_track_id": hb_song.spotify_track_id if hb_song is not None else None,
+            "song_id": hb_song.id if hb_song is not None else None,
         })
         if wf_delta is not None:
             live_hub.publish("blocks", wf_delta)

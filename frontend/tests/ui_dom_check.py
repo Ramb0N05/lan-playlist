@@ -3507,6 +3507,79 @@ def main() -> int:
 
             check("d506-sse-fallback-poll-1s", c_d506_sse_fallback_poll_1s)
 
+            def c_d509_sse_position_identity_mismatch_keeps_old_song():
+                # D-509: a heartbeat for the NEXT song publishes a position event with the
+                # new track's identity while the UI still shows the old song - the event
+                # must NOT patch the new position into the old current object (pre-fix:
+                # "0:01 von 3:20" = Adminsong's position inside Testlied's line); instead
+                # the identity mismatch triggers a status refetch
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                driver.get(daemon_url)
+                time.sleep(1.5)
+
+                def cur_prog():
+                    return text_of("current-progress")  # "m:ss von m:ss"
+
+                p0 = cur_prog()
+                assert p0.endswith("3:20"), f"D-509 seed: expected Testlied (3:20 total): {p0!r}"
+                # heartbeat for Adminsong (t2, 180 s) at position 1000 -> SSE position event
+                # with t2 identity while the cached current is still t1
+                httpx.post(
+                    f"{daemon_url}/api/device/heartbeat",
+                    json={
+                        "spotify_process_status": "running",
+                        "playback": {"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000},
+                        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                        "default_device": "d1",
+                    },
+                    headers={"X-Device-Token": "tok"},
+                    timeout=5,
+                )
+                time.sleep(1.5)  # SSE event + triggered refetch arrive well before the 5 s poll
+                p1 = cur_prog()
+                assert not (p1.startswith("0:01") and p1.endswith("3:20")), f"D-509: stale-identity event patched the new position into the old song: {p0!r} -> {p1!r}"
+                # restore the seed state (Testlied at 8 s)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d509-sse-position-identity-mismatch", c_d509_sse_position_identity_mismatch_keeps_old_song)
+
+            def c_d510_position_lead_resyncs_on_sse():
+                # D-510: the displayed position leads the server position by POSITION_LEAD_MS
+                # (500 ms) so the progress between SSE events looks continuous; the lead never
+                # accumulates (every SSE position event resyncs the base) and the display
+                # stays monotonic - sampled over a few SSE beats at a fixed position
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000})
+                driver.get(daemon_url)
+                time.sleep(1.5)
+
+                def secs():
+                    t = text_of("current-progress")
+                    head = t.split(" von ")[0]
+                    m, s = head.split(":")
+                    return int(m) * 60 + int(s)
+
+                samples = []
+                for _ in range(4):
+                    httpx.post(
+                        f"{daemon_url}/api/device/heartbeat",
+                        json={
+                            "spotify_process_status": "running",
+                            "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000},
+                            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                            "default_device": "d1",
+                        },
+                        headers={"X-Device-Token": "tok"},
+                        timeout=5,
+                    )
+                    time.sleep(0.6)
+                    samples.append(secs())
+                assert all(v >= 30 for v in samples), f"D-510: display below the server base: {samples}"
+                assert all(b >= a for a, b in zip(samples, samples[1:])), f"D-510: visible backwards jump across SSE resyncs: {samples}"
+                assert samples[-1] <= 30 + 3, f"D-510: lead accumulated across SSE resyncs: {samples}"
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d510-position-lead-resync", c_d510_position_lead_resyncs_on_sse)
+
             def c_d493_controlled_waveform_refetch():
                 # D-493: while t1 records (growing), growing block counts trigger a
                 # controlled waveforms refetch (at most every 5 s, not per 1 s poll) without reload

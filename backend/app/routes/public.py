@@ -226,6 +226,9 @@ def _live_snapshot(db: Session) -> dict:
         "is_playing": bool(state.get("is_playing")),
         "observed_at": state.get("observed_at"),
         "track_id": state.get("track_id"),
+        # D-509: track identity, same fields the position events carry
+        "spotify_track_id": state.get("track_id"),
+        "song_id": state.get("song_id"),
         "waveform_live": {},
         "blocks_collected": 0,
         "waveform_bpm": None,

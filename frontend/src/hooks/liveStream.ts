@@ -18,6 +18,11 @@ export function sseFallbackActive(): boolean {
 
 type CurrentPatch = Partial<NonNullable<PublicStatus["current"]>>;
 
+// D-509: freshness of the newest SSE live data - a status poll answer with an older
+// observed_at must not overwrite these fields again
+let lastSseObservedAt: string | null = null;
+let lastSsePatch: CurrentPatch | null = null;
+
 export function useStatusStream(enabled: boolean) {
   const queryClient = useQueryClient();
   useEffect(() => {
@@ -41,19 +46,48 @@ export function useStatusStream(enabled: boolean) {
         progress_ms: d.position_ms,
         is_playing: d.is_playing,
         observed_at: d.observed_at,
+        spotify_track_id: d.spotify_track_id ?? d.track_id ?? null,
+        song_id: d.song_id ?? null,
         waveform_live: d.waveform_live,
         waveform_blocks_collected: d.blocks_collected,
         waveform_bpm: d.waveform_bpm,
       });
+      if (d.observed_at) lastSseObservedAt = d.observed_at;
     });
     es.addEventListener("position", (ev) => {
       const d = parse(ev);
-      applyCurrent({
+      // D-509: apply only when the event's track identity matches the current song;
+      // a stale event (song already changed) must not patch its position into the old
+      // current object - refetch the status instead so the identity catches up
+      let mismatch = false;
+      queryClient.setQueryData<PublicStatus>(["public-status"], (old) => {
+        if (!old || !old.current) return old; // nothing to patch -> no refetch needed
+        const evTrack = d.spotify_track_id ?? null;
+        const curTrack = old.current.spotify_track_id ?? null;
+        const sameTrack = evTrack === null ? curTrack === null : evTrack === curTrack;
+        if (!sameTrack) {
+          mismatch = true;
+          return old;
+        }
+        return {
+          ...old,
+          current: {
+            ...old.current,
+            position_ms: d.position_ms,
+            progress_ms: d.position_ms,
+            is_playing: d.is_playing,
+            observed_at: d.observed_at,
+          },
+        };
+      });
+      if (d.observed_at) lastSseObservedAt = d.observed_at;
+      lastSsePatch = {
         position_ms: d.position_ms,
         progress_ms: d.position_ms,
         is_playing: d.is_playing,
         observed_at: d.observed_at,
-      });
+      };
+      if (mismatch) queryClient.invalidateQueries({ queryKey: ["public-status"] });
     });
     es.addEventListener("blocks", (ev) => {
       const d = parse(ev);
@@ -73,6 +107,26 @@ export function useStatusStream(enabled: boolean) {
         es.close();
       }
     };
-    return () => es.close();
+    // D-509: guard against in-flight poll answers - a fetched status whose
+    // current.observed_at is older than the newest SSE event must not overwrite the
+    // newer live fields (position, observed_at) delivered by the stream
+    let guarding = false;
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryKey[0] !== "public-status") return;
+      if (event.action.type !== "success" || event.action.manual) return; // only real fetches (poll answers)
+      if (guarding || !lastSseObservedAt || !lastSsePatch) return;
+      const data = event.query.state.data as PublicStatus | undefined;
+      const cur = data?.current?.observed_at;
+      if (!cur || cur >= lastSseObservedAt) return;
+      guarding = true;
+      queryClient.setQueryData<PublicStatus>(["public-status"], (old) =>
+        old && old.current ? { ...old, current: { ...old.current, ...lastSsePatch, observed_at: lastSseObservedAt } } : old,
+      );
+      guarding = false;
+    });
+    return () => {
+      unsubscribe();
+      es.close();
+    };
   }, [enabled, queryClient]);
 }

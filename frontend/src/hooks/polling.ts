@@ -55,12 +55,17 @@ export function waveformFloorMs(track: ProgressSource | null | undefined): numbe
   return Math.max(0, blocks) * WAVEFORM_BLOCK_MS;
 }
 
-// displayed position = server position + elapsed time since the client received
+// D-510: the displayed position leads the server position by a constant so the
+// progress between SSE events / polls looks continuous; every SSE position event
+// resyncs the base (new position_ms + observed_at), so the lead never accumulates
+export const POSITION_LEAD_MS = 500;
+
+// displayed position = server position + lead + elapsed time since the client received
 // the response (client receive time avoids clock skew); frozen while paused,
 // clamped to the song duration
 export function computeDisplayedMs(current: ProgressSource, receivedAt: number, now: number): number {
   const base = current.position_ms ?? current.progress_ms ?? 0;
-  let value = current.is_playing ? base + (now - receivedAt) : base;
+  let value = current.is_playing ? base + POSITION_LEAD_MS + (now - receivedAt) : base;
   if (current.duration_ms > 0) value = Math.min(value, current.duration_ms);
   return Math.max(0, value);
 }
