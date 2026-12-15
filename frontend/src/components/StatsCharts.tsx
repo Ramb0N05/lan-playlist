@@ -18,6 +18,17 @@ function useIsBelowMd(): boolean {
   return below;
 }
 
+// D-464: single-line category label with ellipsis when the title overflows the reserved
+// label width; the "#{position}" prefix always stays fully readable (~0.6 * fontSize per char)
+function ellipsizeTick(position: number, title: string, maxWidthPx: number): string {
+  const prefix = `#${position}`;
+  const full = `${prefix} ${title}`;
+  const maxChars = Math.max(prefix.length + 2, Math.floor(maxWidthPx / 7.2));
+  if (full.length <= maxChars) return full;
+  const keep = Math.max(1, maxChars - prefix.length - 2);
+  return `${prefix} ${title.slice(0, keep).trimEnd()}\u2026`;
+}
+
 export interface StatsChartData {
   per_user: { name: string; songs: number; minutes: number }[];
   adds_per_day: { day: string; count: number }[];
@@ -29,13 +40,15 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
   // D-455: below md the partial-plays labels show the title like the plays chart;
   // from md only "#{position}" with a reserved label width of at most 48px
   const belowMd = useIsBelowMd();
-  // B6: plays chart data (drives the dynamic chart height); B1: category label "#{position} {title}"
-  const playsData = (data?.plays_per_song ?? []).map((p) => ({ name: `#${p.position} ${p.title}`, Abspielungen: p.plays }));
+  // B6: plays chart data (drives the dynamic chart height); B1 + D-464: category label
+  // "#{position} {title}", single line, title truncated with ellipsis (prefix stays readable)
+  const playsData = (data?.plays_per_song ?? []).map((p) => ({ name: ellipsizeTick(p.position, p.title, 150), Abspielungen: p.plays }));
   // D-445: the plays chart row order defines the order of both song charts; the partial
   // chart is sorted to match (via position); D-455: the title is part of the label only below md
+  // (D-464: also there single-line with ellipsis)
   const playsOrder = (data?.plays_per_song ?? []).map((p) => p.position);
   const partialPlaysData = (data?.partial_plays_per_song ?? [])
-    .map((p) => ({ name: belowMd ? `#${p.position} ${p.title}` : `#${p.position}`, Teilweise: p.plays, position: p.position }))
+    .map((p) => ({ name: belowMd ? ellipsizeTick(p.position, p.title, 150) : `#${p.position}`, Teilweise: p.plays, position: p.position }))
     .sort((a, b) => playsOrder.indexOf(a.position) - playsOrder.indexOf(b.position));
   return (
     <div className="space-y-4">
@@ -68,10 +81,11 @@ export function StatsCharts({ data, prefix }: { data: StatsChartData | undefined
           </ResponsiveContainer>
         </div>
       </div>
-      {/* D-445: from md the two song charts sit side by side in two equal-width columns
-          (same chart content width), below md stacked as before; identical row order in
-          both charts (the plays order, matched via position) */}
-      <div className="grid gap-2 md:grid-cols-2">
+      {/* D-445 + D-464: from md the two song charts sit side by side; the grid columns are
+          unequal (song-charts-grid in index.css) so the plays plot area is exactly 15%
+          wider than the partial-plays plot area (YAxis 150 vs 48 compensated); below md
+          stacked full-width as before; identical row order in both charts */}
+      <div className="song-charts-grid grid gap-2">
         {/* B6: horizontal bars with a category axis and a height that grows with the
             entry count, so every song title stays fully readable */}
         <div style={{ height: Math.max(160, 56 + playsData.length * 30) }} data-testid={`${prefix}-plays`}>

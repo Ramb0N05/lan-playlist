@@ -71,6 +71,19 @@ html.light .cover-img {
   box-shadow: 0 0 8px 2px rgb(0 0 0 / 0.18);
 }
 
+/* D-464: from md the plays chart's plot area is exactly 15% wider than the
+   partial-plays plot area. Column widths compensate the different YAxis widths
+   (150 vs 48 px) and the default 5 px chart margins on each side:
+   plot = column - yaxis - 10; with gap 8 px: col1 = 1.15*(W-226px)/2.15 + 160px,
+   col2 = (W-226px)/2.15 + 58px. Below md both charts stay stacked full-width. */
+@media (min-width: 768px) {
+  .song-charts-grid {
+    grid-template-columns:
+      calc((100% - 226px) * 1.15 / 2.15 + 160px)
+      calc((100% - 226px) / 2.15 + 58px);
+  }
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;

@@ -372,7 +372,7 @@ def main() -> int:
                 "return {playsTop: c.getBoundingClientRect().top, usersBottom: u.getBoundingClientRect().bottom, grid: c.parentElement.className};"
             )
             assert stats_card["playsTop"] >= stats_card["usersBottom"] - 1, "plays chart must be below the users chart"
-            assert "md:grid-cols-2" in stats_card["grid"], "D-445: the two song charts share a two-column grid from md"
+            assert "song-charts-grid" in stats_card["grid"], "D-445/D-464: the two song charts share the song-charts-grid (two columns from md)"
             assert "Top-Songs" not in driver.page_source
             link = has("playlist-link")
             assert "open.spotify.com/playlist/pl1" in link.get_attribute("href")
@@ -826,6 +826,20 @@ def main() -> int:
             assert data["chartH"] >= 400, f"chart must grow with 12 entries (56+12*30=416): h={data['chartH']}"
             for t in data["ticks"]:
                 assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"tick clipped at 12 entries: {t}"
+            # D-464: an overflowing title truncates to a single-line label with ellipsis;
+            # the "#{position}" prefix stays fully readable and the tick stays in bounds
+            driver.execute_cdp_cmd(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": "window.__playsOverride = " + _json.dumps([{"title": "Sehr langer Songtitel der definitiv nicht komplett in die Achsenbeschriftung passt", "plays": 5, "position": 7}]) + ";"},
+            )
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            data = _chart_ticks()
+            long_ticks = [t["txt"] for t in data["ticks"] if t["txt"].startswith("#7")]
+            assert long_ticks and long_ticks[0].startswith("#7 ") and long_ticks[0].endswith("\u2026"), f"D-464: long title must truncate with ellipsis: {long_ticks}"
+            assert "passt" not in " ".join(t["txt"] for t in data["ticks"]), f"D-464: full long title must not render: {data['ticks']}"
+            for t in data["ticks"]:
+                assert t["x"] >= data["chartX"] - 1 and t["x"] + t["w"] <= data["chartX"] + data["chartW"] + 1, f"D-464: tick clipped: {t}"
             driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__playsOverride = undefined;"})
             driver.get(BACKEND_URL)
             time.sleep(1.5)
@@ -844,7 +858,21 @@ def main() -> int:
 
         check("chart-plays-readable", c_chart_plays_readable)
 
-        # --- D-445: plays/partial-plays side by side from md, stacked below md, identical row order ---
+        # --- D-445 + D-464: plays/partial-plays side by side from md (plays plot 15% wider),
+        #     stacked full-width below md, identical row order ---
+        def _plot_width(tid):
+            # plot area width via the bottom value-axis line (spans the full plot width)
+            return driver.execute_script(
+                "const c = document.querySelector(\"[data-testid='" + tid + "']\");"
+                "if (!c) return null;"
+                "const line = c.querySelector('.recharts-xAxis .recharts-cartesian-axis-line');"
+                "if (line) return line.getBoundingClientRect().width;"
+                "const bars = Array.from(c.querySelectorAll('.recharts-bar-rectangle path'));"
+                "if (!bars.length) return null;"
+                "const xs = bars.map((b) => b.getBoundingClientRect().x);"
+                "return {minX: Math.min(...xs), surface: c.querySelector('.recharts-surface').getBoundingClientRect().width};"
+            )
+
         def c_d445_chart_layout():
             driver.get(BACKEND_URL)
             time.sleep(1.5)
@@ -853,7 +881,7 @@ def main() -> int:
                 time.sleep(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"), "chart-public-plays not found"
             time.sleep(0.6)
-            # desktop 1280px: two equal columns side by side, renamed headings
+            # desktop 1280px: two columns side by side, renamed headings
             geo = driver.execute_script(
                 "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
                 "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
@@ -866,7 +894,11 @@ def main() -> int:
             )
             assert geo["ph"] == "Plays je Song" and geo["qh"] == "Partial-Plays je Song", f"D-445 headings: {geo['ph']!r} / {geo['qh']!r}"
             assert abs(geo["pTop"] - geo["qTop"]) < 3 and geo["qLeft"] > geo["pLeft"] + 50, f"D-445: side by side at 1280px: {geo}"
-            assert abs(geo["pW"] - geo["qW"]) < 4, f"D-445: equal column widths: {geo}"
+            # D-464: from md the plays plot area is 15% wider than the partial plot area
+            pw = _plot_width("chart-public-plays")
+            qw = _plot_width("chart-public-partial-plays")
+            assert isinstance(pw, float) and isinstance(qw, float), f"D-464: plot widths measurable: {pw} {qw}"
+            assert abs(pw / qw - 1.15) < 0.02, f"D-464: plays plot must be 1.15x the partial plot at md+: {pw} vs {qw} (ratio {pw / qw:.4f})"
             # identical row order: plays tick labels "#n title" vs partial "#n" in the same order
             p_pos = [t.split(" ")[0] for t in geo["pTicks"] if t.startswith("#")]
             q_pos = [t for t in geo["qTicks"] if t.startswith("#")]
@@ -882,6 +914,10 @@ def main() -> int:
                     "return {stacked: qr.top >= pr.bottom - 2};"
                 )
                 assert geo_m["stacked"], f"D-445: stacked below md at 375px: {geo_m}"
+                # D-464: below md unchanged - both plots span the full column width (equal)
+                pw_m = _plot_width("chart-public-plays")
+                qw_m = _plot_width("chart-public-partial-plays")
+                assert isinstance(pw_m, float) and isinstance(qw_m, float) and abs(pw_m - qw_m) < 3, f"D-464: below md both plots stay equal full-width: {pw_m} vs {qw_m}"
                 # D-455: below md the partial-plays category labels show "#{position} {title}"
                 q_ticks_m = driver.execute_script(
                     "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
