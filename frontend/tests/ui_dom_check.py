@@ -2043,14 +2043,15 @@ def main() -> int:
 
         check("monitoring-progress-ticks", c_monitoring_progress_ticks)
 
-        def c_monitoring_poll_5s():
-            # MOD-363: monitoring status polls every 5 s like the public page
+        def c_monitoring_poll_3s():
+            # MOD-363/D-482: monitoring status polls every 3 s like the public page -
+            # in a 6.5 s window at least 2 and at most 4 polls (a 5 s poll would show only 1)
             base = driver.execute_script("return window.__monCalls")
             time.sleep(6.5)
             calls = driver.execute_script("return window.__monCalls")
-            assert calls - base <= 2, f"monitoring status polled too often: {base} -> {calls}"
+            assert 2 <= calls - base <= 4, f"monitoring status poll is not the 3 s cadence: {base} -> {calls}"
 
-        check("monitoring-poll-5s", c_monitoring_poll_5s)
+        check("monitoring-poll-3s", c_monitoring_poll_3s)
 
         def c_gap2_admin():
             # MOD-366: no side-by-side input/button/label pair in the admin UI uses another gap than gap-2
