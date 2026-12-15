@@ -60,7 +60,9 @@ export function useStatusStream(enabled: boolean) {
       queryClient.setQueryData<PublicStatus>(["public-status"], (old) => {
         if (!old || !old.current) return old;
         const live = { ...(old.current.waveform_live ?? {}) };
-        for (const [k, v] of Object.entries(d.samples ?? {})) live[k] = v as [number, number];
+        // the backend sends the delta as a list of [block_index, [l, r]] pairs
+        const samples: [string | number, [number, number]][] = Array.isArray(d.samples) ? d.samples : Object.entries(d.samples ?? {});
+        for (const [k, v] of samples) live[String(k)] = v;
         return { ...old, current: { ...old.current, waveform_live: live, waveform_blocks_collected: d.blocks_collected } };
       });
     });

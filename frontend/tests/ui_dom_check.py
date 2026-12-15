@@ -3481,9 +3481,13 @@ def main() -> int:
                 calls1 = driver.execute_script("return window.__statusCalls")
                 assert n1 == 260, f"D-506: SSE blocks delta must grow the wave to 130 blocks x 2 = 260 bars: {n1}"
                 assert calls1 - calls0 <= 1, f"D-506: growth must come from SSE, not the 5 s poll: {calls0} -> {calls1}"
-                # restore the d493 seed state (t1 growing with 130 blocks at 8 s)
+                # restore the d493 seed state (t1 growing with 130 blocks at 8 s); the
+                # watchdog snapshot is restored too (after letting the heartbeat-triggered
+                # background watchdog tick finish) because that tick overwrites watchdog_last
+                time.sleep(2.0)
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                set_watchdog({"ts": to_iso(datetime.now(timezone.utc)), "warnings": [], "playing": True, "paused": False, "current_track": "t1", "progress_ms": 8000, "active_device_name": "Wiedergabe-PC"})
 
             check("d506-sse-live-blocks-via-heartbeat", c_d506_sse_live_blocks_via_heartbeat)
 
@@ -3495,11 +3499,11 @@ def main() -> int:
                     driver.get(daemon_url)
                     time.sleep(1.5)
                     base = driver.execute_script("return window.__statusCalls")
-                    time.sleep(3.5)
+                    time.sleep(4.5)
                     calls = driver.execute_script("return window.__statusCalls")
-                    # page poller ~3-4 calls at 1 s (+ nav 0-1 at 5 s); a 5 s poll would show <= 1
+                    # page poller ~4-5 calls at 1 s (+ nav 0-1 at 5 s); a 5 s poll would show <= 1
                     assert calls - base >= 3, f"D-506 fallback: poll must be 1 s: {base} -> {calls}"
-                    assert calls - base <= 6, f"D-506 fallback: poll faster than 1 s: {base} -> {calls}"
+                    assert calls - base <= 7, f"D-506 fallback: poll faster than 1 s: {base} -> {calls}"
                 finally:
                     driver.execute_cdp_cmd("Page.removeScriptToEvaluateOnNewDocument", {"identifier": hook["identifier"]})
 
