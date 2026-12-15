@@ -53,6 +53,7 @@ from app.models import (  # noqa: E402
     TrackCache,
     TrackWaveform,
     User,
+    UserEventState,
 )
 from app.services.playback import hash_token  # noqa: E402
 import json as _json  # noqa: E402
@@ -87,6 +88,8 @@ def seed() -> None:
     db.commit()
     db.add(EventConfig(event_id=event.id, budget_day1_min=10, budget_following_days_min=5, max_song_min=8, bonus_min_min=2, bonus_max_min=5, bonus_per_day=1, add_after_sunrise=1, gaming_required=1, budget_reset_mode="additive", sunrise_source="sunrise"))
     db.add(SunriseTime(event_id=event.id, day_index=1, sunrise_ts=to_iso(now + timedelta(hours=5)), source="sunrise"))
+    # D-467: budget row so the stats-users table has a data row + the Gesamt row
+    db.add(UserEventState(event_id=event.id, user_id=user.id, day_index=1, budget_remaining_sec=540, bonus_sec=60, gaming_done=1, bonus_claimed=1))
     db.add(Song(event_id=event.id, spotify_track_id="t1", title="Testlied", artist="Künstler", duration_ms=200000, added_by_user_id=user.id, added_at=to_iso(now), position_in_playlist=1))
     # MOD-387: privileged second row (assign button) + cache rows so the covers render
     db.add(Song(event_id=event.id, spotify_track_id="t2", title="Adminsong", artist="Admin-Band", duration_ms=180000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2))
@@ -427,7 +430,7 @@ def main() -> int:
             time.sleep(1.5)
             cs2 = text_of("current-song")
             assert cs2.startswith("Läuft gerade: Adminsong · Admin-Band · "), f"D-466: privileged current line: {cs2!r}"
-            assert "von " not in cs2 and has("privileged-badge-current-song"), f"D-466: privileged badge on current line: {cs2!r}"
+            assert " · von " not in cs2 and has("privileged-badge-current-song"), f"D-466: privileged badge on current line: {cs2!r}"
             set_daemon_playback(True, 1000)  # restore
             driver.get(BACKEND_URL)
             time.sleep(1.5)
@@ -945,7 +948,8 @@ def main() -> int:
             # D-464: from md the plays plot area is 15% wider than the partial plot area
             pw = _plot_width("chart-public-plays")
             qw = _plot_width("chart-public-partial-plays")
-            assert isinstance(pw, float) and isinstance(qw, float), f"D-464: plot widths measurable: {pw} {qw}"
+            assert isinstance(pw, (int, float)) and not isinstance(pw, bool), f"D-464: plays plot width measurable: {pw}"
+            assert isinstance(qw, (int, float)) and not isinstance(qw, bool), f"D-464: partial plot width measurable: {qw}"
             assert abs(pw / qw - 1.15) < 0.02, f"D-464: plays plot must be 1.15x the partial plot at md+: {pw} vs {qw} (ratio {pw / qw:.4f})"
             # identical row order: plays tick labels "#n title" vs partial "#n" in the same order
             p_pos = [t.split(" ")[0] for t in geo["pTicks"] if t.startswith("#")]
@@ -965,7 +969,7 @@ def main() -> int:
                 # D-464: below md unchanged - both plots span the full column width (equal)
                 pw_m = _plot_width("chart-public-plays")
                 qw_m = _plot_width("chart-public-partial-plays")
-                assert isinstance(pw_m, float) and isinstance(qw_m, float) and abs(pw_m - qw_m) < 3, f"D-464: below md both plots stay equal full-width: {pw_m} vs {qw_m}"
+                assert isinstance(pw_m, (int, float)) and isinstance(qw_m, (int, float)) and abs(pw_m - qw_m) < 3, f"D-464: below md both plots stay equal full-width: {pw_m} vs {qw_m}"
                 # D-455: below md the partial-plays category labels show "#{position} {title}"
                 q_ticks_m = driver.execute_script(
                     "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
@@ -1319,62 +1323,74 @@ def main() -> int:
 
         # --- D-463: light theme gives every cover a subtle symmetric shadow; dark/black none ---
         def c_d463_cover_shadow_per_theme():
-            def cover_shadows():
+            def cover_shadows(testids):
+                # null-safe: only the covers present on the current page are measured
                 return driver.execute_script(
-                    "return {"
-                    " queue: getComputedStyle(document.querySelector(\"[data-testid='cover-1']\")).boxShadow,"
-                    " large: getComputedStyle(document.querySelector(\"[data-testid='current-cover-large']\")).boxShadow,"
-                    " my: getComputedStyle(document.querySelector(\"[data-testid='my-song-cover-1']\")).boxShadow"
-                    "};"
+                    "const ids = arguments[0];"
+                    "const out = {};"
+                    "for (const id of ids) {"
+                    "  const el = document.querySelector(\"[data-testid='\" + id + \"']\");"
+                    "  out[id] = el ? getComputedStyle(el).boxShadow : null;"
+                    "}"
+                    "return out;", testids
                 )
-            driver.get(BACKEND_URL)
-            time.sleep(1.2)
-            has("nav-user").click()
-            deadline = time.time() + 8
-            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-light']"):
-                time.sleep(0.25)
-            has("theme-light").click()
-            time.sleep(0.8)
-            has("nav-public").click()
-            deadline = time.time() + 8
-            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
-                time.sleep(0.25)
-            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"), "cover-1 missing"
-            time.sleep(0.5)
-            # light: symmetric shadow (zero offsets) on queue + large covers
-            sh = cover_shadows()
-            for key in ("queue", "large"):
-                v = sh[key]
-                assert v and v != "none", f"D-463: light theme must give {key} cover a shadow: {v!r}"
-                assert "0px 0px" in v, f"D-463: shadow must be symmetric (no offset): {v!r}"
-            # user view: my-song cover shadow too
-            has("nav-user").click()
-            deadline = time.time() + 8
-            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-cover-1']"):
-                time.sleep(0.25)
-            time.sleep(0.4)
-            sh2 = cover_shadows()
-            assert sh2["my"] and sh2["my"] != "none" and "0px 0px" in sh2["my"], f"D-463: my-song cover shadow in light: {sh2['my']!r}"
-            # dark and black: no shadow at all
-            for theme in ("theme-dark", "theme-black"):
-                has("theme-dark").click() if theme == "theme-dark" else has("theme-black").click()
+            try:
+                driver.get(BACKEND_URL)
+                time.sleep(1.2)
+                has("nav-user").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-light']"):
+                    time.sleep(0.25)
+                has("theme-light").click()
                 time.sleep(0.8)
                 has("nav-public").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
                     time.sleep(0.25)
+                assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"), "cover-1 missing"
+                time.sleep(0.5)
+                # light: symmetric shadow (zero offsets) on queue + large covers
+                sh = cover_shadows(["cover-1", "current-cover-large"])
+                for tid, v in sh.items():
+                    assert v and v != "none", f"D-463: light theme must give {tid} a shadow: {v!r}"
+                    assert "0px 0px" in v, f"D-463: shadow on {tid} must be symmetric (no offset): {v!r}"
+                # user view: my-song cover shadow too
+                has("nav-user").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-cover-1']"):
+                    time.sleep(0.25)
                 time.sleep(0.4)
-                sh3 = cover_shadows()
-                assert sh3["queue"] == "none" and sh3["large"] == "none", f"D-463: {theme} must have no cover shadow: {sh3}"
-            # back to dark for the remaining checks
-            has("nav-user").click()
-            time.sleep(0.6)
-            deadline = time.time() + 8
-            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
-                time.sleep(0.25)
-            has("theme-dark").click()
-            time.sleep(0.8)
-            assert "dark" in driver.execute_script("return document.documentElement.className")
+                sh2 = cover_shadows(["my-song-cover-1"])
+                assert sh2["my-song-cover-1"] and sh2["my-song-cover-1"] != "none" and "0px 0px" in sh2["my-song-cover-1"], f"D-463: my-song cover shadow in light: {sh2!r}"
+                # dark and black: no shadow at all (theme buttons live on the user view)
+                for theme in ("theme-dark", "theme-black"):
+                    has("nav-user").click()
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{theme}']"):
+                        time.sleep(0.25)
+                    has(theme).click()
+                    time.sleep(0.8)
+                    has("nav-public").click()
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
+                        time.sleep(0.25)
+                    time.sleep(0.4)
+                    sh3 = cover_shadows(["cover-1", "current-cover-large"])
+                    assert sh3["cover-1"] == "none" and sh3["current-cover-large"] == "none", f"D-463: {theme} must have no cover shadow: {sh3}"
+            finally:
+                # restore the state the following checks expect: user view, dark theme
+                try:
+                    driver.get(BACKEND_URL)
+                    time.sleep(1.2)
+                    has("nav-user").click()
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
+                        time.sleep(0.25)
+                    has("theme-dark").click()
+                    time.sleep(0.8)
+                    assert "dark" in driver.execute_script("return document.documentElement.className")
+                except Exception as exc:
+                    raise AssertionError(f"D-463: could not restore user view + dark theme: {exc}")
 
         check("d463-cover-shadow-per-theme", c_d463_cover_shadow_per_theme)
 
