@@ -28,6 +28,9 @@ linux = [
 windows = [
     "pywin32>=306",
     "pycaw>=20230407",
+    # D-471: WASAPI loopback capture for daemon-mode waveforms (imported lazily, so
+    # headless CI and Linux installs never need it; wheels bundle PortAudio)
+    "sounddevice>=0.5",
 ]
 test = [
     "pytest>=9.2",

@@ -44,9 +44,12 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
-    MOD-130: the optional "log" field carries daemon log entries (max 100)."""
+    MOD-130: the optional "log" field carries daemon log entries (max 100).
+    D-471: the optional "waveform_samples" field carries (second_index, value) pairs
+    since the last waveform_ack - only present when there is something to send, so
+    without a recording request the daemon stays completely silent about waveforms."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
@@ -55,11 +58,15 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
     }
     if log_entries:
         payload["log"] = log_entries
+    if waveform_samples:
+        payload["waveform_samples"] = waveform_samples
     if include_heavy:
         audio_devices = _safe(devices.list_devices, [])
         payload["listener_address"] = f"{lan_ip()}:{config.listener_port}"
         payload["audio_devices"] = audio_devices
         payload["default_device"] = next((d["id"] for d in audio_devices if d.get("is_default")), None)
+        if loopback_available is not None:
+            payload["loopback_available"] = bool(loopback_available)
     return payload
 
 
@@ -71,8 +78,10 @@ async def send_heartbeat(
     include_heavy: bool = True,
     playback: dict | None = None,
     log_entries: list | None = None,
+    waveform_samples: list | None = None,
+    loopback_available: bool | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available)
     async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.post(
             f"{config.app_url}/api/device/heartbeat",
@@ -89,17 +98,22 @@ async def send_heartbeat(
     return response.json()
 
 
-async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None, log_buffer=None) -> None:
+async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None, log_buffer=None, capture=None) -> None:
     """Send a heartbeat every heartbeat_interval_sec; immediate (throttled) extra
     beat on playing/title/artist change. `send`, `sleep` and `monotonic` are
     injectable for tests. MOD-130: when a log_buffer is given, each beat carries
     the daemon log entries since the backend's last log_ack; a "log_ack" in the
-    response confirms and deletes them in the buffer."""
+    response confirms and deletes them in the buffer. D-471: when a capture is
+    given, each beat carries the waveform samples since the last waveform_ack
+    (only while the backend requested recording and a track is playing - otherwise
+    no waveform data at all), a "waveform_ack" in the response confirms and
+    deletes them locally, and a "waveform_record_requested" starts the capture."""
     send = send or send_heartbeat
     sleep = sleep or asyncio.sleep
     monotonic = monotonic or time.monotonic
     interval = float(config.heartbeat_interval_sec)
     last_log_ack = 0
+    last_waveform_ack = -1
     poll = min(interval, MIN_IMMEDIATE_BEAT_GAP_SEC)
     beat_count = 0
     last_sent = monotonic() - interval  # first beat goes out immediately
@@ -118,15 +132,32 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
             include_heavy = beat_count % HEAVY_BEAT_EVERY == 0 or listener != last_listener or heavy_requested
             try:
                 log_entries = log_buffer.entries_since(last_log_ack) if log_buffer is not None else None
+                wf_kwargs: dict = {}
+                if capture is not None:
+                    capture.sync_playback(playback)
+                    wf_samples = capture.samples_since(last_waveform_ack)
+                    if wf_samples:
+                        wf_kwargs["waveform_samples"] = wf_samples  # silent when empty (no request -> no data)
+                    if include_heavy:
+                        wf_kwargs["loopback_available"] = capture.loopback_available
                 if log_entries is not None:
-                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, log_entries=log_entries)
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, log_entries=log_entries, **wf_kwargs)
                 else:
-                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback)
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, **wf_kwargs)
                 err_code = (result.get("error") or {}).get("code") if isinstance(result, dict) else None
                 heavy_requested = err_code == "heavy_payload_requested"
                 if log_buffer is not None and isinstance(result, dict) and isinstance(result.get("log_ack"), int):
                     last_log_ack = result["log_ack"]
                     log_buffer.ack(last_log_ack)  # MOD-130: backend confirmed -> delete locally
+                if capture is not None and isinstance(result, dict):
+                    if isinstance(result.get("waveform_ack"), int):
+                        last_waveform_ack = max(last_waveform_ack, result["waveform_ack"])
+                        capture.ack(result["waveform_ack"])  # D-471: confirmed -> delete locally
+                    if "waveform_record_requested" in result:
+                        capture.set_requested(True)
+                        capture.ensure_started()
+                    else:
+                        capture.set_requested(False)
                 last_sent = monotonic()
                 last_key = key
                 last_listener = listener

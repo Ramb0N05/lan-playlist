@@ -74,10 +74,15 @@ async def run() -> None:
         "daemon starting on port %s (platform=%s, version=%s, dbus_backend=%s)",
         config.listener_port, sys.platform, get_version(), dbus_backend_name(control),
     )
+    # D-471: loopback capture for daemon-mode waveforms; started lazily on the first
+    # waveform_record_requested from the backend (own thread, lazy audio import)
+    from .capture import WaveformCapture
+
+    capture = WaveformCapture(control)
     await asyncio.gather(
         server.serve(),
         supervision_loop(),
-        heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer),
+        heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer, capture=capture),
     )
 
 
