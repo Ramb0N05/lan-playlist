@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -249,12 +249,16 @@ def public_stats_charts(db: Session = Depends(get_db)):
 
 @router.get("/songs/{song_id}/play-info")
 def public_song_play_info(song_id: int, db: Session = Depends(get_db)):
-    """D-457: DB-only play info for one song - never calls the Spotify API.
+    """D-457/D-465: DB-only play info for one song - never calls the Spotify API.
     Returns {plays, partial_plays, last_plays (up to 3 started_at, descending), eta_ms}.
-    eta_ms decision tree: song is the currently playing one -> 0; song not in the
-    active event's queue -> null; otherwise the remaining runtime of the current song
-    (build_current_playback_state, DB-only) plus the summed duration_ms of all queue
-    songs with a position strictly between the current and the target position."""
+    eta_ms (D-465, cyclic queue): with c = position of the currently playing song,
+    rem = duration_ms - position_ms of the current song, t = target position,
+    N = highest queue position:
+      - no current song: eta = sum of duration_ms of positions 1..t-1
+      - t > c: eta = rem + sum of positions c+1..t-1
+      - t <= c (incl. t == c): eta = rem + sum of positions c+1..N + positions 1..t-1
+        (t == c: exactly the total queue runtime minus position_ms)
+      - target not in the active event's queue -> null."""
     from fastapi import HTTPException
 
     from ..models import PlayHistory, SongPlayCounter
@@ -274,24 +278,28 @@ def public_song_play_info(song_id: int, db: Session = Depends(get_db)):
     eta_ms = None
     if event is not None and song.event_id == event.id:
         state = build_current_playback_state(db)
-        if state.get("song_id") == song.id:
-            eta_ms = 0  # the song is the currently playing one
+        # D-465: the queue is cyclic - wrap around from the last position to position 1
+        queue_durations = {
+            s.position_in_playlist: (s.duration_ms or 0)
+            for s in db.execute(
+                select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
+            ).scalars().all()
+        }
+        target_pos = song.position_in_playlist
+        if state.get("title"):
+            remaining_ms = max(0, (state.get("duration_ms") or 0) - (state.get("position_ms") or 0))
+            current_pos = state.get("position") or 0
         else:
             remaining_ms = 0
-            current_position = 0
-            if state.get("title"):
-                duration_ms = state.get("duration_ms") or 0
-                position_ms = state.get("position_ms") or 0
-                remaining_ms = max(0, duration_ms - position_ms)
-                current_position = state.get("position") or 0
-            between_ms = db.execute(
-                select(func.sum(Song.duration_ms)).where(
-                    Song.event_id == event.id,
-                    Song.position_in_playlist > current_position,
-                    Song.position_in_playlist < song.position_in_playlist,
-                )
-            ).scalar_one() or 0
-            eta_ms = remaining_ms + between_ms
+            current_pos = 0
+        if target_pos > current_pos:
+            eta_ms = remaining_ms + sum(d for p, d in queue_durations.items() if current_pos < p < target_pos)
+        else:
+            eta_ms = (
+                remaining_ms
+                + sum(d for p, d in queue_durations.items() if p > current_pos)
+                + sum(d for p, d in queue_durations.items() if 0 < p < target_pos)
+            )
     return {
         "plays": counter.plays if counter else 0,
         "partial_plays": counter.partial_plays if counter else 0,

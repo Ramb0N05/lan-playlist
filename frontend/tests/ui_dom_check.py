@@ -995,18 +995,53 @@ def main() -> int:
             assert "3:20" in dlg["dur"], f"D-446: duration 200000ms = 3:20: {dlg['dur']!r}"
             assert "bob" in dlg["user"], f"D-446: user line: {dlg['user']!r}"
             assert dlg["href"] == "https://open.spotify.com/track/t1", f"D-446: spotify link: {dlg['href']!r}"
-            # D-458: 64x64 cover directly after the heading
-            assert dlg["coverCls"] and "h-16 w-16" in dlg["coverCls"] and dlg["coverSrc"] == "http://img/t1-300", f"D-458: cover: {dlg}"
+            # D-465: large cover after the heading - square, side = min(300px, dialog inner
+            # width), horizontally centered in the dialog card (testid song-detail-cover kept)
+            assert dlg["coverSrc"] == "http://img/t1-300", f"D-465: cover src: {dlg}"
+            assert "cover-img" in (dlg["coverCls"] or ""), f"D-465: cover keeps the cover-img class: {dlg['coverCls']!r}"
+            cover_geo = driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                "const cov = d.querySelector(\"[data-testid='song-detail-cover']\");"
+                "const card = cov.closest('div.rounded-lg');"
+                "const cr = cov.getBoundingClientRect(); const kr = card.getBoundingClientRect();"
+                "return {w: cr.width, h: cr.height, coverCX: cr.x + cr.width / 2, cardCX: kr.x + kr.width / 2, innerW: card.clientWidth - 32};"
+            )
+            assert abs(cover_geo["w"] - cover_geo["h"]) < 0.6, f"D-465: dialog cover must be square: {cover_geo}"
+            assert abs(cover_geo["w"] - min(300, cover_geo["innerW"])) < 2, f"D-465: side must be min(300px, inner width): {cover_geo}"
+            assert abs(cover_geo["coverCX"] - cover_geo["cardCX"]) < 2, f"D-465: cover must be horizontally centered: {cover_geo}"
+            # fixed 16px gap between cover and the following text
+            gap_cover = driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                "const cov = d.querySelector(\"[data-testid='song-detail-cover']\");"
+                "const next = d.querySelector(\"[data-testid='song-detail-artist']\");"
+                "return next.getBoundingClientRect().y - cov.getBoundingClientRect().bottom;"
+            )
+            assert abs(gap_cover - 16) < 2, f"D-465: gap cover->text must be 16px: {gap_cover}"
             _wait_play_info()
             plays = _dialog_text("song-detail-plays")
             partial = _dialog_text("song-detail-partial-plays")
             assert "3" in plays and "0" in partial, f"D-458: play-info values (3 full plays, 0 partial): {plays!r} {partial!r}"
-            # D-458: last plays (3 rows of t1, de-DE) and eta of the currently playing song = 0:00
-            last_plays = _dialog_text("song-detail-last-plays")
-            # de-DE timestamps contain a comma after the date - count the time parts instead
-            assert last_plays.startswith("Letzte Plays: ") and len(re.findall(r"\d{2}:\d{2}:\d{2}", last_plays)) == 3, f"D-458: last plays (3 timestamps): {last_plays!r}"
+            # D-465: "Letzte Plays" is a bullet list, date and time separated by exactly one
+            # space (no comma), one <li> per timestamp
+            lp = driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-last-plays']\");"
+                "return {text: d.textContent, items: Array.from(d.querySelectorAll('ul li')).map((li) => li.textContent), list: !!d.querySelector('ul.list-disc')};"
+            )
+            assert lp["list"] and len(lp["items"]) == 3, f"D-465: last plays as bullet list with 3 entries: {lp!r}"
+            for it in lp["items"]:
+                assert re.fullmatch(r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}", it), f"D-465: one space between date and time, no comma: {it!r}"
+            assert not re.search(r"\d{4},", lp["text"]), f"D-465: no comma after the date: {lp['text']!r}"
+            # D-465: line order plays, partial-plays, eta, last plays
+            order_y = driver.execute_script(
+                "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
+                "return ['song-detail-plays','song-detail-partial-plays','song-detail-eta','song-detail-last-plays']"
+                ".map((id) => d.querySelector(\"[data-testid='\" + id + \"']\").getBoundingClientRect().y);"
+            )
+            assert order_y == sorted(order_y) and len(set(order_y)) == 4, f"D-465: line order plays < partial < eta < last-plays: {order_y}"
+            # D-465: eta of the currently playing song = total queue runtime minus position_ms
+            # (t1: 200000 ms at 1000 ms + t2: 180000 ms -> 379000 ms = 6:19)
             eta = _dialog_text("song-detail-eta")
-            assert eta == "Läuft voraussichtlich in: 0:00", f"D-458: eta of the current song: {eta!r}"
+            assert eta == "Läuft voraussichtlich in: 6:19", f"D-465: eta of the current song (cyclic): {eta!r}"
             # copy feedback
             has("copy-song-link").click()
             time.sleep(0.6)

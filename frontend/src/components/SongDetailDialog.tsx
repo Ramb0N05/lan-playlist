@@ -1,10 +1,12 @@
 // D-446: song detail dialog - opened by clicking a cover (public queue cover-{position},
 // large current cover current-cover-large, UserView my-song-cover-{id}, admin playlist
-// cover-{id} mobile+table, admin monitoring monitoring-cover-large). D-458: cover 64x64,
-// position as "#{position} " prefix before the title, "Letzte Plays"/"Läuft voraussichtlich
+// cover-{id} mobile+table, admin monitoring monitoring-cover-large). D-458: position as
+// "#{position} " prefix before the title, "Letzte Plays"/"Läuft voraussichtlich
 // in" lines, user line with the queue badge logic; plays/partial-plays/last_plays/eta are
 // fetched from the DB-only endpoint /api/public/songs/{song_id}/play-info when the song
-// has an internal id (without song_id the play infos stay "-").
+// has an internal id (without song_id the play infos stay "-"). D-465: large centered
+// square cover (side = min(300px, dialog inner width)), "Letzte Plays" as a bullet list
+// with a single space between date and time, line order plays/partial/eta/last-plays.
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -50,7 +52,10 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   });
   const plays = playInfo.data?.plays ?? null;
   const partialPlays = playInfo.data?.partial_plays ?? null;
-  const lastPlays = (playInfo.data?.last_plays ?? []).map((t) => new Date(t).toLocaleString("de-DE"));
+  // D-465: exactly one space between date and time (no comma), one bullet per timestamp
+  const lastPlays = (playInfo.data?.last_plays ?? []).map(
+    (t) => `${new Date(t).toLocaleDateString("de-DE")} ${new Date(t).toLocaleTimeString("de-DE")}`,
+  );
   const etaMs = playInfo.data?.eta_ms ?? null;
 
   const copyLink = async () => {
@@ -70,7 +75,17 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
         <div onClick={(e) => e.stopPropagation()}>
           {/* D-458: position as "#{position} " prefix directly before the title */}
           <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">#{song.position} {song.title}</h2>
-          {cover && <img src={cover} alt="" className="h-16 w-16 rounded object-cover" data-testid="song-detail-cover" />}
+          {/* D-465: large cover, horizontally centered, always square, side = min(300px,
+              dialog inner width); fixed 16px gap to the text below */}
+          {cover && (
+            <img
+              src={cover}
+              alt=""
+              className="cover-img mx-auto mb-4 block aspect-square rounded object-cover"
+              style={{ width: "min(300px, 100%)" }}
+              data-testid="song-detail-cover"
+            />
+          )}
           <div data-testid="song-detail-artist">{song.artist}</div>
           <div data-testid="song-detail-duration">Dauer: {formatDuration(song.duration_ms)}</div>
           <div data-testid="song-detail-user">
@@ -94,10 +109,21 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
           </div>
           <div data-testid="song-detail-plays">Plays: {plays ?? "–"}</div>
           <div data-testid="song-detail-partial-plays">Partial-Plays: {partialPlays ?? "–"}</div>
-          {/* D-458: up to 3 play timestamps, de-DE formatted */}
-          <div data-testid="song-detail-last-plays">Letzte Plays: {lastPlays.length ? lastPlays.join(", ") : "–"}</div>
-          {/* D-458: "-" when eta_ms is null */}
+          {/* D-458/D-465: "-" when eta_ms is null; line order plays, partial, eta, last plays */}
           <div data-testid="song-detail-eta">Läuft voraussichtlich in: {etaMs != null ? formatDuration(etaMs) : "–"}</div>
+          {/* D-465: up to 3 play timestamps as a bullet list, date and time separated by exactly one space */}
+          <div data-testid="song-detail-last-plays">
+            Letzte Plays:{" "}
+            {lastPlays.length ? (
+              <ul className="list-disc pl-5">
+                {lastPlays.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            ) : (
+              "–"
+            )}
+          </div>
           {trackUrl && (
             <div className="flex flex-wrap items-center gap-2 pt-1" data-testid="song-detail-link-box">
               <a href={trackUrl} target="_blank" rel="noreferrer" className="text-emerald-400 underline" data-testid="song-detail-link">

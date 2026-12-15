@@ -237,17 +237,17 @@ def test_play_info_fields_and_eta_tree(client, db, event):
     db.commit()
     _watchdog(db, "tG", progress_ms=40_000)  # tG currently playing at 40 s of 100 s
 
-    # currently playing song -> eta 0
+    # D-465: currently playing song -> cyclic eta = total queue runtime minus position_ms
+    # (queue: 100 s + 30 s + 20 s = 150 s; playing at 40 s -> 110 s)
     r = client.get(f"/api/public/songs/{s1.id}/play-info")
     assert r.status_code == 200
     body = r.json()
     assert body["partial_plays"] == 1 and body["plays"] == 0
     assert len(body["last_plays"]) == 3  # capped at 3 started_at values
     assert body["last_plays"] == sorted(body["last_plays"], reverse=True)  # descending
-    assert body["eta_ms"] == 0
+    assert body["eta_ms"] == 110_000
 
-    # middle song: remaining of current (100-40 s) + duration of songs strictly between (none) ...
-    # tH at position 2: between current pos 1 and target 2 there is nothing -> eta = 60 s
+    # t = c+1: remaining of current (100-40 s) only, nothing strictly between -> 60 s
     r = client.get(f"/api/public/songs/{s2.id}/play-info")
     assert r.json()["eta_ms"] == 60_000
     # target at position 3: remaining 60 s + tH 30 s between -> 90 s
@@ -270,6 +270,28 @@ def test_play_info_fields_and_eta_tree(client, db, event):
     r = client.get(f"/api/public/songs/{s_other.id}/play-info")
     assert r.status_code == 200
     assert r.json()["eta_ms"] is None
+
+
+def test_play_info_eta_cyclic_wrap(client, db, event):
+    """D-465: the queue is cyclic - targets at or before the current position wrap around."""
+    s1 = _song(db, event, "tW", 1, duration_ms=100_000, title="Erster")
+    s2 = _song(db, event, "tX", 2, duration_ms=30_000, title="Zweiter")
+    s3 = _song(db, event, "tY", 3, duration_ms=20_000, title="Letzter")
+    # last song (position 3) currently playing at 10 s of 20 s -> rem = 10 s, total = 150 s
+    _watchdog(db, "tY", progress_ms=10_000)
+    # t == c: exactly total queue runtime minus position_ms
+    assert client.get(f"/api/public/songs/{s3.id}/play-info").json()["eta_ms"] == 140_000
+    # t = c+1 does not exist (c is last) - t < c: rem + all songs after c (none) + all before t
+    # target position 2: eta = rem 10 s + songs after pos 3 (none) + songs before pos 2 (pos 1: 100 s)
+    assert client.get(f"/api/public/songs/{s2.id}/play-info").json()["eta_ms"] == 110_000
+    # wrap: last song playing, target position 1 -> rem only (nothing after pos 3, nothing before pos 1)
+    assert client.get(f"/api/public/songs/{s1.id}/play-info").json()["eta_ms"] == 10_000
+    # no current song: eta = sum of positions 1..t-1
+    wd_row = db.execute(select(AppSetting).where(AppSetting.key == "watchdog_last")).scalar_one()
+    wd_row.value = '{"ts":"%s","warnings":[],"playing":false,"current_track":null,"progress_ms":0}' % to_iso(datetime.now(timezone.utc))
+    db.commit()
+    assert client.get(f"/api/public/songs/{s3.id}/play-info").json()["eta_ms"] == 130_000  # 100 s + 30 s
+    assert client.get(f"/api/public/songs/{s1.id}/play-info").json()["eta_ms"] == 0
 
 
 # --- D-458: additive detail-dialog fields in the affected endpoints (DB-only) ---

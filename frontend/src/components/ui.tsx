@@ -113,9 +113,11 @@ export function Toggle({
 
 export function formatDuration(ms: number): string {
   const totalSec = Math.round(ms / 1000);
-  const min = Math.floor(totalSec / 60);
+  const hours = Math.floor(totalSec / 3600);
+  const min = Math.floor((totalSec % 3600) / 60);
   const sec = totalSec % 60;
-  return `${min}:${String(sec).padStart(2, "0")}`;
+  // D-465: from one hour on show h:mm:ss so long eta values stay readable
+  return hours > 0 ? `${hours}:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${min}:${String(sec).padStart(2, "0")}`;
 }
 
 export function formatSec(sec: number): string {
