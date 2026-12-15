@@ -1230,14 +1230,23 @@ def main() -> int:
             assert abs(cover_geo["w"] - cover_geo["h"]) < 0.6, f"D-465: dialog cover must be square: {cover_geo}"
             assert abs(cover_geo["w"] - min(300, cover_geo["innerW"])) < 2, f"D-465: side must be min(300px, inner width): {cover_geo}"
             assert abs(cover_geo["coverCX"] - cover_geo["cardCX"]) < 2, f"D-465: cover must be horizontally centered: {cover_geo}"
-            # fixed 16px gap between cover and the following text
-            gap_cover = driver.execute_script(
+            # fixed 16px gap between cover and the following element - since D-500 the
+            # waveform sits directly under the cover, so cover->waveform and waveform->text
+            # must each be 16px (without a waveform: cover->text 16px as before)
+            gaps = driver.execute_script(
                 "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
                 "const cov = d.querySelector(\"[data-testid='song-detail-cover']\");"
+                "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
                 "const next = d.querySelector(\"[data-testid='song-detail-artist']\");"
-                "return next.getBoundingClientRect().y - cov.getBoundingClientRect().bottom;"
+                "return {coverToWf: wf ? wf.getBoundingClientRect().y - cov.getBoundingClientRect().bottom : null,"
+                " wfToText: wf ? next.getBoundingClientRect().y - wf.getBoundingClientRect().bottom : null,"
+                " coverToText: next.getBoundingClientRect().y - cov.getBoundingClientRect().bottom};"
             )
-            assert abs(gap_cover - 16) < 2, f"D-465: gap cover->text must be 16px: {gap_cover}"
+            if gaps["coverToWf"] is not None:
+                assert abs(gaps["coverToWf"] - 16) < 2, f"D-500/D-465: gap cover->waveform must be 16px: {gaps}"
+                assert abs(gaps["wfToText"] - 16) < 2, f"D-500/D-465: gap waveform->text must be 16px: {gaps}"
+            else:
+                assert abs(gaps["coverToText"] - 16) < 2, f"D-465: gap cover->text must be 16px: {gaps}"
             _wait_play_info()
             plays = _dialog_text("song-detail-plays")
             partial = _dialog_text("song-detail-partial-plays")
@@ -3464,23 +3473,25 @@ def main() -> int:
                 # fall below the newest waveform frontier
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 1000})
-                driver.get(daemon_url)
-                time.sleep(2.5)
+                try:
+                    driver.get(daemon_url)
+                    time.sleep(2.5)
 
-                def prog_sec():
-                    txt = driver.execute_script("const el = document.querySelector(\"[data-testid='queue-item-1-progress']\"); return el ? el.textContent : null;")
-                    m = re.match(r"(\d+):(\d{2})", txt or "")
-                    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+                    def prog_sec():
+                        txt = driver.execute_script("const el = document.querySelector(\"[data-testid='queue-progress-1']\"); return el ? el.textContent : null;")
+                        m = re.match(r"(\d+):(\d{2})", txt or "")
+                        return int(m.group(1)) * 60 + int(m.group(2)) if m else None
 
-                p1 = prog_sec()
-                assert p1 is not None and p1 >= 8, f"D-498: displayed position must be >= waveform frontier (8 s): {p1}"
-                time.sleep(2.5)
-                p2 = prog_sec()
-                assert p2 is not None and p2 >= p1, f"D-498: displayed position must be monotonic: {p1} -> {p2}"
-                assert p2 >= 8, f"D-498: displayed position must stay >= waveform frontier: {p2}"
-                # restore the d486 starting state (t1 growing with 130 blocks at 8 s)
-                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
-                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                    p1 = prog_sec()
+                    assert p1 is not None and p1 >= 8, f"D-498: displayed position must be >= waveform frontier (8 s): {p1}"
+                    time.sleep(2.5)
+                    p2 = prog_sec()
+                    assert p2 is not None and p2 >= p1, f"D-498: displayed position must be monotonic: {p1} -> {p2}"
+                    assert p2 >= 8, f"D-498: displayed position must stay >= waveform frontier: {p2}"
+                finally:
+                    # restore the d486 starting state (t1 growing with 130 blocks at 8 s)
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                    set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
 
             check("d498-position-never-behind-waveform", c_d498_position_never_behind_waveform)
 
