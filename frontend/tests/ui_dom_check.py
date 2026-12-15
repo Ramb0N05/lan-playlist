@@ -2853,11 +2853,11 @@ def main() -> int:
             # then the "Gesamt" row; only the total row carries a (double) border-top
             counter = has("api-calls-hour-counter")
             assert counter.tag_name == "table", f"D-467: api-calls-hour-counter must be a table: {counter.tag_name}"
-            families = ["search", "playlists", "player", "tracks", "me", "audio_analysis", "other"]
+            families = ["search", "playlists", "player", "tracks", "me", "audio_analysis", "audio_features", "other"]  # D-515 adds audio_features
             head_cells = [th.text for th in counter.find_elements(By.CSS_SELECTOR, "thead th")]
             assert head_cells == ["Familie", "Aktuell", "Vorherige Stunde"], f"D-467: header cells: {head_cells!r}"
             body_rows = counter.find_elements(By.CSS_SELECTOR, "tbody tr")
-            assert len(body_rows) == 8, f"D-467: 7 family rows + total row expected: {len(body_rows)}"
+            assert len(body_rows) == 9, f"D-467: 8 family rows + total row expected: {len(body_rows)}"
             for i, f in enumerate(families):
                 cells = body_rows[i].find_elements(By.TAG_NAME, "td")
                 assert cells[0].text == f, f"D-467: family row {i}: {cells[0].text!r}"
@@ -2866,7 +2866,7 @@ def main() -> int:
                 assert cells[1].value_of_css_property("text-align") == "center" and cells[2].value_of_css_property("text-align") == "center", f"D-467: value cells centered: {f}"
                 # no frame lines except on the total row (preflight: border width 0 = invisible)
                 assert body_rows[i].value_of_css_property("border-top-width") == "0px", f"D-467: no border on family row {f}"
-            total_row = body_rows[7]
+            total_row = body_rows[8]
             total_cells = total_row.find_elements(By.TAG_NAME, "td")
             assert total_cells[0].text == "Gesamt" and total_cells[1].text.isdigit() and total_cells[2].text.isdigit(), f"D-467: total row: {[c.text for c in total_cells]}"
             assert total_row.value_of_css_property("border-top-style") == "double", "D-467: double border-top on the total row"
