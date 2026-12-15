@@ -90,6 +90,10 @@ async def public_status(db: Session = Depends(get_db)):
             "position": playback_state["position"],
             "duration_ms": duration_ms or 0,
             "added_by": users.get(playback_state["added_by_user_id"]) if playback_state["added_by_user_id"] else None,
+            # D-466: role fields for the current-song line badge logic (same as monitoring)
+            "added_by_role": roles_map.get(playback_state["added_by_user_id"]) if playback_state["added_by_user_id"] else None,
+            "added_by_role_display_name": role_display_names.get(roles_map.get(playback_state["added_by_user_id"])) if playback_state["added_by_user_id"] else None,
+            "privileged": playback_state["song_id"] is not None and playback_state["added_by_user_id"] is None,
             "progress_ms": playback_state["position_ms"] or 0,
             "position_ms": playback_state["position_ms"],
             "is_playing": playback_state["is_playing"],

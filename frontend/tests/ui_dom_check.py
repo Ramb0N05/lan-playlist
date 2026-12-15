@@ -297,7 +297,8 @@ def main() -> int:
             cs_txt = text_of("current-song")
             assert "auf „" not in cs_txt, f"D-448: public page must not show the device: {cs_txt!r}"
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-status'] [data-testid='current-device']"), "D-448: no current-device element on public home"
-            assert "(von bob)" in cs_txt, f"D-448: user suffix must stay: {cs_txt!r}"
+            # D-466: user suffix in the status-line format ("· von bob"), not "(von bob)"
+            assert "· von bob" in cs_txt, f"D-466: user suffix must stay: {cs_txt!r}"
             # D-455: field separators use "·", not "–" (the en dash is only a placeholder elsewhere)
             assert " – " not in cs_txt, f"D-455: current-song line must use '·' separators: {cs_txt!r}"
             assert " · " in la_txt and " – " not in la_txt, f"D-455: last-added line must use '·' separators: {la_txt!r}"
@@ -385,6 +386,53 @@ def main() -> int:
             assert abs(qrect["width"] - 48) < 0.6 and abs(qrect["height"] - 48) < 0.6, f"queue cover {qrect} != 48x48"
 
         check("public-home", c_public)
+
+        # --- D-466: status block line order, current line in StatusSongLine format with badges ---
+        def c_d466_status_block():
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            set_daemon_playback(True, 1000)  # fresh daemon report: Testlied playing
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            # current line: same structure as next-up/last-added + user attribution
+            cs_txt = text_of("current-song")
+            assert re.match(r"^Läuft gerade: Testlied · K\u00fcnstler · \d+:\d{2} von 3:20 · von bob$", cs_txt), f"D-466: current line format: {cs_txt!r}"
+            assert has("current-progress")
+            # full line order inside the status block + the two big gaps
+            order = driver.execute_script(
+                "const st = document.querySelector(\"[data-testid='public-status']\");"
+                "const kids = Array.from(st.children).map((c) => ({y: c.getBoundingClientRect().y, t: (c.textContent || '').slice(0, 30), tid: c.getAttribute('data-testid')}));"
+                "return kids;"
+            )
+            def find(pred):
+                return next((k for k in order if pred(k)), None)
+            ver = find(lambda k: k["t"].startswith("Veranstaltung:"))
+            rst = find(lambda k: k["t"].startswith("Nächster Reset:"))
+            cur = find(lambda k: k["tid"] == "current-song")
+            nu = find(lambda k: k["tid"] == "next-up-song")
+            la = find(lambda k: k["tid"] == "last-added-song")
+            tot = find(lambda k: k["t"].startswith("Gesamtlaufzeit der Playlist:"))
+            pl = find(lambda k: k["tid"] == "playlist-link-box")
+            assert all([ver, rst, cur, nu, la, tot, pl]), f"D-466: status block lines missing: {order}"
+            ys = [ver["y"], rst["y"], cur["y"], nu["y"], la["y"], tot["y"], pl["y"]]
+            assert ys == sorted(ys), f"D-466: line order Veranstaltung < Reset < current < next-up < last-added < Gesamtlaufzeit < Playlist-Link: {list(zip(ys, ['ver','rst','cur','nu','la','tot','pl']))}"
+            pitch = nu["y"] - cur["y"]  # one normal line distance
+            gap1 = cur["y"] - rst["y"]
+            gap2 = tot["y"] - la["y"]
+            assert gap1 >= 2 * pitch - 1, f"D-466: gap after Reset must be >= two line distances: gap1={gap1} pitch={pitch}"
+            assert gap2 >= 2 * pitch - 1, f"D-466: gap before Gesamtlaufzeit must be >= two line distances: gap2={gap2} pitch={pitch}"
+            # privileged current song -> Privileged badge on the current line, no "von"
+            set_daemon_playback(True, 1000, title="Adminsong", artist="Admin-Band")
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+            cs2 = text_of("current-song")
+            assert cs2.startswith("Läuft gerade: Adminsong · Admin-Band · "), f"D-466: privileged current line: {cs2!r}"
+            assert "von " not in cs2 and has("privileged-badge-current-song"), f"D-466: privileged badge on current line: {cs2!r}"
+            set_daemon_playback(True, 1000)  # restore
+            driver.get(BACKEND_URL)
+            time.sleep(1.5)
+
+        check("d466-status-block", c_d466_status_block)
 
         def _bar_rects(tid):
             # B1: recharts renders one .recharts-bar-rectangle per bar; each must have w>0 h>0
@@ -1744,7 +1792,7 @@ def main() -> int:
             ct_text = text_of("monitoring-current-track")
             assert "Testlied" in ct_text and "Künstler" in ct_text
             assert "Läuft gerade" in ct_text, f"missing 'Läuft gerade' prefix: {ct_text!r}"
-            assert "(von bob)" in ct_text, f"missing added_by display name: {ct_text!r}"
+            assert "· von bob" in ct_text, f"D-466: monitoring current line keeps the user suffix in status-line format: {ct_text!r}"
             assert not re.search(r"[A-Za-z0-9]{22}", ct_text), f"track id leaked into the display: {ct_text!r}"
             # MOD-364: seeded track is in the queue -> no queue-state hint
             assert "queue-state-hint" not in driver.page_source

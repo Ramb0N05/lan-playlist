@@ -10,6 +10,9 @@ export interface PublicStatus {
     position: number;
     duration_ms: number;
     added_by: string | null;
+    added_by_role?: string | null; // D-466: role badge logic on the current-song line
+    added_by_role_display_name?: string | null;
+    privileged?: boolean;
     progress_ms: number;
     position_ms: number | null;
     is_playing: boolean;

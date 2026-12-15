@@ -1,5 +1,9 @@
 // MOD-365: shared current-song line + queue-state hint, rendered identically on the
 // public page and the monitoring page (same texts, same data-testid logic).
+// D-466: the current line uses the same structure as the other status lines
+// ("Läuft gerade: {Titel} · {Interpret} · {m:ss} von {m:ss}") plus the user attribution
+// with the queue badge logic (privileged -> Privileged badge, else "· von {name}" plus
+// role badge for non-default roles); the monitoring page keeps its device name (D-448).
 import { formatDuration } from "./ui";
 
 export interface CurrentSongLineProps {
@@ -13,6 +17,12 @@ export interface CurrentSongLineProps {
   deviceName: string | null;
   progressTestId?: string;
   deviceTestId?: string;
+  privileged?: boolean;
+  addedByRole?: string | null;
+  addedByRoleDisplayName?: string | null;
+  defaultRole?: string | null;
+  roleBadgeTestId?: string;
+  privilegedBadgeTestId?: string;
 }
 
 export function CurrentSongLine({
@@ -26,6 +36,12 @@ export function CurrentSongLine({
   deviceName,
   progressTestId = "current-progress",
   deviceTestId = "current-device",
+  privileged = false,
+  addedByRole = null,
+  addedByRoleDisplayName = null,
+  defaultRole = null,
+  roleBadgeTestId = "role-badge-current-song",
+  privilegedBadgeTestId = "privileged-badge-current-song",
 }: CurrentSongLineProps) {
   if (!title) {
     return <span>Zurzeit läuft kein Song.</span>;
@@ -33,16 +49,32 @@ export function CurrentSongLine({
   return (
     <>
       {isPlaying ? "Läuft gerade" : "Pausiert"}: {title} · {artist}
-      {addedBy ? ` (von ${addedBy})` : ""}
+      {" · "}
+      <span data-testid={progressTestId}>
+        {formatDuration(progressMs)} von {formatDuration(durationMs)}
+      </span>
+      {privileged ? (
+        <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={privilegedBadgeTestId}>
+          Privileged
+        </span>
+      ) : (
+        addedBy && (
+          <>
+            {" · von "}
+            {addedBy}
+            {addedByRole && addedByRole !== defaultRole && (
+              <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={roleBadgeTestId}>
+                {addedByRoleDisplayName ?? addedByRole}
+              </span>
+            )}
+          </>
+        )
+      )}
       {paused && (
         <span data-testid="paused-marker" className="ml-1 rounded bg-amber-800 px-1 text-xs">
           pausiert
         </span>
       )}
-      {" · "}
-      <span data-testid={progressTestId}>
-        {formatDuration(progressMs)} von {formatDuration(durationMs)}
-      </span>
       {deviceName && (
         <span data-testid={deviceTestId}> · auf „{deviceName}“</span>
       )}

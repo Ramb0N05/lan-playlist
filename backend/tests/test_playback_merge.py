@@ -529,3 +529,56 @@ def test_d449_daemon_source_ignores_watchdog_cover_of_other_track(mdb):
     assert state["track_id"] == "t3"
     assert state["cover_url"] is None
     assert state["cover_url_300"] is None
+
+
+# --- D-466: DB -> watchdog snapshot -> daemon fallback chain for the current track ---
+
+
+def test_d466_db_full_artist_chain_wins_over_daemon_first_artist(mdb):
+    # the Song row carries the full artist chain; the daemon report only the first artist
+    song = mdb.execute(select(Song).where(Song.spotify_track_id == "t1")).scalar_one()
+    song.artist = "Künstler, Zweiter Künstler"
+    mdb.commit()
+    _watchdog(mdb, current_track="t1")
+    _add_device(mdb, {"playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 5000}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["song_id"] == song.id
+    assert state["title"] == "Testlied"
+    assert state["artist"] == "Künstler, Zweiter Künstler"  # full chain from the DB, not the daemon's first artist
+    assert state["duration_ms"] == 200000  # Song row wins
+
+
+def test_d466_watchdog_snapshot_completes_daemon_fields_without_db_match(mdb):
+    # no Song/TrackCache row for the daemon track: the fresh watchdog snapshot of the same
+    # track (full artist chain) completes the daemon's incomplete fields
+    _watchdog(
+        mdb,
+        current_track="t9",
+        current_title="Neuer Song",
+        current_artist="Erster, Zweiter",
+        progress_ms=1000,
+    )
+    _add_device(mdb, {"playback": {"playing": True, "title": "Neuer Song", "artist": "Erster", "position_ms": 1000}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["track_id"] == "t9"  # adopted from the fresh snapshot (daemon artist is the first of the chain)
+    assert state["title"] == "Neuer Song"
+    assert state["artist"] == "Erster, Zweiter"  # watchdog full chain beats the daemon's first artist
+    assert state["song_id"] is None
+
+
+def test_d466_stale_watchdog_snapshot_does_not_complete_daemon_fields(mdb):
+    _watchdog(
+        mdb,
+        ts=to_iso(datetime.now(timezone.utc) - timedelta(hours=2)),
+        current_track="t9",
+        current_title="Neuer Song",
+        current_artist="Erster, Zweiter",
+        progress_ms=1000,
+    )
+    _add_device(mdb, {"playback": {"playing": True, "title": "Neuer Song", "artist": "Erster", "position_ms": 1000}}, age_sec=1)
+    state = playback_svc.build_current_playback_state(mdb)
+    assert state["source"] == "daemon"
+    assert state["track_id"] is None  # stale snapshot: no adoption
+    assert state["artist"] == "Erster"  # daemon value stays

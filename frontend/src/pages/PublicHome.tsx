@@ -196,10 +196,21 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
             <div className="min-w-0 flex-1 space-y-1 text-sm" data-testid="public-status">
               <h2 className="mb-2 text-lg font-semibold">Aktueller Status</h2>
               <div>Veranstaltung: {s.event.name}</div>
+              {/* D-466: "Nächster Reset" directly after the event line (with the shared
+                  attribution), then a clear vertical gap before the playback block */}
+              <div>
+                {/* block 10 + D-443: plain "Nächster Reset:" + the shared dropdown label as its own span */}
+                Nächster Reset:{" "}
+                {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
+                <ResetSourceAttribution label={resetModeLabel(s.sunrise_source)} />
+              </div>
+              {/* D-466: gap at least two normal line distances */}
+              <div aria-hidden="true" className="h-8" />
               {s.current ? (
                 <div data-testid="current-song">
-                  {/* MOD-365: shared line, identical to the monitoring page; D-448: the
-                      public page no longer shows the playback device (monitoring keeps it) */}
+                  {/* MOD-365 + D-466: shared line, identical to the monitoring page; same
+                      structure as "Als nächstes"/"Zuletzt hinzugefügt" with the badge logic;
+                      D-448: the public page no longer shows the playback device (monitoring keeps it) */}
                   <CurrentSongLine
                     title={s.current.title}
                     artist={s.current.artist}
@@ -209,6 +220,12 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     progressMs={progressMs}
                     durationMs={s.current.duration_ms}
                     deviceName={null}
+                    privileged={s.current.privileged}
+                    addedByRole={s.current.added_by_role}
+                    addedByRoleDisplayName={s.current.added_by_role_display_name}
+                    defaultRole={s.default_role}
+                    roleBadgeTestId="role-badge-current-song"
+                    privilegedBadgeTestId="privileged-badge-current-song"
                   />
                 </div>
               ) : (
@@ -216,6 +233,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   <CurrentSongLine title={null} artist={null} addedBy={null} isPlaying={false} paused={false} progressMs={0} durationMs={0} deviceName={null} />
                 </div>
               )}
+              {/* MOD-364: same queue-state hint logic as the monitoring page */}
+              <QueueStateHint state={s.current?.queue_state} hasTrack={!!s.current} />
               {/* D-456: "Als nächstes" directly after the current-song line, same format as last-added */}
               {nextUp && (
                 <StatusSongLine
@@ -238,15 +257,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   privilegedBadgeTestId="privileged-badge-last-added-song"
                 />
               )}
-              {/* MOD-364: same queue-state hint logic as the monitoring page */}
-              <QueueStateHint state={s.current?.queue_state} hasTrack={!!s.current} />
+              {/* D-466: second clear gap before the totals block */}
+              <div aria-hidden="true" className="h-8" />
               <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
-              <div>
-                {/* block 10 + D-443: plain "Nächster Reset:" + the shared dropdown label as its own span */}
-                Nächster Reset:{" "}
-                {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
-                <ResetSourceAttribution label={resetModeLabel(s.sunrise_source)} />
-              </div>
               {s.playlist_url && (
                 <div className="flex flex-wrap items-center gap-2" data-testid="playlist-link-box">
                   <a

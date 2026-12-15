@@ -258,6 +258,13 @@ export function MonitoringAdmin() {
               deviceName={(m?.watchdog as any)?.active_device_name ?? null}
               progressTestId="monitoring-progress"
               deviceTestId="monitoring-device-name"
+              // D-466: same badge logic as the public current-song line; device name stays (D-448)
+              privileged={!!m?.current_track?.privileged}
+              addedByRole={m?.current_track?.added_by_role ?? null}
+              addedByRoleDisplayName={m?.current_track?.added_by_role_display_name ?? null}
+              defaultRole={m?.current_track?.default_role ?? null}
+              roleBadgeTestId="role-badge-current-track"
+              privilegedBadgeTestId="privileged-badge-current-track"
             />
           </div>
           {m?.current_track?.title && (

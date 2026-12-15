@@ -328,25 +328,37 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             db, event.id if event else None, daemon_playback.get("title"), daemon_playback.get("artist"), watchdog.get("current_track")
         )
         track_id = song.spotify_track_id if song else None
+        wd_track = watchdog.get("current_track")
+        wd_ts = watchdog.get("ts")
+        wd_fresh = False
+        if wd_track and wd_ts:
+            try:
+                wd_fresh = (now - parse_iso(wd_ts)).total_seconds() <= threshold
+            except Exception:
+                wd_fresh = False
         if track_id is None:
             # D-459: the daemon report carries no track id - adopt the watchdog
             # snapshot's current_track when the snapshot is fresh and its normalized
             # title/artist match the daemon report (no queue highlight: song_id stays None)
-            wd_track = watchdog.get("current_track")
-            wd_ts = watchdog.get("ts")
-            if wd_track and wd_ts:
-                try:
-                    snapshot_age = (now - parse_iso(wd_ts)).total_seconds()
-                except Exception:
-                    snapshot_age = None
-                if (
-                    snapshot_age is not None
-                    and snapshot_age <= threshold
-                    and _norm_text(watchdog.get("current_title")) == _norm_text(daemon_playback.get("title"))
-                    and _artist_matches(daemon_playback.get("artist"), watchdog.get("current_artist"))
-                ):
-                    track_id = wd_track
+            if (
+                wd_track
+                and wd_fresh
+                and _norm_text(watchdog.get("current_title")) == _norm_text(daemon_playback.get("title"))
+                # D-466: the snapshot carries the full artist chain, the daemon only the
+                # first artist - match the daemon artist against the snapshot's chain
+                and _artist_matches(watchdog.get("current_artist"), daemon_playback.get("artist"))
+            ):
+                track_id = wd_track
         cache = db.get(TrackCache, track_id) if track_id else None
+        # D-466: per-field fallback chain DB -> watchdog snapshot (same track, fresh) ->
+        # daemon report: the Song row / TrackCache carry the full artist chain, the daemon
+        # report only the first artist; the watchdog snapshot's current_title/current_artist
+        # (full chain) complete the daemon fields on the next tick
+        wd_same = bool(track_id) and wd_track == track_id and wd_fresh
+        db_title = song.title if song is not None else (cache.title if cache is not None else None)
+        db_artist = song.artist if song is not None else (cache.artist if cache is not None else None)
+        title = db_title or (watchdog.get("current_title") if wd_same else None) or daemon_playback.get("title")
+        artist = db_artist or (watchdog.get("current_artist") if wd_same else None) or daemon_playback.get("artist")
         # MOD-353: duration fallback chain for the daemon source: Song row -> TrackCache
         # -> daemon report (mpris:length via get_state duration_ms)
         if song is not None:
@@ -364,8 +376,8 @@ def build_current_playback_state(db: Session, now=None) -> dict:
             cover_url_300 = cover_url_300 or watchdog.get("current_cover_url_300")
         return {
             "track_id": track_id,
-            "title": daemon_playback.get("title"),
-            "artist": daemon_playback.get("artist"),
+            "title": title,
+            "artist": artist,
             "duration_ms": duration_ms,
             "position": song.position_in_playlist if song else 0,
             "added_by_user_id": song.added_by_user_id if song else None,
