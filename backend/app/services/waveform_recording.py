@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -42,45 +43,120 @@ NOISE_MEAN_LEVEL = 0.03  # ...and the mean level at/above which flat = noise
 # from the stored value marks the revalidation as pending
 BLOCK_DEVIATION_THRESHOLD = 0.25
 
-# D-499 (A2): BPM estimation from the 100 ms RMS block series - onset strength =
-# positive first difference of the energy series, then autocorrelation over the lag
-# range 300..1000 ms (3..10 blocks at BLOCK_MS) constrained to 60..200 BPM
-# (Alonso & David, "Tempo and Beat Estimation of Musical Signals", ISMIR 2004,
-# archives.ismir.net/ismir2004/paper/000191.pdf). Pure stdlib, no new dependency.
-BPM_MIN_LAG_BLOCKS = 3  # 300 ms -> 200 BPM
-BPM_MAX_LAG_BLOCKS = 10  # 1000 ms -> 60 BPM
-BPM_MIN_BLOCKS = 12  # fewer blocks than two max lags -> not estimable
+# D-505 (aendert D-499): BPM estimation from the 100 ms RMS block series, pure stdlib.
+# Procedure per Ellis 2007, "Beat Tracking by Dynamic Programming"
+# (https://www.ee.columbia.edu/~dpwe/pubs/Ellis07-beattrack.pdf): onset strength =
+# positive first difference of the energy on a dense grid (missing blocks masked -
+# correlation pairs count only when both indices exist, no concatenation across gaps),
+# autocorrelation over the lags 300..1000 ms (60..200 BPM) on a 25 ms grid with
+# parabolic interpolation at the best peak (sub-block precision), octave correction
+# (half/double lag candidates inside the allowed range, fundamental preferred among
+# strong candidates) and a log-Gaussian tempo prior around 120 BPM as weighting.
+BPM_MIN_LAG_MS = 300  # -> 200 BPM
+BPM_MAX_LAG_MS = 1000  # -> 60 BPM
+BPM_LAG_STEP_MS = 25  # autocorrelation grid step (sub-block peak localization)
+BPM_MIN_BLOCKS = 50  # fewer non-silent blocks (5 s) -> not estimable
 BPM_MIN_ENERGY = 0.05  # mean block level below this -> silence, no BPM
+BPM_PRIOR_CENTER = 120.0  # log-Gaussian tempo prior around 120 BPM (Ellis 2007)
+BPM_PRIOR_SIGMA = 0.9  # prior width in log-BPM units
+BPM_MIN_BPM = 60.0
+BPM_MAX_BPM = 200.0
+# octave candidates with a correlation of at least this share of the best candidate
+# count as strong; among them the shortest lag (the fundamental) wins
+BPM_OCTAVE_MIN_SCORE_SHARE = 0.5
+
+
+def _tempo_prior(bpm: float) -> float:
+    """Log-Gaussian weight around BPM_PRIOR_CENTER (Ellis 2007 tempo prior)."""
+    return math.exp(-0.5 * (math.log(bpm / BPM_PRIOR_CENTER) / BPM_PRIOR_SIGMA) ** 2)
 
 
 def estimate_bpm(blocks: dict[int, list[float]]) -> float | None:
-    """D-499: estimate the tempo in BPM from the per-block mono levels (sorted by
-    block index). Returns None when the series is too short or (nearly) silent."""
+    """D-505: estimate the tempo in BPM from the per-block stereo values. Returns
+    None when the series is too short, (nearly) silent or flat (no onsets)."""
     if not blocks:
         return None
-    energy = [block_level(blocks[k]) for k in sorted(blocks)]
-    if len(energy) < BPM_MIN_BLOCKS:
-        return None
-    mean_e = sum(energy) / len(energy)
+    max_idx = max(blocks)
+    # dense grid 0..max_index; missing blocks are masked (None)
+    levels = [block_level(blocks[i]) if i in blocks else None for i in range(max_idx + 1)]
+    present = [v for v in levels if v is not None]
+    if sum(1 for v in present if v >= SILENCE_FLOOR) < BPM_MIN_BLOCKS:
+        return None  # too little data (fewer than 5 s of non-silent blocks)
+    mean_e = sum(present) / len(present)
     if mean_e < BPM_MIN_ENERGY:
         return None  # silent recording -> no tempo
-    # onset strength: positive first difference of the energy series
-    onset = [max(0.0, energy[i] - energy[i - 1]) for i in range(1, len(energy))]
-    onset_mean = sum(onset) / len(onset)
-    if onset_mean <= 0:
+    # onset strength: positive first difference of the energy on the grid; pairs
+    # across a gap (either side missing) do not contribute (gap masking)
+    onset: dict[int, float] = {}
+    for i in range(1, len(levels)):
+        a, b = levels[i - 1], levels[i]
+        if a is not None and b is not None and b - a > 0:
+            onset[i] = b - a
+    if not onset:
         return None  # flat energy -> no onsets (noise), no tempo
-    best_lag, best_score = None, 0.0
-    for lag in range(BPM_MIN_LAG_BLOCKS, BPM_MAX_LAG_BLOCKS + 1):
-        if lag >= len(onset):
-            break
-        acc = sum(onset[i] * onset[i - lag] for i in range(lag, len(onset)))
-        norm = sum(o * o for o in onset) or 1.0
-        score = acc / norm
-        if score > best_score:
-            best_lag, best_score = lag, score
-    if best_lag is None:
+    norm = sum(o * o for o in onset.values()) or 1.0
+
+    def onset_at(x: float) -> float:
+        # linear interpolation of the onset signal at a fractional block position
+        lo = math.floor(x)
+        frac = x - lo
+        a = onset.get(lo)
+        b = onset.get(lo + 1)
+        if a is None and b is None:
+            return 0.0
+        if a is None:
+            return b * frac
+        if b is None:
+            return a * (1.0 - frac)
+        return a * (1.0 - frac) + b * frac
+
+    # autocorrelation over the lags 300..1000 ms on a 25 ms grid
+    lags = list(range(BPM_MIN_LAG_MS, BPM_MAX_LAG_MS + 1, BPM_LAG_STEP_MS))
+    scores: dict[int, float] = {}
+    for lag_ms in lags:
+        lag = lag_ms / BLOCK_MS  # in blocks (float)
+        acc = 0.0
+        for i, o in onset.items():
+            acc += o * onset_at(i - lag)
+        scores[lag_ms] = acc / norm
+    # best peak on the grid + parabolic interpolation for sub-block precision
+    best_ms = max(lags, key=lambda l: scores[l])
+    refined_ms = float(best_ms)
+    bi = lags.index(best_ms)
+    lo_ms, hi_ms = lags[max(0, bi - 1)], lags[min(len(lags) - 1, bi + 1)]
+    if hi_ms > lo_ms:
+        denom = scores[lo_ms] - 2 * scores[best_ms] + scores[hi_ms]
+        if denom < 0:
+            delta = 0.5 * (scores[lo_ms] - scores[hi_ms]) / denom * BPM_LAG_STEP_MS
+            refined_ms = best_ms + max(-BPM_LAG_STEP_MS, min(BPM_LAG_STEP_MS, delta))
+
+    def score_at(lag_ms: float) -> float:
+        pos = min(range(len(lags)), key=lambda i: abs(lags[i] - lag_ms))
+        return scores[lags[pos]]
+
+    # octave correction: half/double lag candidates inside the allowed range
+    candidates = {refined_ms}
+    for factor in (0.5, 2.0):
+        c = refined_ms * factor
+        if BPM_MIN_LAG_MS <= c <= BPM_MAX_LAG_MS:
+            candidates.add(c)
+    scored = []
+    for lag_ms in candidates:
+        bpm = 60000.0 / lag_ms
+        if not (BPM_MIN_BPM <= bpm <= BPM_MAX_BPM):
+            continue
+        scored.append((lag_ms, bpm, score_at(lag_ms)))
+    if not scored:
         return None
-    return 60000.0 / (best_lag * BLOCK_MS)
+    max_score = max(s for _, _, s in scored)
+    if max_score <= 0:
+        return None
+    # among strong candidates (>= 50% of the best correlation) the shortest lag - the
+    # fundamental - wins; the log-Gaussian prior around 120 BPM weights the rest
+    strong = [c for c in scored if c[2] >= BPM_OCTAVE_MIN_SCORE_SHARE * max_score]
+    pool = strong or scored
+    best = min(pool, key=lambda c: (c[0], -_tempo_prior(c[1])))
+    return best[1]
 
 
 def _now() -> datetime:
@@ -462,6 +538,17 @@ def invalidate_all(db: Session, event_id: int, now: datetime | None = None) -> i
             n += 1
     db.flush()
     return n
+
+
+def backfill_bpm(db: Session, event_id: int) -> int:
+    """D-505: one-time backfill at backend start - recompute bpm for every recording
+    row of the active event with the new estimator (idempotent; per-row cost is
+    trivial). Returns the number of rows processed."""
+    rows = db.execute(select(TrackWaveformRecording).where(TrackWaveformRecording.event_id == event_id)).scalars().all()
+    for row in rows:
+        row.bpm = estimate_bpm(_load_blocks(row))
+    db.flush()
+    return len(rows)
 
 
 def delete_event_recordings(db: Session, event_id: int) -> int:

@@ -824,20 +824,72 @@ def _pulse_blocks(n: int, period_blocks: int, hi=0.8, lo=0.1) -> dict:
     return {i: [hi if i % period_blocks == 0 else lo] * 2 for i in range(n)}
 
 
-def test_d499_estimate_bpm_known_tempi(db, event, song):
-    # 120 BPM -> beat every 500 ms = 5 blocks of 100 ms (tolerance +-2)
-    bpm = wr.estimate_bpm(_pulse_blocks(600, 5))
-    assert bpm is not None and abs(bpm - 120) <= 2, bpm
-    # 100 BPM -> 6 blocks; 150 BPM -> 4 blocks
+def _click_blocks(bpm: float, n: int, hi=0.8, lo=0.1) -> dict:
+    """D-505: click-train fixture with a known tempo - a beat every 60000/bpm ms,
+    spread linearly over the two adjacent 100 ms blocks."""
+    period = 60000.0 / bpm / 100.0
+    e = [lo] * n
+    k = 0.0
+    while k < n - 1:
+        i = int(k)
+        frac = k - i
+        if 0 <= i < n:
+            e[i] += (hi - lo) * (1 - frac)
+        if 0 <= i + 1 < n:
+            e[i + 1] += (hi - lo) * frac
+        k += period
+    return {i: [min(1.0, e[i])] * 2 for i in range(n)}
+
+
+def test_d505_estimate_bpm_known_tempi(db, event, song):
+    # D-505 acceptance: known-tempo fixtures within +-3 BPM (174 BPM was impossible
+    # with the old 8-lag raster of D-499)
+    for bpm in (100, 120, 150, 174):
+        est = wr.estimate_bpm(_click_blocks(bpm, 1200))
+        assert est is not None and abs(est - bpm) <= 3, (bpm, est)
+    # 84 BPM within +-3 of 84 and NOT 168 (no octave doubling error)
+    est = wr.estimate_bpm(_click_blocks(84, 1200))
+    assert est is not None and abs(est - 84) <= 3 and abs(est - 168) > 3, est
+    # legacy pulse fixtures of D-499 still hold
+    assert abs(wr.estimate_bpm(_pulse_blocks(600, 5)) - 120) <= 2
     assert abs(wr.estimate_bpm(_pulse_blocks(600, 6)) - 100) <= 2
     assert abs(wr.estimate_bpm(_pulse_blocks(600, 4)) - 150) <= 2
 
 
-def test_d499_estimate_bpm_rejects_silent_flat_and_short(db, event, song):
+def test_d505_estimate_bpm_gap_masking(db, event, song):
+    # D-505: a fixture with 20% missing blocks stays within +-3 BPM (gap masking -
+    # correlation pairs count only when both indices exist)
+    import random as _random
+
+    _random.seed(7)
+    gappy = {k: v for k, v in _click_blocks(120, 1200).items() if _random.random() > 0.2}
+    est = wr.estimate_bpm(gappy)
+    assert est is not None and abs(est - 120) <= 3, est
+
+
+def test_d505_estimate_bpm_rejects_silent_flat_and_short(db, event, song):
     assert wr.estimate_bpm({}) is None
-    assert wr.estimate_bpm(_pulse_blocks(5, 5)) is None  # < 12 blocks
+    assert wr.estimate_bpm(_click_blocks(120, 40)) is None  # < 50 non-silent blocks (5 s)
     assert wr.estimate_bpm({i: [0.01, 0.01] for i in range(100)}) is None  # silent
     assert wr.estimate_bpm({i: [0.5, 0.5] for i in range(100)}) is None  # flat noise: no onsets
+
+
+def test_d505_backfill_bpm_recomputes_event_rows(db, event, song):
+    # one-time backfill at backend start: bpm of every recording row of the active
+    # event is recomputed with the D-505 estimator (idempotent)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in _click_blocks(120, 100).items()])
+    row = wr.get_recording(db, event.id, "trk-rec")
+    row.bpm = None
+    db.commit()
+    n = wr.backfill_bpm(db, event.id)
+    db.commit()
+    assert n == 1
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.bpm is not None and abs(row.bpm - 120) <= 3
+    # idempotent
+    assert wr.backfill_bpm(db, event.id) == 1
+    db.commit()
+    assert abs(wr.get_recording(db, event.id, "trk-rec").bpm - 120) <= 3
 
 
 def test_d499_finalize_stores_bpm_and_live_status_carries_it(db, event, song, device, monkeypatch):
