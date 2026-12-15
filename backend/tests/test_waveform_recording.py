@@ -813,3 +813,64 @@ def test_d497_noise_play_is_discarded_but_quiet_song_kept(db, event, song, devic
     assert wr.recording_values(row) and len(wr.recording_values(row)) >= 50
     assert row.recording_plays == 1
     device_routes._wf_sessions.clear()
+
+
+# --- D-499: BPM estimation (onset energy + autocorrelation over 100 ms blocks) ---
+
+
+def _pulse_blocks(n: int, period_blocks: int, hi=0.8, lo=0.1) -> dict:
+    return {i: [hi if i % period_blocks == 0 else lo] * 2 for i in range(n)}
+
+
+def test_d499_estimate_bpm_known_tempi(db, event, song):
+    # 120 BPM -> beat every 500 ms = 5 blocks of 100 ms (tolerance +-2)
+    bpm = wr.estimate_bpm(_pulse_blocks(600, 5))
+    assert bpm is not None and abs(bpm - 120) <= 2, bpm
+    # 100 BPM -> 6 blocks; 150 BPM -> 4 blocks
+    assert abs(wr.estimate_bpm(_pulse_blocks(600, 6)) - 100) <= 2
+    assert abs(wr.estimate_bpm(_pulse_blocks(600, 4)) - 150) <= 2
+
+
+def test_d499_estimate_bpm_rejects_silent_flat_and_short(db, event, song):
+    assert wr.estimate_bpm({}) is None
+    assert wr.estimate_bpm(_pulse_blocks(5, 5)) is None  # < 12 blocks
+    assert wr.estimate_bpm({i: [0.01, 0.01] for i in range(100)}) is None  # silent
+    assert wr.estimate_bpm({i: [0.5, 0.5] for i in range(100)}) is None  # flat noise: no onsets
+
+
+def test_d499_finalize_stores_bpm_and_live_status_carries_it(db, event, song, device, monkeypatch):
+    _daemon_mode(monkeypatch)
+    blocks = _pulse_blocks(100, 5)  # 120 BPM, 10 s song
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in blocks.items()])
+    status = wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert status == "complete"
+    assert row.bpm is not None and abs(row.bpm - 120) <= 2
+    # live read carries the BPM as well (growing row without finalized bpm -> estimated)
+    wr.merge_samples(db, event.id, "trk-live", 200000, [[k, v] for k, v in _pulse_blocks(600, 5).items()])
+    live = wr.live_waveform(db, event.id, "trk-live")
+    assert live["bpm"] is not None and abs(live["bpm"] - 120) <= 2
+    db.commit()
+    # status endpoint exposes waveform_bpm for the current song
+    import asyncio as _asyncio
+    res = _asyncio.run(public_routes.public_status(db=db))
+    # no playback right now -> current is None or without track; force via device report instead:
+    device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    db.commit()
+    res = _asyncio.run(public_routes.public_status(db=db))
+    assert res["current"]["spotify_track_id"] == "trk-rec"
+    assert res["current"]["waveform_bpm"] is not None and abs(res["current"]["waveform_bpm"] - 120) <= 2
+
+
+def test_d499_waveforms_endpoint_serves_bpms_in_daemon_mode(db, event, song, monkeypatch):
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[k, v] for k, v in _pulse_blocks(100, 5).items()])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    res = public_routes.public_waveforms(ids="trk-rec,trk-unknown", db=db)
+    assert abs(res["bpms"]["trk-rec"] - 120) <= 2
+    assert "trk-unknown" not in res["bpms"]
+    _api_mode(monkeypatch)
+    res = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert res["bpms"] == {}  # api mode: no bpms

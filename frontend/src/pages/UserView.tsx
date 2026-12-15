@@ -249,7 +249,12 @@ export function UserView() {
             o.songs.map((s) => {
               const isCurrent = !!status.data?.current && status.data.current.song_id !== null && status.data.current.song_id === s.id;
               // D-470/D-473: waveform per configured source mode (null in mode "off")
-              const wf = cardWaveform(waveformMode, s.spotify_track_id, s.duration_ms, waveforms.data, status.data?.current ?? null);
+              const wf = cardWaveform(waveformMode, s.spotify_track_id, s.duration_ms, waveforms.data?.waveforms, status.data?.current ?? null);
+              // D-499: BPM badge (daemon mode) - live value for the current song, else the stored BPM
+              const wfBpm =
+                waveformMode === "daemon" && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
+                  ? (status.data.current.waveform_bpm ?? null)
+                  : (waveforms.data?.bpms?.[s.spotify_track_id] ?? null);
               return (
                 <QueueSongCard
                   key={s.id}
@@ -260,6 +265,7 @@ export function UserView() {
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
                   waveformViewBoxWidth={wf?.viewBoxWidth}
+                  waveformBpm={wfBpm}
                   onCoverClick={() => openDetail(s)}
                   actions={
                     s.removable ? (

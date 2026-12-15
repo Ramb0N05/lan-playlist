@@ -3459,6 +3459,36 @@ def main() -> int:
 
             check("d498-position-never-behind-waveform", c_d498_position_never_behind_waveform)
 
+            def c_d499_bpm_badge_desktop_dialog_mobile_hidden():
+                # D-499: desktop shows the BPM at the right end of the current song's waveform
+                # (t1 growing, i%5 pattern -> 120 BPM); the dialog shows the total BPM line
+                # (t2 complete, i%7 pattern -> ~86 BPM); on a mobile viewport the badge is hidden
+                driver.get(daemon_url)
+                time.sleep(2.0)
+                badge = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
+                    "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
+                )
+                assert badge and badge["display"] != "none", f"D-499: desktop must show the waveform BPM badge: {badge}"
+                assert "120" in badge["text"], f"D-499: t1 i%5 pattern -> 120 BPM: {badge}"
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                time.sleep(1.2)
+                bpm_line = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-bpm']\"); return el ? el.textContent : null;")
+                assert bpm_line and bpm_line.startswith("BPM: ") and bpm_line != "BPM: –", f"D-499: dialog BPM line: {bpm_line!r}"
+                assert "86" in bpm_line, f"D-499: t2 i%7 pattern -> ~86 BPM: {bpm_line!r}"
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                time.sleep(0.5)
+                driver.set_window_size(390, 844)
+                time.sleep(1.5)
+                disp = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
+                    "return el ? getComputedStyle(el).display : null;"
+                )
+                assert disp == "none", f"D-499: mobile viewport must hide the waveform BPM badge: {disp}"
+                driver.set_window_size(1280, 2000)
+
+            check("d499-bpm-badge-desktop-dialog-mobile-hidden", c_d499_bpm_badge_desktop_dialog_mobile_hidden)
+
             def c_d486_waveform_after_song_change_without_reload():
                 # D-486: load while t1 is the current song with a growing recording (live
                 # override, not yet served via the waveforms endpoint); then the song

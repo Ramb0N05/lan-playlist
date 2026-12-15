@@ -26,6 +26,7 @@ export interface PublicStatus {
     waveform_recording_status?: "growing" | "complete" | "partial" | "invalidated" | null; // D-472/D-487: daemon mode, live recording state of the current song
     waveform_blocks_collected?: number; // D-484: daemon mode, confirmed 100 ms blocks so far
     waveform_live?: Record<string, [number, number]>; // D-484: daemon mode, 100 ms slot -> [l, r] RMS values (0..1)
+    waveform_bpm?: number | null; // D-499: daemon mode, live BPM of the current song (recorded parts so far)
   } | null;
   queue: {
     position: number;

@@ -343,7 +343,13 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
               // MOD-385: highlight via the internal song id; null current song_id -> no match
               const isCurrent = !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id;
               // D-470/D-473: waveform per configured source mode (null in mode "off")
-              const wf = cardWaveform(waveformMode, q.spotify_track_id, q.duration_ms, waveforms.data, s?.current ?? null);
+              const wf = cardWaveform(waveformMode, q.spotify_track_id, q.duration_ms, waveforms.data?.waveforms, s?.current ?? null);
+              // D-499: BPM badge (daemon mode) - live value for the current song from the
+              // status poll, stored total BPM for finished recordings via the bpms map
+              const wfBpm =
+                waveformMode === "daemon" && s?.current && s.current.spotify_track_id === q.spotify_track_id
+                  ? (s.current.waveform_bpm ?? null)
+                  : (waveforms.data?.bpms?.[q.spotify_track_id] ?? null);
               return (
                 <QueueSongCard
                   key={q.position}
@@ -355,6 +361,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
                   waveformViewBoxWidth={wf?.viewBoxWidth}
+                  waveformBpm={wfBpm}
                   trailing={
                     q.privileged ? (
                       <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>

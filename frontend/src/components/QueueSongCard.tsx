@@ -130,6 +130,7 @@ export function QueueSongCard({
   waveform,
   waveformViewBoxWidth,
   showWaveform = true,
+  waveformBpm,
 }: {
   item: QueueSongItem;
   isCurrent: boolean;
@@ -142,6 +143,7 @@ export function QueueSongCard({
   waveform?: ([number, number] | null)[] | null; // D-453/D-485: stereo display buckets for the background waveform (null -> nothing rendered)
   waveformViewBoxWidth?: number; // D-485: viewBox width (300 api buckets, ceil(durationMs/500) daemon display buckets)
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
+  waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -158,6 +160,16 @@ export function QueueSongCard({
           without data the component renders nothing (no placeholder) */}
       {showWaveform && (
         <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} viewBoxWidth={waveformViewBoxWidth ?? 300} />
+      )}
+      {/* D-499: BPM at the right end of the waveform, vertically centered, desktop only
+          (hidden below md); live value while recording, total BPM after completion */}
+      {showWaveform && waveformBpm != null && (
+        <span
+          data-testid={`${testIds.row}-waveform-bpm`}
+          className="absolute right-1 top-1/2 z-10 hidden -translate-y-1/2 text-xs text-neutral-400 md:block"
+        >
+          {Math.round(waveformBpm)} BPM
+        </span>
       )}
       {isCurrent && (
         <span

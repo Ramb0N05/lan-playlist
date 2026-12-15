@@ -105,6 +105,9 @@ def _migrate(engine) -> None:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN recording_plays INTEGER NOT NULL DEFAULT 0"))
         if "revalidation_pending" not in twr_cols:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN revalidation_pending INTEGER NOT NULL DEFAULT 0"))
+        # D-499: estimated BPM of the recording
+        if "bpm" not in twr_cols:
+            conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN bpm REAL"))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

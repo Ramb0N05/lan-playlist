@@ -42,6 +42,46 @@ NOISE_MEAN_LEVEL = 0.03  # ...and the mean level at/above which flat = noise
 # from the stored value marks the revalidation as pending
 BLOCK_DEVIATION_THRESHOLD = 0.25
 
+# D-499 (A2): BPM estimation from the 100 ms RMS block series - onset strength =
+# positive first difference of the energy series, then autocorrelation over the lag
+# range 300..1000 ms (3..10 blocks at BLOCK_MS) constrained to 60..200 BPM
+# (Alonso & David, "Tempo and Beat Estimation of Musical Signals", ISMIR 2004,
+# archives.ismir.net/ismir2004/paper/000191.pdf). Pure stdlib, no new dependency.
+BPM_MIN_LAG_BLOCKS = 3  # 300 ms -> 200 BPM
+BPM_MAX_LAG_BLOCKS = 10  # 1000 ms -> 60 BPM
+BPM_MIN_BLOCKS = 12  # fewer blocks than two max lags -> not estimable
+BPM_MIN_ENERGY = 0.05  # mean block level below this -> silence, no BPM
+
+
+def estimate_bpm(blocks: dict[int, list[float]]) -> float | None:
+    """D-499: estimate the tempo in BPM from the per-block mono levels (sorted by
+    block index). Returns None when the series is too short or (nearly) silent."""
+    if not blocks:
+        return None
+    energy = [block_level(blocks[k]) for k in sorted(blocks)]
+    if len(energy) < BPM_MIN_BLOCKS:
+        return None
+    mean_e = sum(energy) / len(energy)
+    if mean_e < BPM_MIN_ENERGY:
+        return None  # silent recording -> no tempo
+    # onset strength: positive first difference of the energy series
+    onset = [max(0.0, energy[i] - energy[i - 1]) for i in range(1, len(energy))]
+    onset_mean = sum(onset) / len(onset)
+    if onset_mean <= 0:
+        return None  # flat energy -> no onsets (noise), no tempo
+    best_lag, best_score = None, 0.0
+    for lag in range(BPM_MIN_LAG_BLOCKS, BPM_MAX_LAG_BLOCKS + 1):
+        if lag >= len(onset):
+            break
+        acc = sum(onset[i] * onset[i - lag] for i in range(lag, len(onset)))
+        norm = sum(o * o for o in onset) or 1.0
+        score = acc / norm
+        if score > best_score:
+            best_lag, best_score = lag, score
+    if best_lag is None:
+        return None
+    return 60000.0 / (best_lag * BLOCK_MS)
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -173,6 +213,7 @@ def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: i
     block_ms = row.block_ms or LEGACY_BLOCK_MS
     covered_ms = len(blocks) * block_ms
     row.status = "complete" if row.duration_ms > 0 and covered_ms >= row.duration_ms else "partial"
+    row.bpm = estimate_bpm(blocks)  # D-499: total BPM at finalize
     row.updated_at = to_iso(now)
     db.flush()
     return row.status
@@ -357,13 +398,34 @@ def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
     recording."""
     row = get_recording(db, event_id, track_id)
     if row is None:
-        return {"status": None, "blocks_collected": 0, "values": {}}
+        return {"status": None, "blocks_collected": 0, "values": {}, "bpm": None}
     values = recording_values(row)
     return {
         "status": row.status,
         "blocks_collected": len(values),
         "values": {str(i): v for i, v in enumerate(values) if v is not None},
+        # D-499: live BPM - the finalized value once set, else estimated from the
+        # blocks recorded so far (rounded average over the recorded song parts)
+        "bpm": row.bpm if row.bpm is not None else estimate_bpm(_load_blocks(row)),
     }
+
+
+def recordings_bpm(db: Session, event_id: int, track_ids: list[str]) -> dict[str, float | None]:
+    """D-499: BPM per finished (complete|partial|invalidated) recording of the active
+    event - the stored value, recomputed live when not set yet."""
+    out: dict[str, float | None] = {}
+    if not track_ids:
+        return out
+    rows = db.execute(
+        select(TrackWaveformRecording).where(
+            TrackWaveformRecording.event_id == event_id,
+            TrackWaveformRecording.spotify_track_id.in_(track_ids),
+            TrackWaveformRecording.status.in_(["complete", "partial", "invalidated"]),
+        )
+    ).scalars().all()
+    for row in rows:
+        out[row.spotify_track_id] = row.bpm if row.bpm is not None else estimate_bpm(_load_blocks(row))
+    return out
 
 
 def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[list[float] | None]]:

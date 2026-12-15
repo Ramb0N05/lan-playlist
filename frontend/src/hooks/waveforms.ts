@@ -25,11 +25,11 @@ type RawWaveValue = number | WavePair | null;
 
 export function useWaveforms(ids: (string | null | undefined)[], enabled = true) {
   const unique = Array.from(new Set(ids.filter((x): x is string => !!x))).sort();
-  return useQuery<Record<string, RawWaveValue[]>>({
+  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null> }>({
     queryKey: ["waveforms", ...unique],
     queryFn: async () => {
-      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
-      return res.waveforms ?? {};
+      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
+      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {} }; // D-499: bpms map (daemon mode)
     },
     staleTime: WAVEFORM_STALE_TIME_MS,
     enabled: enabled && unique.length > 0,

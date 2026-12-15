@@ -136,6 +136,7 @@ async def public_status(db: Session = Depends(get_db)):
             current["waveform_recording_status"] = live["status"]
             current["waveform_blocks_collected"] = live["blocks_collected"]
             current["waveform_live"] = live["values"]
+            current["waveform_bpm"] = live["bpm"]  # D-499: live BPM of the current song
     from ..services.playlist import song_display_fields
 
     queue = []
@@ -214,6 +215,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
     from ..models import TrackWaveform
 
     out: dict[str, list] = {}
+    bpms: dict[str, float | None] = {}  # D-499: BPM per daemon recording (daemon mode only)
     track_ids = [t.strip() for t in (ids or "").split(",") if t.strip()][:200]
     for tid in track_ids:
         row = db.get(TrackWaveform, tid)
@@ -233,7 +235,8 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
         if event is not None:
             missing = [t for t in track_ids if t not in out]
             out.update(waveform_recording.recordings_map(db, event.id, missing))
-    return {"waveforms": out}
+            bpms = waveform_recording.recordings_bpm(db, event.id, track_ids)  # D-499
+    return {"waveforms": out, "bpms": bpms}
 
 
 @router.get("/stats/charts")

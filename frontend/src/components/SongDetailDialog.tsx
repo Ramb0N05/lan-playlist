@@ -70,10 +70,18 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   const waveformMode = statusData?.waveform_source ?? "daemon"; // D-490 default
   const waveforms = useWaveforms(song.spotify_track_id ? [song.spotify_track_id] : [], waveformMode !== "off");
   const wf = song.spotify_track_id
-    ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data, statusData?.current ?? null)
+    ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null)
     : null;
   const progressMs = useSmoothProgress(statusData?.current ?? null);
   const isCurrent = !!statusData?.current && statusData.current.spotify_track_id === song.spotify_track_id;
+  // D-499: total BPM of the song - live value for the currently playing song, else the
+  // stored BPM from the waveforms endpoint's bpms map (daemon mode)
+  const bpm =
+    waveformMode === "daemon"
+      ? isCurrent
+        ? (statusData?.current?.waveform_bpm ?? null)
+        : (waveforms.data?.bpms?.[song.spotify_track_id ?? ""] ?? null)
+      : null;
   const playheadPct =
     isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
@@ -123,6 +131,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
           )}
           <div data-testid="song-detail-artist">{song.artist}</div>
           <div data-testid="song-detail-duration">Dauer: {formatDuration(song.duration_ms)}</div>
+          {/* D-499: total BPM line, visible on all devices (daemon mode with a recording) */}
+          <div data-testid="song-detail-bpm">BPM: {bpm != null ? Math.round(bpm) : "–"}</div>
           <div data-testid="song-detail-user">
             {song.privileged ? (
               <span className="whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid="privileged-badge-song-detail">
