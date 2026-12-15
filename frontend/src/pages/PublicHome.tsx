@@ -211,6 +211,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 {s.next_reset_ts ? new Date(s.next_reset_ts).toLocaleString("de-DE") : "–"}
                 <ResetSourceAttribution label={resetModeLabel(s.sunrise_source)} />
               </div>
+              {/* D-474 (aendert D-466): "Gesamtlaufzeit der Playlist" directly after
+                  "Nächster Reset" (with attribution); the h-8 gap stays before the playback block */}
+              <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
               {/* D-466: gap at least two normal line distances */}
               <div aria-hidden="true" className="h-8" />
               {s.current ? (
@@ -264,9 +267,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   privilegedBadgeTestId="privileged-badge-last-added-song"
                 />
               )}
-              {/* D-466: second clear gap before the totals block */}
+              {/* D-466: second clear gap before the playlist link */}
               <div aria-hidden="true" className="h-8" />
-              <div>Gesamtlaufzeit der Playlist: {formatDuration(s.total_duration_ms)}</div>
               {s.playlist_url && (
                 <div className="flex flex-wrap items-center gap-2" data-testid="playlist-link-box">
                   <a

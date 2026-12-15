@@ -467,19 +467,19 @@ def main() -> int:
                 return next((k for k in order if pred(k)), None)
             ver = find(lambda k: k["t"].startswith("Veranstaltung:"))
             rst = find(lambda k: k["t"].startswith("Nächster Reset:"))
+            tot = find(lambda k: k["t"].startswith("Gesamtlaufzeit der Playlist:"))
             cur = find(lambda k: k["tid"] == "current-song")
             nu = find(lambda k: k["tid"] == "next-up-song")
             la = find(lambda k: k["tid"] == "last-added-song")
-            tot = find(lambda k: k["t"].startswith("Gesamtlaufzeit der Playlist:"))
             pl = find(lambda k: k["tid"] == "playlist-link-box")
-            assert all([ver, rst, cur, nu, la, tot, pl]), f"D-466: status block lines missing: {order}"
-            ys = [ver["y"], rst["y"], cur["y"], nu["y"], la["y"], tot["y"], pl["y"]]
-            assert ys == sorted(ys), f"D-466: line order Veranstaltung < Reset < current < next-up < last-added < Gesamtlaufzeit < Playlist-Link: {list(zip(ys, ['ver','rst','cur','nu','la','tot','pl']))}"
+            assert all([ver, rst, tot, cur, nu, la, pl]), f"D-474: status block lines missing: {order}"
+            ys = [ver["y"], rst["y"], tot["y"], cur["y"], nu["y"], la["y"], pl["y"]]
+            assert ys == sorted(ys), f"D-474: line order Veranstaltung < Reset < Gesamtlaufzeit < current < next-up < last-added < Playlist-Link: {list(zip(ys, ['ver','rst','tot','cur','nu','la','pl']))}"
             pitch = nu["y"] - cur["y"]  # one normal line distance
-            gap1 = cur["y"] - rst["y"]
-            gap2 = tot["y"] - la["y"]
-            assert gap1 >= 2 * pitch - 1, f"D-466: gap after Reset must be >= two line distances: gap1={gap1} pitch={pitch}"
-            assert gap2 >= 2 * pitch - 1, f"D-466: gap before Gesamtlaufzeit must be >= two line distances: gap2={gap2} pitch={pitch}"
+            gap1 = cur["y"] - tot["y"]
+            gap2 = pl["y"] - la["y"]
+            assert gap1 >= 2 * pitch - 1, f"D-474: gap after Gesamtlaufzeit must be >= two line distances: gap1={gap1} pitch={pitch}"
+            assert gap2 >= 2 * pitch - 1, f"D-474: gap before Playlist-Link must be >= two line distances: gap2={gap2} pitch={pitch}"
             # privileged current song -> Privileged badge on the current line, no "von"
             set_daemon_playback(True, 1000, title="Adminsong", artist="Admin-Band")
             driver.get(BACKEND_URL)
@@ -583,7 +583,20 @@ def main() -> int:
             assert pos_geo["x"] < pos_geo["covX"], f"B6: #position must be left of the cover: {pos_geo}"
             assert abs(pos_geo["posMid"] - pos_geo["liMid"]) < 2, f"B6: position span must be vertically centered: {pos_geo}"
             pos_cls = driver.execute_script('return document.querySelector("[data-testid=\'queue-item-1\'] span.shrink-0").className')
-            assert "w-12" in pos_cls, f"E8: position span must have a fixed width (w-12): {pos_cls!r}"
+            assert "w-[35px]" in pos_cls, f"D-476: position span must have the fixed width w-[35px]: {pos_cls!r}"
+            pos_w = driver.execute_script('return document.querySelector("[data-testid=\'queue-item-1\'] span.shrink-0").getBoundingClientRect().width')
+            assert 34 <= pos_w <= 36, f"D-476: position span rendered width must be ~35px: {pos_w}"
+            # D-476: "#999" must fit without wrap/overflow in the narrowed position span
+            probe = driver.execute_script(
+                "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                "const pos = li.querySelector('span.shrink-0');"
+                "const p = document.createElement('span');"
+                "p.className = pos.className; p.textContent = '#999';"
+                "li.appendChild(p);"
+                "const r = {cw: p.clientWidth, sw: p.scrollWidth};"
+                "p.remove(); return r;"
+            )
+            assert probe["sw"] <= probe["cw"], f"D-476: #999 must not overflow the position span: {probe}"
             # current row: duration slot carries the interpolated "m:ss von m:ss" inside queue-progress-1
             qp = has("queue-progress-1")
             assert re.fullmatch(r"\d+:\d{2} von 3:20", qp.text), f"queue-progress-1 text: {qp.text!r}"
@@ -613,7 +626,7 @@ def main() -> int:
                 "const pr = pos.getBoundingClientRect(); const cr = cov.getBoundingClientRect(); const tr = txt.getBoundingClientRect();"
                 "return {gapLeft: cr.x - pr.right, gapRight: tr.x - cr.right, posCls: pos.className};"
             )
-            assert "text-right" in gaps["posCls"] and "w-12" in gaps["posCls"], f"D-463: position span classes: {gaps['posCls']!r}"
+            assert "text-right" in gaps["posCls"] and "w-[35px]" in gaps["posCls"], f"D-476: position span classes: {gaps['posCls']!r}"
             assert abs(gaps["gapLeft"] - gaps["gapRight"]) < 0.6, f"D-463: gap left of cover must equal gap right: {gaps}"
             assert "(" not in qp.text and ")" not in qp.text  # no parentheses around the hint
             # non-current privileged row: plain m:ss duration, "\u00b7", Privileged badge in the user slot
