@@ -211,9 +211,13 @@ export function QueueSongCard({
       )}
       {/* D-515: Camelot key badge (own color per tonality) BEFORE the BPM badge, desktop only */}
       {showWaveform && waveformKey != null && (
+        // D-523: the Y centering comes ONLY from the inline transform (-50%) - Tailwind
+        // v4's -translate-y-1/2 sets the CSS `translate` property, which would ADD a
+        // second -50% Y shift on top of the inline transform and sit one badge height
+        // too high; the horizontal calc(-100% - 52px) stays in the inline transform
         <span
           data-testid={`${testIds.row}-waveform-key`}
-          className="absolute right-1 top-1/2 z-10 hidden -translate-y-1/2 md:block"
+          className="absolute right-1 top-1/2 z-10 hidden md:block"
           style={{ color: camelotColor(waveformKey), transform: "translate(calc(-100% - 52px), -50%)" }}
           title={tonalityTitle(waveformKey)}
         >

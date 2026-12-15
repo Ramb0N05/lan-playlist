@@ -3975,6 +3975,30 @@ def main() -> int:
 
             check("d515-camelot-key-badges", c_d515_camelot_key_badges)
 
+            def c_d523_key_badge_vertically_centered():
+                # D-523: the key badge's vertical center must sit on the row's vertical center
+                # (<= 1 px) at a desktop viewport (md+). Pre-fix, Tailwind v4's
+                # -translate-y-1/2 (CSS `translate` property) ADDED a second -50% Y shift on
+                # top of the inline transform, sitting the badge one own height too high.
+                set_recording_analysis(daemon_db, "t1", 9, 0)
+                try:
+                    driver.set_window_size(1280, 2000)  # md+ desktop viewport
+                    driver.get(daemon_url)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-key']"):
+                        time.sleep(0.25)
+                    geo = driver.execute_script(
+                        "const row = document.querySelector(\"[data-testid='queue-item-1']\").getBoundingClientRect();"
+                        "const b = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").getBoundingClientRect();"
+                        "return {rowMid: row.top + row.height / 2, badgeMid: b.top + b.height / 2};"
+                    )
+                    assert abs(geo["badgeMid"] - geo["rowMid"]) <= 1.0, f"D-523: key badge must be vertically centered on the row (<= 1 px): {geo}"
+                finally:
+                    set_recording_analysis(daemon_db, "t1", None, None)  # restore seed
+                    driver.set_window_size(1280, 2000)
+
+            check("d523-key-badge-centered", c_d523_key_badge_vertically_centered)
+
             def c_d518_d519_keys_per_mode():
                 # D-518/D-519: api mode -> key badge from the Spotify audio-features cache
                 # (TrackCache); daemon mode -> from the daemon-reported recording row, a
