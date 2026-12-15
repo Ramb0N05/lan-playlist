@@ -86,6 +86,15 @@ def _migrate(engine) -> None:
                 "spotify_track_id TEXT PRIMARY KEY, buckets TEXT NOT NULL, "
                 "status TEXT NOT NULL, last_attempt_at TEXT, created_at TEXT NOT NULL)"
             ))
+        # D-472: daemon-recorded per-second waveforms (same idempotent new-table pattern)
+        if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='track_waveform_recording'")).scalar():
+            conn.execute(text(
+                "CREATE TABLE track_waveform_recording ("
+                "event_id INTEGER NOT NULL REFERENCES events(id), spotify_track_id TEXT NOT NULL, "
+                "seconds TEXT NOT NULL DEFAULT '{}', duration_ms INTEGER NOT NULL DEFAULT 0, "
+                "status TEXT NOT NULL DEFAULT 'growing', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+                "PRIMARY KEY (event_id, spotify_track_id))"
+            ))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

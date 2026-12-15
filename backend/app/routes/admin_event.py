@@ -127,6 +127,10 @@ async def create_event(payload: EventCreateRequest, db: Session = Depends(get_db
     for old in previous:
         old.status = "archived"
         audit.log_action(db, "event_status_change", {"event_id": old.id, "to": "archived"}, actor_user_id=admin.id)
+        # D-472: waveform recordings are event-scoped - clean up the archived event's rows
+        from ..services import waveform_recording
+
+        waveform_recording.delete_event_recordings(db, old.id)
     event = Event(
         name=payload.name,
         start_ts=parse_iso(payload.start_ts).isoformat(),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
@@ -21,6 +22,26 @@ def _active_event(db: Session) -> Event | None:
     return db.execute(select(Event).where(Event.status == "active")).scalars().first()
 
 
+def _waveform_capture_available(db: Session) -> bool:
+    """D-472: True when a daemon heartbeat arrived recently and reported loopback
+    capture as available (loopback_available in the keep-last-known report)."""
+    from ..models import PlaybackDevice
+    from ..timeutil import parse_iso
+
+    now = datetime.now(timezone.utc)
+    for dev in db.execute(select(PlaybackDevice)).scalars().all():
+        try:
+            if dev.last_seen and (now - parse_iso(dev.last_seen)).total_seconds() <= 15:
+                try:
+                    report = json.loads(dev.last_report_json or "{}")
+                except Exception:
+                    report = {}
+                return bool(report.get("loopback_available"))
+        except Exception:
+            continue
+    return False
+
+
 def _reset_mode_label(cfg) -> str:
     from ..services.reset_time import DEFAULT_RESET_MODE, RESET_MODE_LABELS
 
@@ -35,7 +56,7 @@ async def public_status(db: Session = Depends(get_db)):
         from ..version import get_version
 
         # D-462: day_index 0 without an active event (drives the logo motif rotation)
-        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version(), "waveform_source": get_settings().waveform_source}  # D-470
+        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version(), "waveform_source": get_settings().waveform_source, "waveform_capture_available": None}  # D-470/D-472
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
@@ -106,6 +127,15 @@ async def public_status(db: Session = Depends(get_db)):
             "cover_url_300": (covers_300.get(track_id) if track_id else None) or playback_state.get("cover_url_300"),  # block 6
             "queue_state": compute_queue_state(db, playback_state, watchdog),  # MOD-364: identical classification as monitoring
         }
+        # D-472: live waveform fields for the current song (mode "daemon" only) - the
+        # stateless status poll carries the confirmed seconds collected so far
+        if get_settings().waveform_source == "daemon" and track_id:
+            from ..services import waveform_recording
+
+            live = waveform_recording.live_waveform(db, event.id, track_id)
+            current["waveform_recording_status"] = live["status"]
+            current["waveform_seconds_collected"] = live["seconds_collected"]
+            current["waveform_live"] = live["values"]
     from ..services.playlist import song_display_fields
 
     queue = []
@@ -154,6 +184,8 @@ async def public_status(db: Session = Depends(get_db)):
         "reset_mode_label": _reset_mode_label(cfg),  # block 10: label of the configured reset mode
         "server_version": get_version(),
         "waveform_source": get_settings().waveform_source,  # D-470: off|api|daemon, frontend picks the render mode
+        # D-472: daemon-mode hint state - False when the daemon is offline or has no loopback access
+        "waveform_capture_available": _waveform_capture_available(db) if get_settings().waveform_source == "daemon" else None,
     }
 
 
@@ -168,7 +200,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
     with status "ok". Never calls the Spotify API."""
     from ..models import TrackWaveform
 
-    out: dict[str, list[int]] = {}
+    out: dict[str, list] = {}
     track_ids = [t.strip() for t in (ids or "").split(",") if t.strip()][:200]
     for tid in track_ids:
         row = db.get(TrackWaveform, tid)
@@ -177,6 +209,15 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
                 out[tid] = json.loads(row.buckets)
             except Exception:
                 continue
+    # D-472: in mode "daemon" the finished daemon recordings (complete|partial) are
+    # served here as per-second RMS values (bar i = second i, raw 0..1 floats)
+    if get_settings().waveform_source == "daemon":
+        from ..services import waveform_recording
+
+        event = _active_event(db)
+        if event is not None:
+            missing = [t for t in track_ids if t not in out]
+            out.update(waveform_recording.recordings_map(db, event.id, missing))
     return {"waveforms": out}
 
 

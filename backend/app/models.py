@@ -314,6 +314,26 @@ class TrackWaveform(Base):
     created_at: Mapped[str] = mapped_column(String, nullable=False)
 
 
+class TrackWaveformRecording(Base):
+    """D-472: daemon-recorded waveform (loopback RMS per second), event-scoped.
+
+    seconds = JSON object {"<second_index>": rms 0..1}; status "growing" while
+    the recording is in progress, finalized to "complete" (collected seconds cover
+    the full duration) or "partial" on track change/stop. PK (event_id,
+    spotify_track_id): recordings are never reused across events; rows of an
+    archived event are deleted."""
+
+    __tablename__ = "track_waveform_recording"
+
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), primary_key=True)
+    spotify_track_id: Mapped[str] = mapped_column(String, primary_key=True)
+    seconds: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="growing")  # growing|complete|partial
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
 class QuotaCooldown(Base):
     """D-450: persisted QUOTA_EXCEEDED cooldowns (family -> epoch expiry).
 

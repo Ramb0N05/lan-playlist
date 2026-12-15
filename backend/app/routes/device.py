@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..db import get_db
-from ..models import Event, PlaybackDevice
+from ..models import Event, PlaybackDevice, Song, TrackCache
 from ..services import logstore
 from ..services.playback import hash_token, match_daemon_track
 from ..timeutil import utcnow_iso
@@ -35,6 +36,9 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     log_ack = None
     if isinstance(log_entries, list) and log_entries:
         log_ack = logstore.record_daemon_logs(device.id, log_entries)
+    # D-472: waveform samples travel like the log entries - popped before the
+    # keep-last-known merge so they never land in last_report_json
+    waveform_samples = payload.pop("waveform_samples", None)
     # keep-last-known: heavy fields missing from a light beat keep their last values
     previous: dict = {}
     if device.last_report_json:
@@ -70,6 +74,31 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 same_track = (prev_playback.get("title"), prev_playback.get("artist")) == (new_playback.get("title"), new_playback.get("artist"))
                 prev_pos = prev_playback.get("position_ms") if same_track and prev_playback.get("playing") else 0
                 record_daemon_play_seconds(db, event.id, song.spotify_track_id, prev_pos, new_playback.get("position_ms"))
+    # D-472: daemon-recorded waveform (mode "daemon" only) - merge samples, ack them,
+    # finalize on track change/stop, request recording when data is missing
+    waveform_ack = None
+    record_request = None
+    if get_settings().waveform_source == "daemon":
+        from ..services import waveform_recording
+
+        wf_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        wf_song = None
+        if wf_event is not None and new_playback.get("title"):
+            wf_song = match_daemon_track(db, wf_event.id, new_playback.get("title"), new_playback.get("artist"))
+        if wf_event is not None and wf_song is not None:
+            wf_duration = _track_duration_ms(db, wf_song)
+            if isinstance(waveform_samples, list) and waveform_samples:
+                waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_song.spotify_track_id, wf_duration, waveform_samples)
+            if song_changed or not new_playback.get("playing"):
+                prev_song = None
+                if prev_playback.get("title"):
+                    prev_song = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
+                if prev_song is not None and prev_song.spotify_track_id != wf_song.spotify_track_id:
+                    waveform_recording.finalize_recording(db, wf_event.id, prev_song.spotify_track_id, _track_duration_ms(db, prev_song))
+                if not new_playback.get("playing"):
+                    waveform_recording.finalize_recording(db, wf_event.id, wf_song.spotify_track_id, wf_duration)
+            if waveform_recording.needs_recording(db, wf_event.id, wf_song.spotify_track_id):
+                record_request = {"spotify_track_id": wf_song.spotify_track_id, "duration_ms": wf_duration}
     db.commit()
     # MOD-357: a changed playback title/artist (song change) triggers an immediate
     # watchdog tick in the background (own DB session, in-flight guarded), so the
@@ -93,4 +122,16 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     response = {"ok": True, "server_time": utcnow_iso()}
     if log_ack is not None:
         response["log_ack"] = log_ack  # MOD-130: daemon deletes confirmed entries
+    if waveform_ack is not None:
+        response["waveform_ack"] = waveform_ack  # D-472: daemon deletes confirmed samples
+    if record_request is not None:
+        response["waveform_record_requested"] = record_request  # D-472: ask the daemon to record this track
     return response
+
+
+def _track_duration_ms(db: Session, song: Song) -> int:
+    """Duration chain for the recording request: Song row -> TrackCache."""
+    if song.duration_ms:
+        return int(song.duration_ms)
+    cache = db.get(TrackCache, song.spotify_track_id)
+    return int(cache.duration_ms) if cache is not None and cache.duration_ms else 0
