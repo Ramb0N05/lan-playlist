@@ -3030,7 +3030,7 @@ def main() -> int:
             ]})
             driver.get(BACKEND_URL)
             time.sleep(1.2)
-            has("nav-admin").click()
+            _wait_for("nav-admin").click()  # wait, not has(): the 3 s status poll (D-482) keeps the backend busier, so the nav can render later
             time.sleep(0.8)
             _wait_for("tab-monitoring").click()
             _wait_for("watchdog-warnings")
