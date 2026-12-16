@@ -441,6 +441,11 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false}
                   waveformDbfs={wfDbfs}
+                  // D-544: badges pulse only while the current song records in initial/full_revalidation
+                  waveformPulse={
+                    isCurrent &&
+                    (s?.current?.waveform_record_mode === "initial" || s?.current?.waveform_record_mode === "full_revalidation")
+                  }
                   trailing={trailingByPos.get(q.position)}
                   testIds={testIdsByPos.get(q.position) ?? { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" }}
                 />

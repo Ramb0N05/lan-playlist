@@ -278,9 +278,10 @@ def _with_db(db_name: str, fn) -> None:
         db.close()
 
 
-def set_recording(db_name: str, track_id: str, seconds: dict, status: str, duration_ms: int, bpm: float | None = None, key: int | None = None, mode: int | None = None) -> None:
+def set_recording(db_name: str, track_id: str, seconds: dict, status: str, duration_ms: int, bpm: float | None = None, key: int | None = None, mode: int | None = None, plays: int | None = None, pending: int | None = None) -> None:
     """D-472: upsert a waveform recording row in a UI test DB (drives the live status fields).
-    D-519: bpm/key/mode are the daemon-reported evaluated values stored on the row."""
+    D-519: bpm/key/mode are the daemon-reported evaluated values stored on the row.
+    D-544: plays/pending set recording_plays/revalidation_pending (drive waveform_record_mode)."""
     from sqlalchemy import select
 
     def _fn(db):
@@ -302,6 +303,10 @@ def set_recording(db_name: str, track_id: str, seconds: dict, status: str, durat
             row.track_key = key
         if mode is not None:
             row.track_mode = mode
+        if plays is not None:
+            row.recording_plays = plays
+        if pending is not None:
+            row.revalidation_pending = pending
 
     _with_db(db_name, _fn)
 
@@ -3652,8 +3657,8 @@ def main() -> int:
             def c_d520_bar_gap_and_contrast():
                 # D-526 (aendert D-520): the gap is now exactly ONE device pixel behind every
                 # bar in BOTH render paths - constant at every card width, block count and zoom
-                # (in SVG units the viewBox is device pixels, so the gap is exactly 1; in CSS
-                # pixels it is 1/dpr). Contrast stays 40..60% opacity, waveform stays z-0.
+                # (D-542: bars are gap-free - in SVG units every gap is 0 device pixels, on screen 0 CSS px).
+                # Contrast stays 40..60% opacity, waveform stays z-0.
                 driver.get(daemon_url)
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
@@ -3681,8 +3686,8 @@ def main() -> int:
                 assert geo["n"] == m, f"D-526: {m} columns expected (k={k}, W={W}): {geo}"
                 assert geo["vb"] == f"0 0 {W} 100", f"D-526: viewBox must be the device-pixel width: {geo}"
                 assert geo["x0"] == 0 and geo["w0"] == cols[0][1], f"D-526: bar 0 must start at device pixel 0: {geo}"
-                assert geo["gapMin"] == 1 and geo["gapMax"] == 1, f"D-526: every gap must be exactly 1 device pixel: {geo}"
-                assert geo["gapVar"] <= 0.01, f"D-526: gap variance must be 0 (tol 0.01): {geo}"
+                assert geo["gapMin"] == 0 and geo["gapMax"] == 0, f"D-542: bars must be gap-free (every gap 0 device pixels): {geo}"
+                assert geo["gapVar"] <= 0.01, f"D-542: gap variance must be 0 (tol 0.01): {geo}"
                 assert geo["sr"] == "crispEdges", f"D-526: bars must use shape-rendering=crispEdges: {geo}"
                 assert 0.4 <= geo["opacity"] <= 0.6, f"D-520: waveform opacity must be 40..60%: {geo}"
                 assert geo["z"] == "0", f"D-520: waveform stays z-0 behind the text: {geo}"
@@ -3691,9 +3696,8 @@ def main() -> int:
 
             def c_d526_case_a_wide_blocks_uniform_gap():
                 # D-526 Fall A (p = W/n >= 2, here the api-mode card t1 with 300 buckets):
-                # one column per block (k=1); every gap width identical (variance 0,
-                # tol 0.01) and exactly 1/dpr CSS pixels; also verified on the rendered
-                # screen rects (getBoundingClientRect) so the CSS-pixel claim holds on screen
+                # one column per block (k=1); D-542: every gap is exactly 0 (gap-free bars, variance 0,
+                # tol 0.01), also verified on the rendered screen rects (getBoundingClientRect)
                 driver.get(BACKEND_URL)  # api-mode instance
                 time.sleep(1.5)
                 # the SPA restores the last view from localStorage - go back to the public home
@@ -3724,11 +3728,10 @@ def main() -> int:
                 assert W / 300 >= 2, f"D-526 case A needs p >= 2 (W={W}, n=300): {geo}"
                 assert k == 1 and m == 300, f"D-526 case A: one column per bucket expected: {geo}"
                 assert geo["n"] == m and geo["vb"] == f"0 0 {W} 100", f"D-526 case A: layout mismatch: {geo}"
-                assert min(geo["gaps"]) == 1 and max(geo["gaps"]) == 1, f"D-526 case A: all SVG-unit gaps must be exactly 1 device pixel: {geo}"
+                assert min(geo["gaps"]) == 0 and max(geo["gaps"]) == 0, f"D-542 case A: all SVG-unit gaps must be exactly 0 device pixels (gap-free bars): {geo}"
                 var = max(geo["gaps"]) - min(geo["gaps"])
-                assert var <= 0.01, f"D-526 case A: gap variance must be 0 (tol 0.01): {geo}"
-                css_gap = 1.0 / geo["dpr"]
-                assert all(abs(g - css_gap) <= 0.01 for g in geo["screenGaps"]), f"D-526 case A: screen gaps must equal 1/dpr = {css_gap} CSS px: {geo['screenGaps'][:10]}"
+                assert var <= 0.01, f"D-542 case A: gap variance must be 0 (tol 0.01): {geo}"
+                assert all(abs(g) <= 0.01 for g in geo["screenGaps"]), f"D-542 case A: screen gaps must be 0 CSS px: {geo['screenGaps'][:10]}"
 
             check("d526-case-a-wide-blocks-uniform-gap", c_d526_case_a_wide_blocks_uniform_gap)
 
@@ -3763,7 +3766,7 @@ def main() -> int:
             def c_d526_case_c_path_fallback_same_geometry():
                 # D-526 Fall C: beyond WAVEFORM_SVG_NODE_BUDGET (50k nodes) the path fallback
                 # must render the IDENTICAL device-pixel geometry (one subpath per column,
-                # gap exactly 1 device pixel behind each bar)
+                # D-542: bars gap-free, each bar spans [x_c, x_{c+1}))
                 big = 26000  # 26000 blocks x 2 halves = 52000 nodes > 50000 -> path fallback
                 try:
                     set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(big)}, "complete", big * 100)
@@ -3789,7 +3792,7 @@ def main() -> int:
                     rights = [int(s[2]) for s in subs]  # bar spans [x0, x1), gap behind = x_{c+1} - x1
                     assert starts == [c[0] for c in cols], f"D-526 case C: subpath starts must equal the column x positions"
                     gaps = [starts[i + 1] - rights[i] for i in range(len(subs) - 1)]
-                    assert gaps and min(gaps) == 1 and max(gaps) == 1, f"D-526 case C: every path gap must be exactly 1 device pixel: {min(gaps) if gaps else None}..{max(gaps) if gaps else None}"
+                    assert gaps and min(gaps) == 0 and max(gaps) == 0, f"D-542 case C: every path gap must be exactly 0 device pixels (gap-free bars): {min(gaps) if gaps else None}..{max(gaps) if gaps else None}"
                     assert res["sr"] == "crispEdges", f"D-526 case C: paths must use shape-rendering=crispEdges: {res}"
                 finally:
                     set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)  # restore
@@ -5045,6 +5048,83 @@ def main() -> int:
                 assert n == 0, f"D-543: api mode must render no dBFS badge: {n}"
 
             check("d543-dbfs-badge", c_d543_dbfs_badge)
+
+            def _pulse_state(driver, prefix):
+                # D-544: pulse class on the INNER span of each badge slot of the given row/prefix
+                return driver.execute_script(
+                    "const out = {};"
+                    "for (const suffix of ['waveform-db', 'waveform-key', 'waveform-bpm']) {"
+                    "  const el = document.querySelector(\"[data-testid='" + prefix + "-\" + suffix]\");"
+                    "  out[suffix] = el && el.firstElementChild ? el.firstElementChild.classList.contains('waveform-badge-pulse') : null;"
+                    "}"
+                    "return out;"
+                )
+
+            def c_d544_badge_pulse():
+                # D-544: the badges of the CURRENT song pulse (inner span gets the
+                # waveform-badge-pulse class) only while waveform_record_mode is
+                # initial or full_revalidation; partial_refetch / null / non-current -> none
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0, pending=0)
+                set_recording_analysis(daemon_db, "t1", 9, 0, bpm=120.0)
+                try:
+                    driver.get(daemon_url)
+                    time.sleep(1.2)
+                    if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                        driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
+                        time.sleep(0.25)
+                    # backend exposes the mode; t1 growing plays 0 -> initial -> pulse on
+                    mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"]
+                    assert mode == "initial", f"D-544: status waveform_record_mode must be initial: {mode!r}"
+                    p1 = _pulse_state(driver, "queue-item-1")
+                    assert p1 == {"waveform-db": True, "waveform-key": True, "waveform-bpm": True}, f"D-544: initial must pulse all three badges: {p1}"
+                    # non-current song (t2 complete -> mode null) never pulses
+                    p2 = _pulse_state(driver, "queue-item-2")
+                    assert p2 == {"waveform-db": False, "waveform-key": False, "waveform-bpm": False}, f"D-544: t2 (not current) must not pulse: {p2}"
+                    # full_revalidation also pulses
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=1, pending=0)
+                    driver.get(daemon_url)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
+                        time.sleep(0.25)
+                    assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"] == "full_revalidation"
+                    p1b = _pulse_state(driver, "queue-item-1")
+                    assert all(p1b.values()), f"D-544: full_revalidation must pulse: {p1b}"
+                    # partial_refetch -> no pulse
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=2, pending=0)
+                    driver.get(daemon_url)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
+                        time.sleep(0.25)
+                    assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"] == "partial_refetch"
+                    p1c = _pulse_state(driver, "queue-item-1")
+                    assert not any(v for v in p1c.values()), f"D-544: partial_refetch must NOT pulse: {p1c}"
+                    # complete (mode null) -> no pulse; dialog of the current song pulses in initial
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(2000)}, "complete", 200000, bpm=120.0, plays=3, pending=0)
+                    driver.get(daemon_url)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
+                        time.sleep(0.25)
+                    assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"] is None
+                    p1d = _pulse_state(driver, "queue-item-1")
+                    assert not any(v for v in p1d.values()), f"D-544: null mode must NOT pulse: {p1d}"
+                    # back to initial -> dialog of the current song (cover-1) pulses as well
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0, pending=0)
+                    driver.get(daemon_url)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
+                        time.sleep(0.25)
+                    has("cover-1").click()
+                    has("song-detail-waveform-bpm")
+                    pd = _pulse_state(driver, "song-detail")
+                    assert all(v is True for v in pd.values()), f"D-544: dialog badges of the current song must pulse in initial: {pd}"
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                finally:
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0)  # restore seed
+                    set_recording_analysis(daemon_db, "t1", None, None)
+
+            check("d544-badge-pulse", c_d544_badge_pulse)
         finally:
             daemon_proc.terminate()
             off_proc.terminate()

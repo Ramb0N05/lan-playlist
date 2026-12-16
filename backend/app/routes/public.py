@@ -141,6 +141,7 @@ async def public_status(db: Session = Depends(get_db)):
             "cover_url_300": (covers_300.get(track_id) if track_id else None) or playback_state.get("cover_url_300"),  # block 6
             "cover_url_large": (covers_large.get(track_id) if track_id else None) or playback_state.get("cover_url_large"),  # D-513
             "queue_state": compute_queue_state(db, playback_state, watchdog),  # MOD-364: identical classification as monitoring
+            "waveform_record_mode": None,  # D-544: null outside daemon mode, overwritten below
         }
         # D-472/D-484: live waveform fields for the current song (mode "daemon" only) -
         # the stateless status poll carries the confirmed 100 ms stereo blocks so far
@@ -160,6 +161,11 @@ async def public_status(db: Session = Depends(get_db)):
             current["waveform_blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
             current["waveform_live"] = live["values"]
             current["waveform_bpm"] = live["bpm"]  # D-499: live BPM of the current song
+            # D-544: recording mode of the current song - the active session's mode
+            # (D-531 restart-safe); without a session the mode of the recording row
+            current["waveform_record_mode"] = (
+                sess["mode"] if sess is not None else waveform_recording.recording_mode(waveform_recording.get_recording(db, event.id, track_id))
+            )
         # D-515/D-518/D-519: {key, mode} of the current song - in mode "api" from the
         # Spotify audio-features cache; in "daemon" mode from the daemon-reported
         # recording values (set_analysis)
@@ -258,6 +264,7 @@ def _live_snapshot(db: Session) -> dict:
         "waveform_live": {},
         "blocks_collected": 0,
         "waveform_bpm": None,
+        "waveform_record_mode": None,  # D-544: null outside daemon mode, overwritten below
     }
     event = _active_event(db)
     if event is not None and get_settings().waveform_source == "daemon" and state.get("track_id"):
@@ -269,6 +276,10 @@ def _live_snapshot(db: Session) -> dict:
         # D-503: blocks_collected is the frontier of the current play (0 without session)
         snap["blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
         snap["waveform_bpm"] = live["bpm"]
+        # D-544: session mode (D-531 restart-safe), else the recording row's mode
+        snap["waveform_record_mode"] = (
+            sess["mode"] if sess is not None else waveform_recording.recording_mode(waveform_recording.get_recording(db, event.id, state["track_id"]))
+        )
         from ..services import waveform_recording as _wr
 
         snap["waveform_key"] = _wr.recording_key(db, event.id, state["track_id"])  # D-519: daemon-reported

@@ -326,6 +326,12 @@ export function UserView() {
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false}
                   waveformDbfs={wfDbfs}
+                  // D-544: badges pulse only while the current song records in initial/full_revalidation
+                  waveformPulse={
+                    isCurrent &&
+                    (status.data?.current?.waveform_record_mode === "initial" ||
+                      status.data?.current?.waveform_record_mode === "full_revalidation")
+                  }
                   onCoverClick={openDetailCb}
                   actions={actionsById.get(s.id)}
                   testIds={testIdsById.get(s.id) ?? { row: `my-song-item-${s.id}`, cover: `my-song-cover-${s.id}`, progress: `my-song-progress-${s.id}`, bar: "my-song-progress-bar" }}

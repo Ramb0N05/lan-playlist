@@ -186,3 +186,22 @@ body {
   transform-origin: 50% 0%;
   animation: waveform-bar-in 300ms ease-out;
 }
+
+/* D-544: the Dezibel/Tonart/BPM badges of the current song pulse slightly while its
+   recording runs in mode initial or full_revalidation (scale 1 -> 1.06, 1.4 s ease-in-out
+   infinite). The pulse runs on an INNER span so the absolutely positioned badge anchors
+   (fixed slot edges) stay untouched */
+@keyframes waveform-badge-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+.waveform-badge-pulse {
+  display: inline-block;
+  animation: waveform-badge-pulse 1.4s ease-in-out infinite;
+}

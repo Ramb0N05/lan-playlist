@@ -647,15 +647,25 @@ def test_theme_requires_login(client, seeded):
 # --- D-536: complete flag per track (coverage == 1.0, daemon mode only) ---
 
 
-def _seed_recording(api_db, event, track_id, blocks, duration_ms, status="complete"):
+def _seed_recording(api_db, event, track_id, blocks, duration_ms, status="complete", plays=None, pending=None):
     from app.models import TrackWaveformRecording
 
     now = to_iso(datetime.now(timezone.utc))
-    api_db.add(TrackWaveformRecording(
-        event_id=event.id, spotify_track_id=track_id,
-        seconds=_json.dumps({str(i): [0.5, 0.5] for i in blocks}),
-        duration_ms=duration_ms, status=status, block_ms=100, created_at=now, updated_at=now,
-    ))
+    row = api_db.execute(select(TrackWaveformRecording).where(
+        TrackWaveformRecording.event_id == event.id, TrackWaveformRecording.spotify_track_id == track_id
+    )).scalar_one_or_none()
+    if row is None:
+        row = TrackWaveformRecording(event_id=event.id, spotify_track_id=track_id, created_at=now)
+        api_db.add(row)
+    row.seconds = _json.dumps({str(i): [0.5, 0.5] for i in blocks})
+    row.duration_ms = duration_ms
+    row.status = status
+    row.block_ms = 100
+    row.updated_at = now
+    if plays is not None:
+        row.recording_plays = plays
+    if pending is not None:
+        row.revalidation_pending = pending
     api_db.commit()
 
 
@@ -704,3 +714,71 @@ def test_d536_admin_playlist_waveform_complete(client, api_db, seeded, monkeypat
     assert all(s["waveform_complete"] is None for s in r.json()["songs"])
     r = client.get("/api/public/waveforms?ids=t-full")
     assert r.json()["complete"] == {}
+
+
+# --- D-544: waveform_record_mode of the current song (status + SSE snapshot) ---
+
+
+def _seed_playing_current(api_db, seeded, track_id="t-rec", title="Testlied"):
+    """D-544: a matched Song plus a device report with a playing playback -> current song."""
+    from app.models import PlaybackDevice, Song
+
+    now = to_iso(datetime.now(timezone.utc))
+    api_db.add(Song(event_id=seeded["event"].id, spotify_track_id=track_id, title=title, artist="Künstler",
+                    duration_ms=10000, added_by_user_id=None, added_at=now, position_in_playlist=1))
+    api_db.add(PlaybackDevice(
+        name="pc", device_token_hash=hash_token("tok"), last_seen=now, spotify_process_status="running",
+        last_report_json=_json.dumps({"playback": {"playing": True, "title": title, "artist": "Künstler", "position_ms": 3000},
+                                       "audio_devices": [], "loopback_available": True}),
+        restart_on_exit=1, listener_address="192.168.1.5:9753", created_at=now,
+    ))
+    api_db.commit()
+
+
+def test_d544_status_record_mode_tree(client, api_db, seeded, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.routes import device as device_routes
+    from app.routes import public as public_routes
+
+    device_routes._wf_sessions.clear()
+    event = seeded["event"]
+    _seed_playing_current(api_db, seeded)
+    try:
+        # no recording row -> initial
+        r = client.get("/api/public/status")
+        assert r.json()["current"]["spotify_track_id"] == "t-rec"
+        assert r.json()["current"]["waveform_record_mode"] == "initial"
+        # growing, plays 0 -> initial
+        _seed_recording(api_db, event, "t-rec", range(30), 10000, status="growing", plays=0)
+        assert client.get("/api/public/status").json()["current"]["waveform_record_mode"] == "initial"
+        # partial, plays 1 -> full_revalidation
+        _seed_recording(api_db, event, "t-rec", range(50), 10000, status="partial", plays=1)
+        assert client.get("/api/public/status").json()["current"]["waveform_record_mode"] == "full_revalidation"
+        # partial, plays 2 -> partial_refetch
+        _seed_recording(api_db, event, "t-rec", range(50), 10000, status="partial", plays=2)
+        assert client.get("/api/public/status").json()["current"]["waveform_record_mode"] == "partial_refetch"
+        # revalidation_pending -> full_revalidation (first hit wins)
+        _seed_recording(api_db, event, "t-rec", range(50), 10000, status="partial", plays=2, pending=1)
+        assert client.get("/api/public/status").json()["current"]["waveform_record_mode"] == "full_revalidation"
+        # complete (coverage 1.0) -> None (never re-recorded)
+        _seed_recording(api_db, event, "t-rec", range(100), 10000, status="complete", plays=3, pending=0)
+        assert client.get("/api/public/status").json()["current"]["waveform_record_mode"] is None
+        # an ACTIVE session wins over the row (D-531 restart-safe session mode)
+        device_routes._wf_sessions[(event.id, "t-rec")] = {"mode": "partial_refetch", "frontier": 0}
+        assert client.get("/api/public/status").json()["current"]["waveform_record_mode"] == "partial_refetch"
+        device_routes._wf_sessions.clear()
+        # SSE snapshot carries the same field
+        snap = public_routes._live_snapshot(db=api_db)
+        assert snap["waveform_record_mode"] is None  # complete row
+        _seed_recording(api_db, event, "t-rec", range(50), 10000, status="partial", plays=2)
+        snap = public_routes._live_snapshot(db=api_db)
+        assert snap["waveform_record_mode"] == "partial_refetch"
+        # api mode: the field exists but is null
+        monkeypatch.setattr("app.routes.public.get_settings", lambda: SimpleNamespace(waveform_source="api"))
+        r = client.get("/api/public/status")
+        assert r.json()["current"]["waveform_record_mode"] is None
+        snap = public_routes._live_snapshot(db=api_db)
+        assert snap["waveform_record_mode"] is None
+    finally:
+        device_routes._wf_sessions.clear()

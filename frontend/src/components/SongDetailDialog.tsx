@@ -157,7 +157,12 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 bpm={bpm}
                 dbfs={wfDbfs}
                 badgesDesktopOnly={false}
-                pulse={false}
+                // D-544: badges pulse only while the current song records in initial/full_revalidation
+                pulse={
+                  isCurrent &&
+                  (statusData?.current?.waveform_record_mode === "initial" ||
+                    statusData?.current?.waveform_record_mode === "full_revalidation")
+                }
                 keyTestId="song-detail-waveform-key"
                 bpmTestId="song-detail-waveform-bpm"
                 dbTestId="song-detail-waveform-db"
