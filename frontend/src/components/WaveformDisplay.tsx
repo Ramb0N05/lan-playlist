@@ -167,7 +167,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
             // two-digit Camelot codes sit on the same vertical midline
             <span
               data-testid={keyTestId}
-              className={`text-center text-xs font-semibold ${visCls}`}
+              className={`min-w-0 text-center text-xs font-semibold ${visCls}`}
               style={{ color: camelotColor(tonality), width: `${WAVEFORM_KEY_SLOT_CH}ch` }}
               title={tonalityTitle(tonality)}
             >
@@ -176,7 +176,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           )}
           {bpm != null && (
             // D-542: fixed 7-char column ("200 BPM" max)
-            <span data-testid={bpmTestId} className={`text-xs font-semibold text-neutral-400 ${visCls}`} style={{ width: `${WAVEFORM_BPM_SLOT_CH}ch` }}>
+            <span data-testid={bpmTestId} className={`min-w-0 text-xs font-semibold text-neutral-400 ${visCls}`} style={{ width: `${WAVEFORM_BPM_SLOT_CH}ch` }}>
               <span className={pulse ? "waveform-badge-pulse" : undefined}>{Math.round(bpm)} BPM</span>
             </span>
           )}

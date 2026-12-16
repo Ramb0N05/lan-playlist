@@ -4364,12 +4364,22 @@ def main() -> int:
 
             check("d498-position-never-behind-waveform", c_d498_position_never_behind_waveform)
 
+            def _close_dialog_if_open():
+                # a dialog left open by an earlier check would intercept cover clicks
+                for _ in range(3):
+                    if driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"):
+                        driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                        time.sleep(0.4)
+                    else:
+                        break
+
             def c_d499_bpm_badge_desktop_dialog_mobile_hidden():
                 # D-499: desktop shows the BPM at the right end of the current song's waveform
                 # (t1 growing, i%5 pattern -> 120 BPM); the dialog shows the total BPM line
                 # (t2 complete, i%7 pattern -> ~86 BPM); on a mobile viewport the badge is hidden
                 driver.get(daemon_url)
                 time.sleep(2.0)
+                _close_dialog_if_open()
                 badge = driver.execute_script(
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
@@ -4377,7 +4387,7 @@ def main() -> int:
                 assert badge and badge["display"] != "none", f"D-499: desktop must show the waveform BPM badge: {badge}"
                 # D-519: daemon-reported BPM stored on the recording row (exact value)
                 assert badge["text"].split()[0] == "120", f"D-519: t1 daemon-reported 120 BPM: {badge}"
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
                 time.sleep(1.2)
                 # D-512 (aendert D-499): the dialog BPM lives in the waveform area (testid
                 # song-detail-waveform-bpm), not in a separate "BPM: ..." line anymore
@@ -4399,7 +4409,7 @@ def main() -> int:
                 )
                 assert disp == "none", f"D-499: mobile viewport must hide the queue-card waveform BPM badge: {disp}"
                 # D-512: in the dialog the waveform BPM badge stays visible on mobile
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
                 time.sleep(1.2)
                 bpm_badge_m = driver.execute_script(
                     "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
@@ -4421,6 +4431,7 @@ def main() -> int:
                 try:
                     driver.get(daemon_url)
                     time.sleep(2.0)
+                    _close_dialog_if_open()
                     badge = driver.execute_script(
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
                         "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display, color: getComputedStyle(el).color} : null;"
@@ -4436,7 +4447,7 @@ def main() -> int:
                     )
                     assert order is True, "D-515: key badge must sit before (left of) the BPM badge"
                     # dialog: key badge in the waveform area before the BPM badge
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                    driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
                     time.sleep(1.2)
                     dbadge = driver.execute_script(
                         "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
@@ -4462,7 +4473,7 @@ def main() -> int:
                         "return el ? getComputedStyle(el).display : null;"
                     )
                     assert qdisp == "none", f"D-515: queue key badge hidden on mobile: {qdisp}"
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
+                    driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
                     time.sleep(1.2)
                     mdisp = driver.execute_script(
                         "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
@@ -4905,6 +4916,11 @@ def main() -> int:
                 # unchanged testids on the queue card AND in the song detail dialog
                 set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # 8A
                 driver.get(daemon_url)
+                time.sleep(1.0)
+                # reset the SPA view (a previous check may have left the admin route in
+                # localStorage) so the public queue is shown deterministically
+                driver.execute_script("localStorage.clear();")
+                driver.get(daemon_url)
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
                     time.sleep(0.25)
@@ -5032,6 +5048,7 @@ def main() -> int:
                 # right-aligned with the fixed slot gap to the key column, none in api mode
                 import math as _math
                 XT = "x̃"  # x + U+0303
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0)  # deterministic 80 blocks
                 driver.get(daemon_url)
                 time.sleep(1.2)
                 if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
@@ -5092,7 +5109,8 @@ def main() -> int:
                 return driver.execute_script(
                     "const out = {};"
                     "for (const suffix of ['waveform-db', 'waveform-key', 'waveform-bpm']) {"
-                    "  const el = document.querySelector(\"[data-testid='" + prefix + "-\" + suffix]\");"
+                    "  const sel = '[data-testid=' + JSON.stringify(prefix + '-' + suffix) + ']';"
+                    "  const el = document.querySelector(sel);"
                     "  out[suffix] = el && el.firstElementChild ? el.firstElementChild.classList.contains('waveform-badge-pulse') : null;"
                     "}"
                     "return out;"
