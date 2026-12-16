@@ -48,7 +48,18 @@ def _parse_sinks(full_output: str) -> list[dict]:
             display = current["device.description"]
         else:
             display = name
-        devices.append({"id": name, "name": display, "is_default": False, "_sink_name": name})
+        devices.append({
+            "id": name,
+            "name": display,
+            "is_default": False,
+            "_sink_name": name,
+            # D-538: raw latency fields of the sink block, stripped again in list_devices()
+            "_latency_usec": current.get("_latency_usec"),
+            "_rate_hz": current.get("_rate_hz"),
+            "_node_max_latency": current.get("node.max-latency"),
+            "_period_size": current.get("api.alsa.period-size"),
+            "_period_num": current.get("api.alsa.period-num"),
+        })
         current = None
 
     for line in full_output.splitlines():
@@ -70,8 +81,18 @@ def _parse_sinks(full_output: str) -> list[dict]:
         if m:
             current["name"] = m.group(1).strip()
             continue
+        # D-538: "Latency: 123456 usec" (real value under PulseAudio; PipeWire's
+        # pactl shim reports 0 usec - not a real measurement) and the sample rate
+        m = re.match(r"Latency:\s*(\d+)\s*usec", stripped)
+        if m:
+            current["_latency_usec"] = int(m.group(1))
+            continue
+        m = re.match(r"Sample Specification:\s*\S+\s+\d+ch\s+(\d+)Hz", stripped)
+        if m:
+            current["_rate_hz"] = int(m.group(1))
+            continue
         if in_properties:
-            m = re.match(r'([a-z0-9_.]+)\s*=\s*"([^"]*)"', stripped)
+            m = re.match(r'([a-z0-9_.-]+)\s*=\s*"([^"]*)"', stripped)  # D-538: keys may contain hyphens (node.max-latency)
             if m:
                 current[m.group(1)] = m.group(2)
     _flush()
@@ -95,10 +116,64 @@ def list_devices() -> list[dict]:
         devices = _parse_sinks(_pactl("list", "sinks"))
         for d in devices:
             d["is_default"] = d["_sink_name"] == default
-            del d["_sink_name"]
+            for key in ("_sink_name", "_latency_usec", "_rate_hz", "_node_max_latency", "_period_size", "_period_num"):
+                d.pop(key, None)  # D-538: internal latency fields never leave list_devices()
         return devices
 
     return _safe(_do, [])
+
+
+def _estimate_sink_latency(sink: dict) -> dict:
+    """D-538: latency estimate of one parsed sink block, verbindliche Praezedenz:
+    (a) Latency-Feld > 0 usec (echter Wert unter PulseAudio) -> usec / 1000,
+        source "pactl-latency";
+    (b) sonst Property node.max-latency der Form "F/R" -> F / R * 1000,
+        source "node.max-latency" (PipeWire: typischerweise die halbe Ringpuffer-
+        Zeit des Sinks);
+    (c) sonst api.alsa.period-size * api.alsa.period-num / Rate der Sample
+        Specification * 1000 (ALSA-Ringpuffer), source "alsa-ring-buffer";
+    (d) sonst estimate 0, source "none"."""
+    details = {
+        "latency_usec": sink.get("_latency_usec"),
+        "node.max-latency": sink.get("_node_max_latency"),
+        "api.alsa.period-size": sink.get("_period_size"),
+        "api.alsa.period-num": sink.get("_period_num"),
+        "rate_hz": sink.get("_rate_hz"),
+    }
+    latency_usec = sink.get("_latency_usec") or 0
+    if latency_usec > 0:
+        return {"estimate_ms": latency_usec / 1000.0, "source": "pactl-latency", "details": details}
+    m = re.match(r"^\s*(\d+)\s*/\s*(\d+)\s*$", str(sink.get("_node_max_latency") or ""))
+    if m and int(m.group(2)) > 0:
+        return {"estimate_ms": int(m.group(1)) / int(m.group(2)) * 1000.0, "source": "node.max-latency", "details": details}
+    try:
+        period_size = int(sink.get("_period_size"))
+        period_num = int(sink.get("_period_num"))
+        rate = int(sink.get("_rate_hz") or 0)
+    except (TypeError, ValueError):
+        period_size = period_num = rate = 0
+    if period_size > 0 and period_num > 0 and rate > 0:
+        return {"estimate_ms": period_size * period_num / rate * 1000.0, "source": "alsa-ring-buffer", "details": details}
+    return {"estimate_ms": 0.0, "source": "none", "details": details}
+
+
+def default_output_latency() -> dict | None:
+    """D-538: latency estimate of the CURRENT default output sink, from the
+    `pactl list sinks` block of `pactl get-default-sink`. Returns
+    {"sink", "estimate_ms", "source", "details"} or None on any failure
+    (never raises - defined None state, see _safe)."""
+
+    def _do() -> dict:
+        default = _pactl("get-default-sink").strip()
+        sinks = _parse_sinks(_pactl("list", "sinks"))
+        block = next((s for s in sinks if s.get("_sink_name") == default), None)
+        if block is None and sinks:
+            block = sinks[0]
+        sink_name = block.get("_sink_name") if block else (default or None)
+        est = _estimate_sink_latency(block) if block else {"estimate_ms": 0.0, "source": "none", "details": {}}
+        return {"sink": sink_name, "estimate_ms": est["estimate_ms"], "source": est["source"], "details": est["details"]}
+
+    return _safe(_do, None)
 
 
 def set_default_device(device_name: str) -> bool:

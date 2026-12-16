@@ -15,6 +15,12 @@ D-501: after every control.get_state() with a position the loop sets the capture
 anchor (position_ms, monotonic_ts) and invalidates it on playing/track changes,
 so the capture thread can interpolate block positions without calling
 get_state() per block.
+
+D-538: output latency compensation of the waveform block mapping - the platform
+provider (devices.default_output_latency) estimates the current default sink's
+latency, the configured surcharge waveform_latency_compensation_ms is added, and
+the effective value is applied to the capture (set_output_latency_ms) once at start,
+on every default-sink change at a heavy beat, and once per play start.
 """
 
 from __future__ import annotations
@@ -206,6 +212,60 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     last_rtt_ms: float | None = None
     last_offset_ms: float | None = None
     final_analysis: dict | None = None  # D-524: set on the beat that observes a track change
+    # D-538: output latency compensation of the waveform block mapping. The effective
+    # value = auto-estimated default-sink latency (platform provider default_output_latency)
+    # + configured surcharge waveform_latency_compensation_ms; applied to the capture once at
+    # start, on every default-sink change at a heavy beat, and once per play start
+    latency_surcharge_ms = float(getattr(config, "waveform_latency_compensation_ms", 0.0) or 0.0)
+    last_default_sink: str | None = None
+    last_effective_latency_ms: float | None = None
+
+    def _provider_latency_info():
+        fn = getattr(devices, "default_output_latency", None)
+        if fn is None:
+            return None
+        return _safe(fn, None)  # provider never raises; None = defined failure state
+
+    def _apply_latency(info, default_sink, force_log: bool = False, changed_from=None) -> None:
+        nonlocal last_default_sink, last_effective_latency_ms
+        estimate = 0.0
+        source = "none"
+        details: dict = {}
+        sink = default_sink
+        if isinstance(info, dict):
+            sink = info.get("sink", sink)
+            try:
+                estimate = float(info.get("estimate_ms") or 0.0)
+            except (TypeError, ValueError):
+                estimate = 0.0
+            source = str(info.get("source") or "none")
+            if isinstance(info.get("details"), dict):
+                details = info["details"]
+        effective = estimate + latency_surcharge_ms
+        capture.set_output_latency_ms(effective)
+        if force_log:
+            logger.info(
+                "waveform output latency: sink=%s estimate_ms=%.2f source=%s surcharge_ms=%.2f effective_ms=%.2f details=%s",
+                sink, estimate, source, latency_surcharge_ms, effective, details,
+            )
+        elif changed_from is not None:
+            logger.info(
+                "waveform output latency: default sink changed %s -> %s (estimate_ms=%.2f source=%s surcharge_ms=%.2f effective_ms=%.2f)",
+                changed_from, sink, estimate, source, latency_surcharge_ms, effective,
+            )
+        elif last_effective_latency_ms is None or abs(effective - last_effective_latency_ms) > 1e-9:
+            # play-start refresh: log only when the effective value changed since the last query
+            logger.info(
+                "waveform output latency updated: effective_ms=%.2f sink=%s estimate_ms=%.2f source=%s surcharge_ms=%.2f",
+                effective, sink, estimate, source, latency_surcharge_ms,
+            )
+        last_default_sink = sink
+        last_effective_latency_ms = effective
+
+    if capture is not None:
+        # D-538: one provider query at daemon start, applied and logged (sink, parsed
+        # values, source, surcharge, effective value)
+        _apply_latency(_provider_latency_info(), None, force_log=True)
     while True:
         now = monotonic()
         status = get_status()
@@ -242,6 +302,11 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         # playing stage, backwards compatible), 5 s when idle
         playing = bool(isinstance(playback, dict) and playback.get("playing"))
         if capture is not None and playing:
+            if last_key is None or track_changed:
+                # D-538: once per PLAY START (before the stream opens via ensure_started)
+                # refresh the provider estimate and apply it - one pactl query per play;
+                # log only when the effective value changed since the last query
+                _apply_latency(_provider_latency_info(), last_default_sink)
             # D-527: start the capture stream at PLAY START (not at the record request) and
             # keep it open - a warm loopback stream captures the leading blocks 0..k of the
             # play; transport stays gated on recording_active below
@@ -267,6 +332,14 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         if scheduled or immediate:
             listener = f"{lan_ip()}:{config.listener_port}"
             include_heavy = beat_count % HEAVY_BEAT_EVERY == 0 or listener != last_listener or heavy_requested
+            if capture is not None and include_heavy:
+                # D-538: at every heavy beat compare the payload's default device with the
+                # last seen one; on change re-query the provider for the new sink, apply and
+                # log the change (old -> new); unchanged device -> no query, no log
+                audio_devs = _safe(devices.list_devices, [])
+                current_default = next((d["id"] for d in audio_devs if d.get("is_default")), None)
+                if current_default != last_default_sink:
+                    _apply_latency(_provider_latency_info(), current_default, changed_from=last_default_sink)
             try:
                 log_entries = log_buffer.entries_since(last_log_ack) if log_buffer is not None else None
                 wf_kwargs: dict = {}

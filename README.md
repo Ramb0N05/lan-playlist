@@ -136,6 +136,23 @@ subprocess chain of system tools - `pactl get-default-sink` resolves the default
 (PulseAudio) or `pipewire-pulse` (PipeWire, which speaks the Pulse protocol incl.
 pactl/parecord); without those tools, without an audio server or without a monitor the
 daemon stays in the defined no-loopback state (WARNING log, no waveform data sent).
+Output latency compensation (D-538..D-540): the loopback PCM reaches the monitor later
+than the player clock (player buffer + sink buffer + device-internal latency, e.g. a
+wireless link), so without compensation the waveform sits too far to the right. The
+daemon estimates the queryable part of that latency from the current default output
+sink at startup, on every default-sink change (heavy beat) and once per play start,
+and subtracts it before the block index is formed (`block_index_for_read`). Linux:
+precedence `pactl` Latency field (`usec/1000`, source `pactl-latency`) ->
+`node.max-latency` property `F/R` (`F/R*1000`, source `node.max-latency`) -> ALSA ring
+buffer `api.alsa.period-size * api.alsa.period-num / rate` (source `alsa-ring-buffer`)
+-> 0 (`none`); Windows: sounddevice `defaultHighOutputLatency` of the default render
+device. The device-internal remainder that cannot be queried is covered by the optional
+config key `waveform_latency_compensation_ms` (TOML, or env
+`DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS`; default 0, clamped 0..5000 ms, float) - set
+it empirically by comparing the waveform against the progress bar (D-538). The effective
+value (estimate + surcharge) is applied via `capture.set_output_latency_ms` and logged
+in English at startup and on every change; existing recordings keep the old mapping, so
+trigger the admin invalidation once to re-record.
 Pure ALSA setups are not a loopback source on their own (snd-aloop would need explicit
 routing). `numpy` and `librosa` (ISC license, D-524) are **core Python dependencies** of the
 daemon (evaluated key/BPM analysis of the PCM, see `daemon/daemon/analysis.py`) - they come

@@ -164,7 +164,8 @@ class WaveformCapture:
     def __init__(self, control=None, sample_rate: int = SAMPLE_RATE, process_factory=None, monotonic=None,
                  analysis_window_sec: float = audio_analysis.WINDOW_SEC,
                  analysis_min_sec: float = audio_analysis.MIN_ANALYSIS_SEC,
-                 analysis_interval_sec: float = audio_analysis.ANALYSIS_INTERVAL_SEC):
+                 analysis_interval_sec: float = audio_analysis.ANALYSIS_INTERVAL_SEC,
+                 output_latency_ms: float = 0.0):
         self._control = control
         self._sample_rate = int(sample_rate)
         # D-477: injectable subprocess factory for the Linux path (tests, S-03);
@@ -196,6 +197,11 @@ class WaveformCapture:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.loopback_available = False  # defined no-loopback state until a stream opens
+        # D-538: output latency (ms) subtracted before the block index is formed - the
+        # loopback PCM reaches the monitor L seconds after the player clock, so the
+        # waveform content of song time T lands at index (T + L) / BLOCK_MS without it.
+        # Default 0 keeps the D-501 mapping unchanged.
+        self._output_latency_ms = max(0.0, float(output_latency_ms or 0.0))
 
     # --- pure mapping (unit-tested without any audio device) ---
 
@@ -271,17 +277,36 @@ class WaveformCapture:
         with self._lock:
             self._anchor = None
 
+    def set_output_latency_ms(self, ms) -> None:
+        """D-538: set the effective output latency (auto-estimated sink latency plus
+        the configured surcharge) that is subtracted before the block index is formed.
+        Lock-guarded; invalid values are ignored, negative values clamp to 0."""
+        try:
+            value = float(ms)
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            self._output_latency_ms = max(0.0, value)
+
+    def output_latency_ms(self) -> float:
+        """D-538: the currently effective output latency in ms."""
+        with self._lock:
+            return self._output_latency_ms
+
     def block_index_for_read(self, read_ts: float) -> int | None:
-        """D-501: block index of one capture read at monotonic time `read_ts` (taken
-        when the block read completed). The interpolated position of the block middle
-        is anchor_pos + (read_ts - anchor_ts) - BLOCK_MS/2; without a valid anchor the
-        block is discarded (None)."""
+        """D-501/D-538: block index of one capture read at monotonic time `read_ts`
+        (taken when the block read completed). The interpolated position of the block
+        middle is anchor_pos + (read_ts - anchor_ts) * 1000 - output_latency_ms
+        - BLOCK_MS/2 (D-538: the loopback signal lags the player clock by the output
+        latency, so it is subtracted BEFORE the index is formed); without a valid
+        anchor the block is discarded (None)."""
         with self._lock:
             anchor = self._anchor
+            latency_ms = self._output_latency_ms
         if anchor is None:
             return None
         pos, ts = anchor
-        interp_ms = pos + (float(read_ts) - ts) * 1000.0 - BLOCK_MS * 0.5
+        interp_ms = pos + (float(read_ts) - ts) * 1000.0 - latency_ms - BLOCK_MS * 0.5
         return max(0, int(interp_ms // BLOCK_MS))
 
     # --- state driven by the heartbeat loop ---

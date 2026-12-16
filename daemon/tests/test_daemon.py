@@ -614,6 +614,10 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
             self.requested = False
             self.loopback_available = True
             self.playback = None
+            self.output_latency_ms = 0.0  # D-538
+
+        def set_output_latency_ms(self, ms):
+            self.output_latency_ms = ms  # D-538
 
         def sync_playback(self, playback):
             self.playback = playback
@@ -2828,6 +2832,10 @@ async def test_heartbeat_anchor_ts_after_varying_get_state_latency_d507():
         def __init__(self):
             self.anchors = []
             self.invalidated = 0
+            self.output_latency_ms = 0.0  # D-538
+
+        def set_output_latency_ms(self, ms):
+            self.output_latency_ms = ms  # D-538
 
         def sync_playback(self, playback):
             pass
@@ -2968,3 +2976,398 @@ async def test_d516_listener_waveform_record_command():
     r = client.post("/command", json={"command": "bogus"}, headers=headers)
     assert r.json()["ok"] is False and r.json()["error"]["code"] == "unknown_command"
 
+
+
+# --- D-538: output latency compensation (config, providers, heartbeat wiring) ---
+
+
+def _d538_env(monkeypatch):
+    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
+    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
+    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", raising=False)
+
+
+def test_config_waveform_latency_default_zero(monkeypatch):
+    _d538_env(monkeypatch)
+    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 0.0
+
+
+def test_config_waveform_latency_env_float_and_clamp(monkeypatch):
+    _d538_env(monkeypatch)
+    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "123.5")
+    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 123.5
+    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "-10")
+    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 0.0  # clamped to 0
+    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "99999")
+    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 5000.0  # clamped to 5000
+    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "abc")
+    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 0.0  # non-numeric -> default
+
+
+def test_config_waveform_latency_from_toml(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        'app_url = "http://app.test:8000"\n'
+        'device_token = "toml-token"\n'
+        'waveform_latency_compensation_ms = 250.5\n'
+    )
+    monkeypatch.setenv("DAEMON_CONFIG", str(cfg_file))
+    monkeypatch.delenv("DAEMON_APP_URL", raising=False)
+    monkeypatch.delenv("DAEMON_DEVICE_TOKEN", raising=False)
+    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", raising=False)
+    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 250.5
+
+
+# pactl list sinks fixture of the user's Logitech G933 dongle under PipeWire:
+# Latency 0 usec (pipewire-pactl shim artifact), node.max-latency 16384/48000,
+# ALSA ring buffer 512 * 64 frames at 48000 Hz
+PACTL_SINKS_G933_PIPEWIRE = """Sink #0
+\tState: RUNNING
+\tName: alsa_output.usb-Logitech_G933-00.analog-stereo
+\tDescription: G933 Gaming Headset
+\tDriver: module-alsa-card.c
+\tSample Specification: s16le 2ch 48000Hz
+\tLatency: 0 usec
+\tProperties:
+\t\tdevice.description = "G933 Gaming Headset"
+\t\tapi.alsa.period-size = "512"
+\t\tapi.alsa.period-num = "64"
+\t\tnode.max-latency = "16384/48000"
+"""
+
+PACTL_SINKS_PULSEAUDIO = """Sink #0
+\tState: RUNNING
+\tName: alsa_output.pci-0000_00_1b.0.analog-stereo
+\tDescription: Built-in Audio
+\tSample Specification: s16le 2ch 44100Hz
+\tLatency: 123456 usec
+\tProperties:
+\t\tdevice.description = "Built-in Audio"
+\t\tnode.max-latency = "16384/48000"
+"""
+
+PACTL_SINKS_RINGBUFFER_ONLY = """Sink #0
+\tState: SUSPENDED
+\tName: alsa_output.usb-Generic-00.analog-stereo
+\tDescription: Generic USB
+\tSample Specification: s16le 2ch 48000Hz
+\tLatency: 0 usec
+\tProperties:
+\t\tapi.alsa.period-size = "512"
+\t\tapi.alsa.period-num = "64"
+"""
+
+PACTL_SINKS_EMPTY = """Sink #0
+\tState: SUSPENDED
+\tName: bluez_sink.00_11_22_33_44_55.a2dp_sink
+\tDescription: Bluetooth Speaker
+"""
+
+
+def _patch_pactl_sinks(monkeypatch, devices, list_sinks, default_sink):
+    def fake_pactl(*args):
+        if args == ("get-default-sink",):
+            return default_sink + "\n"
+        if args == ("list", "sinks"):
+            return list_sinks
+        raise AssertionError(f"unexpected pactl args: {args}")
+
+    monkeypatch.setattr(devices, "_pactl", fake_pactl)
+
+
+def test_linux_default_output_latency_pipewire_node_max_latency(monkeypatch):
+    from daemon.devices import linux as devices
+
+    _patch_pactl_sinks(monkeypatch, devices, PACTL_SINKS_G933_PIPEWIRE, "alsa_output.usb-Logitech_G933-00.analog-stereo")
+    info = devices.default_output_latency()
+    assert info["sink"] == "alsa_output.usb-Logitech_G933-00.analog-stereo"
+    assert info["estimate_ms"] == pytest.approx(16384 / 48000 * 1000)  # 341.33 ms
+    assert info["source"] == "node.max-latency"
+    assert info["details"]["node.max-latency"] == "16384/48000"
+    assert info["details"]["api.alsa.period-size"] == "512"
+    assert info["details"]["rate_hz"] == 48000
+
+
+def test_linux_default_output_latency_pulseaudio_latency_field_wins(monkeypatch):
+    from daemon.devices import linux as devices
+
+    _patch_pactl_sinks(monkeypatch, devices, PACTL_SINKS_PULSEAUDIO, "alsa_output.pci-0000_00_1b.0.analog-stereo")
+    info = devices.default_output_latency()
+    assert info["estimate_ms"] == pytest.approx(123.456)  # 123456 usec / 1000
+    assert info["source"] == "pactl-latency"  # precedence over node.max-latency
+
+
+def test_linux_default_output_latency_alsa_ringbuffer_fallback(monkeypatch):
+    from daemon.devices import linux as devices
+
+    _patch_pactl_sinks(monkeypatch, devices, PACTL_SINKS_RINGBUFFER_ONLY, "alsa_output.usb-Generic-00.analog-stereo")
+    info = devices.default_output_latency()
+    assert info["estimate_ms"] == pytest.approx(512 * 64 / 48000 * 1000)  # 682.67 ms
+    assert info["source"] == "alsa-ring-buffer"
+
+
+def test_linux_default_output_latency_empty_block_is_zero_none_source(monkeypatch):
+    from daemon.devices import linux as devices
+
+    _patch_pactl_sinks(monkeypatch, devices, PACTL_SINKS_EMPTY, "bluez_sink.00_11_22_33_44_55.a2dp_sink")
+    info = devices.default_output_latency()
+    assert info["estimate_ms"] == 0.0
+    assert info["source"] == "none"
+    assert info["sink"] == "bluez_sink.00_11_22_33_44_55.a2dp_sink"
+
+
+def test_linux_default_output_latency_never_raises(monkeypatch):
+    from daemon.devices import linux as devices
+
+    def boom(*args):
+        raise RuntimeError("no audio server")
+
+    monkeypatch.setattr(devices, "_pactl", boom)
+    assert devices.default_output_latency() is None  # defined None state
+
+
+def test_linux_list_devices_strips_internal_latency_fields(monkeypatch):
+    from daemon.devices import linux as devices
+
+    _patch_pactl_sinks(monkeypatch, devices, PACTL_SINKS_G933_PIPEWIRE, "alsa_output.usb-Logitech_G933-00.analog-stereo")
+    result = devices.list_devices()
+    assert result == [{"id": "alsa_output.usb-Logitech_G933-00.analog-stereo", "name": "G933 Gaming Headset", "is_default": True}]
+
+
+def test_windows_default_output_latency_injected_query_never_imports_sounddevice():
+    from daemon.devices import windows as devices
+
+    assert "sounddevice" not in sys.modules
+    info = devices.default_output_latency(
+        query=lambda: {"device": 3, "name": "Headphones (G933)", "default_high_output_latency_s": 0.0417}
+    )
+    assert info["sink"] == "Headphones (G933)"
+    assert info["estimate_ms"] == pytest.approx(41.7)
+    assert info["source"] == "sounddevice-default-high-output-latency"
+    assert info["details"]["device"] == 3
+    assert "sounddevice" not in sys.modules  # the real module was never imported (S-03)
+
+
+def test_windows_default_output_latency_query_failure_returns_none():
+    from daemon.devices import windows as devices
+
+    def boom():
+        raise RuntimeError("no device")
+
+    assert devices.default_output_latency(query=boom) is None
+    info = devices.default_output_latency(query=lambda: {"device": None, "name": None, "default_high_output_latency_s": 0.0})
+    assert info["estimate_ms"] == 0.0
+    assert info["sink"] is None
+
+
+class _D538LatencyCapture:
+    """Minimal capture stub for the D-538 heartbeat wiring tests."""
+
+    def __init__(self):
+        self.latency_ms = None
+        self.loopback_available = True
+
+    def set_output_latency_ms(self, ms):
+        self.latency_ms = ms
+
+    def set_anchor(self, position_ms, monotonic_ts=None):
+        pass
+
+    def invalidate_anchor(self):
+        pass
+
+    def set_requested(self, requested):
+        pass
+
+    def ensure_started(self):
+        pass
+
+    def sync_playback(self, playback):
+        pass
+
+    def samples_since(self, ack_max):
+        return []
+
+    def ack(self, max_idx):
+        pass
+
+    def discard_pending(self):
+        pass
+
+    def analysis(self):
+        return {"track_key": None, "track_mode": None, "bpm": None}
+
+    def final_analysis(self):
+        return {"track_key": None, "track_mode": None, "bpm": None}
+
+    def reset_analysis(self):
+        pass
+
+    def set_target_blocks(self, blocks):
+        pass
+
+
+class _D538Devices(FakeDevices):
+    """Devices stub with a switchable default sink and an injectable provider."""
+
+    def __init__(self, default="sinkA", estimate=341.33):
+        self.default = default
+        self.estimate = estimate
+        self.provider_calls = 0
+
+    def list_devices(self):
+        return [{"id": self.default, "name": self.default.upper(), "is_default": True}]
+
+    def default_output_latency(self):
+        self.provider_calls += 1
+        return {"sink": self.default, "estimate_ms": self.estimate, "source": "node.max-latency", "details": {"node.max-latency": "16384/48000"}}
+
+
+async def _d538_drive(clock, sends, cfg, control, devices, cap, max_beats):
+    from daemon.heartbeat import heartbeat_loop
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "include_heavy": include_heavy})
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(cfg, control, devices, lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(20000):
+            if len(sends) >= max_beats:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+async def test_d538_start_query_applied_with_surcharge_and_logged(caplog):
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 1.0
+    cfg.waveform_latency_compensation_ms = 100.0
+    devices = _D538Devices(default="sinkA", estimate=341.33)
+    cap = _D538LatencyCapture()
+    sends = []
+    with caplog.at_level(logging.INFO):
+        await _d538_drive(clock, sends, cfg, ScriptedControl(clock), devices, cap, max_beats=2)
+    # effective = estimate + surcharge, applied at daemon start
+    assert cap.latency_ms == pytest.approx(441.33)
+    assert devices.provider_calls >= 1  # start query (+ one play-start refresh on the first playing beat)
+    start_logs = [r for r in caplog.records if "waveform output latency" in r.message and "sink=sinkA" in r.message and "effective_ms=441.33" in r.message]
+    assert start_logs, [r.message for r in caplog.records]
+    assert any("surcharge_ms=100.00" in r.message and "source=node.max-latency" in r.message for r in start_logs)
+
+
+async def test_d538_heavy_beat_default_sink_change_triggers_provider_and_log(caplog):
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 0.5  # beats every 2 clock steps; heavy every 30th beat
+    cfg.waveform_latency_compensation_ms = 0.0
+    devices = _D538Devices(default="sinkA", estimate=100.0)
+    cap = _D538LatencyCapture()
+    sends = []
+    with caplog.at_level(logging.INFO):
+        # drive until the 31st beat (beat_count 30 -> heavy): switch the default at beat 15
+        task_sends = sends
+
+        async def drive():
+            nonlocal_sends = task_sends
+
+            async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+                nonlocal_sends.append({"t": clock.t, "include_heavy": include_heavy})
+                if len(nonlocal_sends) == 16:
+                    devices.default = "sinkB"
+                    devices.estimate = 250.0
+                return {"ok": True}
+
+            from daemon.heartbeat import heartbeat_loop
+
+            task = asyncio.ensure_future(
+                heartbeat_loop(cfg, ScriptedControl(clock), devices, lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+            )
+            try:
+                for _ in range(20000):
+                    if len(nonlocal_sends) >= 32:
+                        break
+                    await asyncio.sleep(0)
+            finally:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+        await drive()
+    heavy = [s for s in sends if s["include_heavy"]]
+    assert len(heavy) >= 2  # beat 0 and beat 30
+    change_logs = [r for r in caplog.records if "default sink changed sinkA -> sinkB" in r.message]
+    assert len(change_logs) == 1  # exactly one change log at the heavy beat after the switch
+    assert "effective_ms=250.00" in change_logs[0].message
+    assert cap.latency_ms == pytest.approx(250.0)  # new sink's estimate applied
+    # no further change logs -> no log spam while the default stays sinkB
+    assert len([r for r in caplog.records if "default sink changed" in r.message]) == 1
+
+
+async def test_d538_heavy_beat_same_default_no_query_no_log(caplog):
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 0.5
+    cfg.waveform_latency_compensation_ms = 0.0
+    devices = _D538Devices(default="sinkA", estimate=100.0)  # default never changes
+    cap = _D538LatencyCapture()
+    sends = []
+    with caplog.at_level(logging.INFO):
+        await _d538_drive(clock, sends, cfg, ScriptedControl(clock), devices, cap, max_beats=32)
+    heavy = [s for s in sends if s["include_heavy"]]
+    assert len(heavy) >= 2
+    assert not [r for r in caplog.records if "default sink changed" in r.message]
+    # provider calls: start (1) + play-start refresh on the first playing beat (1); no heavy-beat queries
+    assert devices.provider_calls == 2
+
+
+async def test_d538_play_start_refresh_applies_and_logs_only_on_effective_change(caplog):
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.heartbeat_interval_sec = 1.0
+    cfg.waveform_latency_compensation_ms = 0.0
+    devices = _D538Devices(default="sinkA", estimate=100.0)
+    cap = _D538LatencyCapture()
+    control = ScriptedControl(clock, title_t=1002.0)  # track change (play start of B) at t=1002
+    sends = []
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "include_heavy": include_heavy, "playback": playback})
+        if len(sends) == 2:
+            devices.estimate = 200.0  # provider reports a new estimate before the flip beat (title B at t=1002)
+        return {"ok": True}
+
+    from daemon.heartbeat import heartbeat_loop
+
+    with caplog.at_level(logging.INFO):
+        task = asyncio.ensure_future(
+            heartbeat_loop(cfg, control, devices, lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+        )
+        try:
+            for _ in range(20000):
+                if len(sends) >= 4:
+                    break
+                await asyncio.sleep(0)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+    # a track change happened while playing -> play-start refresh ran and the effective
+    # value changed 100 -> 200, so exactly one "updated" log with the new value
+    updated = [r for r in caplog.records if "waveform output latency updated" in r.message]
+    assert len(updated) == 1
+    assert "effective_ms=200.00" in updated[0].message
+    assert cap.latency_ms == pytest.approx(200.0)

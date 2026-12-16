@@ -160,6 +160,10 @@ class StubCapture:
         self.targets = None  # not yet set
         self.anchors = []  # D-501: (position_ms, ts) set_anchor calls
         self.invalidated = 0  # D-501: invalidate_anchor call count
+        self.output_latency_ms = 0.0  # D-538
+
+    def set_output_latency_ms(self, ms):
+        self.output_latency_ms = ms  # D-538
 
     def sync_playback(self, playback):
         self.playback = playback
@@ -981,3 +985,54 @@ async def test_d525_heartbeat_measures_and_sends_get_state_ms():
     assert len(sends) >= 2
     # every beat carries the MEASURED wall-clock get_state() duration (~50 ms here)
     assert all("get_state_ms" in s and isinstance(s["get_state_ms"], (int, float)) and s["get_state_ms"] >= 30.0 for s in sends), [s.get("get_state_ms") for s in sends]
+
+
+# --- D-538: output latency compensation of the block mapping ---
+
+
+def test_d538_default_zero_latency_keeps_d501_mapping_unchanged():
+    cap = WaveformCapture(monotonic=lambda: 100.0)
+    assert cap.output_latency_ms() == 0.0
+    cap.set_anchor(1000, 100.0)
+    assert cap.block_index_for_read(100.2) == 11  # (1000+200-50)/100 = 11.5 -> 11
+    assert cap.block_index_for_read(100.3) == 12  # (1000+300-50)/100 = 12.5 -> 12
+
+
+def test_d538_latency_shifts_block_indices_left_by_latency():
+    cap = WaveformCapture(monotonic=lambda: 100.0)
+    cap.set_anchor(1000, 100.0)
+    cap.set_output_latency_ms(300.0)
+    assert cap.output_latency_ms() == 300.0
+    # (1000 + 200 - 300 - 50) / 100 = 8.5 -> 8 (without latency: 11)
+    assert cap.block_index_for_read(100.2) == 8
+    # (1000 + 300 - 300 - 50) / 100 = 9.5 -> 9 (without latency: 12)
+    assert cap.block_index_for_read(100.3) == 9
+
+
+def test_d538_set_output_latency_ms_tracks_value_and_ignores_invalid():
+    cap = WaveformCapture(monotonic=lambda: 100.0)
+    cap.set_output_latency_ms(341.33)
+    assert cap.output_latency_ms() == pytest.approx(341.33)
+    cap.set_output_latency_ms(-50)  # negative clamps to 0
+    assert cap.output_latency_ms() == 0.0
+    cap.set_output_latency_ms(123.0)
+    cap.set_output_latency_ms("bogus")  # invalid -> unchanged
+    assert cap.output_latency_ms() == 123.0
+    cap.set_output_latency_ms(None)  # invalid -> unchanged
+    assert cap.output_latency_ms() == 123.0
+
+
+def test_d538_latency_underflow_stays_block_zero():
+    cap = WaveformCapture(monotonic=lambda: 100.0)
+    cap.set_anchor(100, 100.0)
+    cap.set_output_latency_ms(5000.0)
+    # (100 + 50 - 5000 - 50) is negative -> clamped to index 0
+    assert cap.block_index_for_read(100.05) == 0
+
+
+def test_d538_initial_output_latency_injectable():
+    cap = WaveformCapture(monotonic=lambda: 100.0, output_latency_ms=200.0)
+    assert cap.output_latency_ms() == 200.0
+    cap.set_anchor(1000, 100.0)
+    # (1000 + 200 - 200 - 50) / 100 = 9.5 -> 9 (default 0 would give 11)
+    assert cap.block_index_for_read(100.2) == 9

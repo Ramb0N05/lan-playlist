@@ -7,7 +7,7 @@ Search order:
   4. environment variables (DAEMON_APP_URL, DAEMON_DEVICE_TOKEN, ...)
 
 TOML keys: app_url, device_token, spotify_executable_path, restart_on_exit,
-listener_port, heartbeat_interval_sec.
+listener_port, heartbeat_interval_sec, waveform_latency_compensation_ms.
 """
 
 from __future__ import annotations
@@ -24,6 +24,12 @@ REQUIRED_KEYS = ("app_url", "device_token")
 DEFAULT_HEARTBEAT_INTERVAL_SEC = 1.0
 MIN_HEARTBEAT_INTERVAL_SEC = 0.5
 MAX_HEARTBEAT_INTERVAL_SEC = 30.0
+
+# D-538: surcharge ON TOP of the automatically estimated default-sink latency for
+# device-internal, non-queryable Anteile (e.g. a wireless link); float, clamped 0..5000 ms
+DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS = 0.0
+MIN_WAVEFORM_LATENCY_COMPENSATION_MS = 0.0
+MAX_WAVEFORM_LATENCY_COMPENSATION_MS = 5000.0
 
 DEFAULT_CONFIG_PATHS = [
     Path("lan-playlist-daemon.toml"),
@@ -57,6 +63,7 @@ class DaemonConfig:
     restart_on_exit: bool
     listener_port: int
     heartbeat_interval_sec: float = DEFAULT_HEARTBEAT_INTERVAL_SEC  # NFR-006
+    waveform_latency_compensation_ms: float = DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS  # D-538
 
     @classmethod
     def from_env(cls) -> "DaemonConfig":
@@ -89,6 +96,19 @@ class DaemonConfig:
                 f"heartbeat_interval_sec {heartbeat_interval_sec} outside allowed range "
                 f"{MIN_HEARTBEAT_INTERVAL_SEC}..{MAX_HEARTBEAT_INTERVAL_SEC} s (ANF-108)"
             )
+        # D-538: optional surcharge over the auto-estimated sink latency; float, clamped
+        # to 0..5000 ms (a clamp, not a startup error); non-numeric falls back to the default
+        raw_latency = get(
+            "waveform_latency_compensation_ms", "DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS
+        )
+        try:
+            waveform_latency_compensation_ms = float(raw_latency)
+        except (TypeError, ValueError):
+            waveform_latency_compensation_ms = DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS
+        waveform_latency_compensation_ms = min(
+            MAX_WAVEFORM_LATENCY_COMPENSATION_MS,
+            max(MIN_WAVEFORM_LATENCY_COMPENSATION_MS, waveform_latency_compensation_ms),
+        )
         return cls(
             app_url=str(app_url).rstrip("/"),
             device_token=str(device_token),
@@ -96,4 +116,5 @@ class DaemonConfig:
             restart_on_exit=str(restart_raw) in ("1", "true", "True", "yes"),
             listener_port=int(get("listener_port", "DAEMON_LISTENER_PORT", 9753)),
             heartbeat_interval_sec=heartbeat_interval_sec,
+            waveform_latency_compensation_ms=waveform_latency_compensation_ms,
         )
