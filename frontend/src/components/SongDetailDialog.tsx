@@ -17,7 +17,7 @@ import { Button, Card, formatDuration } from "./ui";
 import { Playhead } from "./Playhead";
 import { WaveformDisplay } from "./WaveformDisplay";
 import { copyText } from "../lib/clipboard";
-import { countPresentBlocks, coveragePercent, expectedBlockCount } from "../lib/coverage";
+import { cardCoverage } from "../lib/coverage";
 import { formatDateTime } from "../lib/datetime";
 import type { Tonality } from "../lib/tonality";
 
@@ -96,16 +96,17 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   // D-536: complete flag (coverage == 1.0, daemon mode only) - drives the emerald coverage
   // circle (D-575); a running recording is not complete
   const wfComplete = waveformMode === "daemon" ? (waveforms.data?.completes?.[song.spotify_track_id ?? ""] ?? false) : false;
-  // D-575: coverage in percent - expected = ceil(duration_ms/100) (= wf.totalBlocks), present =
-  // live waveform_blocks_collected of the current song, else the non-null values of the wave
-  const expectedBlocks = wf?.totalBlocks ?? expectedBlockCount(song.duration_ms);
-  const liveCollected = isCurrent ? statusData?.current?.waveform_blocks_collected : null;
-  const presentBlocks = liveCollected != null ? liveCollected : countPresentBlocks(wf?.values ?? null);
-  const coverage = coveragePercent(presentBlocks, expectedBlocks);
-  const coverageDone = coverage >= 100 || wfComplete; // 100% or completed -> check mark, emerald, no pulse
-  // D-575: pulse only while the current song records in an active mode and is not complete
-  const recordMode = isCurrent ? statusData?.current?.waveform_record_mode ?? null : null;
-  const coveragePulsing = !coverageDone && (recordMode === "initial" || recordMode === "partial_refetch" || recordMode === "full_revalidation");
+  // D-575: coverage circle values via the shared lib/coverage.ts cardCoverage helper -
+  // live waveform_blocks_collected of the current song, else the non-null wave values
+  const { coverage, done: coverageDone, pulsing: coveragePulsing } = cardCoverage({
+    totalBlocks: wf?.totalBlocks,
+    durationMs: song.duration_ms,
+    values: wf?.values ?? null,
+    isCurrent,
+    liveCollected: isCurrent ? (statusData?.current?.waveform_blocks_collected ?? null) : null,
+    complete: wfComplete,
+    recordMode: isCurrent ? (statusData?.current?.waveform_record_mode ?? null) : null,
+  });
   // D-549: energy score - live value of the current song, else the energies map (daemon mode only)
   const wfEnergy =
     waveformMode === "daemon"
@@ -175,22 +176,14 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 bpmTestId="song-detail-waveform-bpm"
                 energyTestId="song-detail-waveform-energy"
                 featureFlags={wf?.flags ?? null}
+                // D-575: coverage circle rendered by the shared WaveformDisplay, visible on
+                // ALL viewports (no hidden md:flex - changed from the desktop-only variant);
+                // number 0..99, check mark at 100%/completed, red pulse while recording
+                coverage={coverage}
+                coverageDone={coverageDone}
+                coveragePulsing={coveragePulsing}
+                coverageTestId="song-detail-waveform-coverage"
               />
-              {/* D-575: coverage circle, bottom right of the waveform area, desktop only
-                  (hidden md:flex); the number is the coverage in % (0..99), at 100% (or a
-                  completed recording) a check mark instead - never a "%" sign; while the
-                  current song records (initial/partial_refetch/full_revalidation) a red
-                  shadow pulses from the circle edge, at 100%/completed the circle is emerald
-                  without a shadow. Replaces the former complete badge (D-536). */}
-              <span
-                data-testid="song-detail-waveform-coverage"
-                title="Coverage"
-                className={`absolute bottom-1 right-1 z-10 hidden h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold md:flex ${
-                  coverageDone ? "bg-emerald-600 text-emerald-50" : "bg-neutral-800/80 text-neutral-200"
-                } ${coveragePulsing ? "coverage-pulse" : ""}`}
-              >
-                {coverageDone ? "✓" : coverage}
-              </span>
               {playheadPct !== null && <Playhead variant="line" percent={playheadPct} testId="song-detail-playhead" />}
             </div>
           )}

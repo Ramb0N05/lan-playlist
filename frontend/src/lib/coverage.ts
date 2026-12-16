@@ -27,3 +27,37 @@ export function coveragePercent(presentBlocks: number, expectedBlocks: number): 
   if (present >= expectedBlocks) return 100;
   return Math.floor((present / expectedBlocks) * 100);
 }
+
+// D-575: per-card coverage computation shared by PublicHome, UserView and
+// SongDetailDialog. expected = wf.totalBlocks (daemon raster) or the fallback
+// expectedBlockCount(duration_ms); present = the live waveform_blocks_collected of the
+// current song when available, else the non-null values of the wave; done = 100% or a
+// completed recording (completes map); pulsing = the current song records in an active
+// mode and is not done
+export interface CardCoverageInput {
+  totalBlocks?: number | null;
+  durationMs: number;
+  values?: readonly (unknown | null)[] | null;
+  isCurrent: boolean;
+  liveCollected?: number | null; // waveform_blocks_collected of the current song
+  complete?: boolean; // completes[track] fallback
+  recordMode?: string | null; // waveform_record_mode of the current song
+}
+
+export interface CardCoverage {
+  coverage: number; // 0..100
+  done: boolean; // 100% or completed -> check mark, emerald, no pulse
+  pulsing: boolean; // active recording of the current song, not done
+}
+
+export function cardCoverage(input: CardCoverageInput): CardCoverage {
+  const expected = input.totalBlocks ?? expectedBlockCount(input.durationMs);
+  const present = input.isCurrent && input.liveCollected != null ? input.liveCollected : countPresentBlocks(input.values);
+  const coverage = coveragePercent(present, expected);
+  const done = coverage >= 100 || input.complete === true;
+  const pulsing =
+    input.isCurrent &&
+    !done &&
+    (input.recordMode === "initial" || input.recordMode === "partial_refetch" || input.recordMode === "full_revalidation");
+  return { coverage, done, pulsing };
+}

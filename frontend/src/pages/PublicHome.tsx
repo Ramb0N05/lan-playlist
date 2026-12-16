@@ -13,6 +13,7 @@ import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialo
 import { SquareCover } from "../components/SquareCover";
 import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
+import { cardCoverage } from "../lib/coverage";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
 import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
@@ -422,6 +423,16 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     ? (s.current.waveform_energy ?? null)
                     : (waveforms.data?.energies?.[q.spotify_track_id] ?? null)
                   : null;
+              // D-575: per-card coverage (lib/coverage.ts cardCoverage)
+              const cov = cardCoverage({
+                totalBlocks: wf?.totalBlocks,
+                durationMs: q.duration_ms,
+                values: wf?.values ?? null,
+                isCurrent,
+                liveCollected: isCurrent ? (s?.current?.waveform_blocks_collected ?? null) : null,
+                complete: waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false,
+                recordMode: isCurrent ? (s?.current?.waveform_record_mode ?? null) : null,
+              });
               return (
                 <QueueSongCard
                   key={q.position}
@@ -436,7 +447,12 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   waveformLive={isCurrent && liveTrackId === q.spotify_track_id}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
-                  waveformComplete={waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false}
+                  // D-575: coverage circle per card (replaces the D-536 complete marker) -
+                  // live waveform_blocks_collected for the current song, else the non-null
+                  // wave values; completes map as the done fallback; pulse while recording
+                  waveformCoverage={cov.coverage}
+                  waveformCoverageDone={cov.done}
+                  waveformCoveragePulsing={cov.pulsing}
                   waveformEnergy={wfEnergy}
                   waveformFlags={wf?.flags ?? null}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation

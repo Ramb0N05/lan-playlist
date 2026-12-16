@@ -90,7 +90,9 @@ export const QueueSongCard = memo(function QueueSongCard({
   showWaveform = true,
   waveformBpm,
   waveformKey,
-  waveformComplete = false,
+  waveformCoverage,
+  waveformCoverageDone = false,
+  waveformCoveragePulsing = false,
   waveformEnergy = null,
   waveformPulse = false,
   waveformFlags = null,
@@ -109,7 +111,9 @@ export const QueueSongCard = memo(function QueueSongCard({
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
   waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
   waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
-  waveformComplete?: boolean; // D-536: daemon mode - complete marker (coverage == 1.0); a running recording never shows it
+  waveformCoverage?: number; // D-575: coverage in percent 0..100 (replaces the D-536 complete marker); undefined -> no circle
+  waveformCoverageDone?: boolean; // D-575: 100% or completed -> check mark, emerald, no pulse
+  waveformCoveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
   waveformEnergy?: number | null; // D-549: daemon mode - energy score 0..100 (null -> no badge)
   waveformPulse?: boolean; // D-544: badges of the current song pulse while initial/full_revalidation recording
   waveformFlags?: Record<string, string[]> | null; // D-572: daemon mode - per-block feature flags (null -> no flag data)
@@ -143,18 +147,14 @@ export const QueueSongCard = memo(function QueueSongCard({
           bpmTestId={`${testIds.row}-waveform-bpm`}
           energyTestId={`${testIds.row}-waveform-energy`}
           featureFlags={waveformFlags}
+          // D-575: coverage circle inside the waveform display, desktop only (hidden
+          // md:flex) - replaces the former D-536 complete marker of this card
+          coverage={waveformCoverage}
+          coverageDone={waveformCoverageDone}
+          coveragePulsing={waveformCoveragePulsing}
+          coverageTestId={waveformCoverage != null ? `${testIds.row}-waveform-coverage` : undefined}
+          coverageDesktopOnly
         />
-      )}
-      {/* D-536: complete marker in the badge style of the key/BPM badges, top right;
-          visible only at coverage == 1.0 (a growing recording shows no marker) */}
-      {showWaveform && waveformComplete && (
-        <span
-          data-testid={`${testIds.row}-waveform-complete`}
-          className="absolute right-1 top-1 z-10 hidden rounded bg-emerald-800 px-1 text-xs text-emerald-100 md:block"
-          title="Aufnahme vollständig"
-        >
-          Vollständig
-        </span>
       )}
       {/* D-565: the current row's fill bar is the shared "bar" playhead variant */}
       {isCurrent && <Playhead variant="bar" percent={qProgress} testId={testIds.bar} />}

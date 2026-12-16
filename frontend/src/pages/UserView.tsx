@@ -10,6 +10,7 @@ import { statusRefetchInterval, usePollingQuery } from "../hooks/polling";
 import { usePlayhead } from "../hooks/playhead";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
+import { cardCoverage } from "../lib/coverage";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
 import { THEMES, THEME_LABELS, applyTheme, type Theme } from "../lib/theme";
@@ -309,6 +310,16 @@ export function UserView() {
                     ? (status.data.current.waveform_energy ?? null)
                     : (waveforms.data?.energies?.[s.spotify_track_id] ?? null)
                   : null;
+              // D-575: per-card coverage (lib/coverage.ts cardCoverage) - replaces D-536 marker
+              const cov = cardCoverage({
+                totalBlocks: wf?.totalBlocks,
+                durationMs: s.duration_ms,
+                values: wf?.values ?? null,
+                isCurrent,
+                liveCollected: isCurrent ? (status.data?.current?.waveform_blocks_collected ?? null) : null,
+                complete: waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false,
+                recordMode: isCurrent ? (status.data?.current?.waveform_record_mode ?? null) : null,
+              });
               return (
                 <QueueSongCard
                   key={s.id}
@@ -322,7 +333,9 @@ export function UserView() {
                   waveformLive={isCurrent && liveTrackId === s.spotify_track_id}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
-                  waveformComplete={waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false}
+                  waveformCoverage={cov.coverage}
+                  waveformCoverageDone={cov.done}
+                  waveformCoveragePulsing={cov.pulsing}
                   waveformEnergy={wfEnergy}
                   waveformFlags={wf?.flags ?? null}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation

@@ -17,6 +17,13 @@
 // Newly appearing bars grow in via the waveform-bar-in keyframe, unchanged bars do not
 // re-animate (stable keys), and the height/y transition smooths growing bars between
 // status polls.
+//
+// D-575: optional coverage circle (bottom right, same look as in the song detail dialog):
+// coverage = 0..99 shows the number, done (100% or completed recording) shows a check
+// mark on emerald, pulsing adds the coverage-pulse red shadow while the current song
+// records. coverageDesktopOnly = true at the queue-card call sites (hidden md:flex, desktop
+// only), false in the dialog (visible on all viewports). Replaces the former complete
+// marker (D-536) on the cards.
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { computeWaveformLayout } from "../lib/waveformLayout";
 import {
@@ -58,6 +65,11 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   bpmTestId,
   energyTestId,
   featureFlags,
+  coverage,
+  coverageDone = false,
+  coveragePulsing = false,
+  coverageTestId,
+  coverageDesktopOnly = false,
 }: {
   values: ([number, number] | null)[] | null | undefined;
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) - fixed bar positions
@@ -72,6 +84,11 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   bpmTestId: string;
   energyTestId: string; // D-549
   featureFlags?: Record<string, string[]> | null; // D-572: per-block song-feature flags (null = no flag data)
+  coverage?: number; // D-575: coverage in percent 0..100 (undefined -> no circle)
+  coverageDone?: boolean; // D-575: 100% or completed -> check mark, emerald, no pulse
+  coveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
+  coverageTestId?: string; // D-575: data-testid of the circle (undefined -> no circle)
+  coverageDesktopOnly?: boolean; // D-575: true on the cards (hidden md:flex), false in the dialog (all viewports)
 }) {
   const hasValues = values != null && values.length > 0;
   const spanRef = useRef<HTMLSpanElement>(null);
@@ -183,7 +200,8 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   const visCls = badgesDesktopOnly ? "hidden md:block" : "";
   const energyVisible = energy != null;
   const showBadges = tonality != null || bpm != null || energyVisible;
-  if (!hasValues && !showBadges) return null; // D-485: no data -> no placeholder, render nothing
+  const showCoverage = coverageTestId != null && coverage != null;
+  if (!hasValues && !showBadges && !showCoverage) return null; // D-485: no data -> no placeholder, render nothing
   return (
     <>
       {hasValues && (
@@ -240,6 +258,23 @@ export const WaveformDisplay = memo(function WaveformDisplay({
               <span className={pulse ? "waveform-badge-pulse" : undefined}>{Math.round(bpm)} BPM</span>
             </span>
           )}
+        </span>
+      )}
+      {/* D-575: coverage circle, bottom right - the number is the coverage in % (0..99),
+          at 100% (or a completed recording) a check mark instead, never a "%" sign; while
+          the current song records in an active mode a red shadow pulses from the circle
+          edge, at 100%/completed the circle is emerald without a shadow. Cards render it
+          desktop-only (hidden md:flex), the dialog on all viewports. Replaces the former
+          complete marker (D-536) on the cards. */}
+      {showCoverage && (
+        <span
+          data-testid={coverageTestId}
+          title="Coverage"
+          className={`absolute bottom-1 right-1 z-10 flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold ${
+            coverageDesktopOnly ? "hidden md:flex" : ""
+          } ${coverageDone ? "bg-emerald-600 text-emerald-50" : "bg-neutral-800/80 text-neutral-200"} ${coveragePulsing ? "coverage-pulse" : ""}`}
+        >
+          {coverageDone ? "✓" : coverage}
         </span>
       )}
     </>

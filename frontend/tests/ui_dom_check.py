@@ -5020,10 +5020,17 @@ def main() -> int:
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
                     time.sleep(0.25)
-                # card markers: t2 complete -> present; t3 partial and t1 growing -> absent
-                has("queue-item-2-waveform-complete")
-                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform-complete']"), "D-536: partial recording must not show the marker"
-                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-complete']"), "D-536: running recording must not show the marker"
+                # card coverage circles (D-575 replaces the D-536 marker on queue cards):
+                # t2 complete -> check mark; t3 partial 300/600 -> 50; t1 growing -> live
+                # number, not the check mark; the old -waveform-complete badge is gone
+                cov2 = has("queue-item-2-waveform-coverage")
+                assert cov2.text.strip() == "✓", f"D-575: complete recording -> check mark on the card: {cov2.text!r}"
+                assert "bg-emerald-600" in (cov2.get_attribute("class") or ""), "D-575: complete card circle emerald"
+                cov3 = has("queue-item-3-waveform-coverage")
+                assert cov3.text.strip() == "50", f"D-575: partial 300/600 -> 50 on the card: {cov3.text!r}"
+                cov1 = has("queue-item-1-waveform-coverage")
+                assert cov1.text.strip() != "✓", f"D-575: running recording must not show the check mark: {cov1.text!r}"
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-complete']"), "D-575: old D-536 complete badge removed from the card"
                 # detail dialog of t2 (complete, 1800/1800 blocks of 180 s) via its cover
                 # -> D-575 coverage circle shows the check mark, emerald, no pulse; the old
                 # D-536 complete badge is gone from the dialog
@@ -5159,13 +5166,14 @@ def main() -> int:
                 assert cov.text.strip() == "50", f"D-575: 300/600 blocks -> 50: {cov.text!r}"
                 assert "bg-emerald-600" not in (cov.get_attribute("class") or ""), "D-575: partial -> not emerald"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                # mobile viewport -> circle hidden (hidden md:flex)
+                # mobile viewport -> circle still visible (all viewports since the D-575
+                # card/dialog unification removed the hidden md:flex from the dialog)
                 driver.set_window_size(375, 900)
                 has("cover-3").click()
                 has("song-detail-dialog")
                 time.sleep(0.8)
                 cov = has("song-detail-waveform-coverage")
-                assert not cov.is_displayed(), "D-575: coverage circle hidden on mobile"
+                assert cov.is_displayed(), "D-575: coverage circle visible on mobile too (all viewports)"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 driver.set_window_size(1280, 2000)
                 # current song t1 in active recording mode (growing, plays=0 -> initial):
@@ -5204,6 +5212,60 @@ def main() -> int:
                 set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
 
             check("d575-coverage-circle-dialog", c_d575_coverage_circle_dialog)
+
+            def c_d575_coverage_circle_cards():
+                # D-575: coverage circle on the queue cards of PublicHome (desktop visible,
+                # mobile hidden via hidden md:flex) and on the UserView cards; state after
+                # d575: t1 growing live 130/2000 -> 6 pulsing, t2 complete -> check mark,
+                # t3 complete 600/600 -> check mark
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                driver.set_window_size(1280, 2000)  # desktop viewport (md+ -> circles visible)
+                cov2 = has("queue-item-2-waveform-coverage")
+                assert cov2.is_displayed(), "D-575: card coverage circle visible on desktop (PublicHome)"
+                assert cov2.text.strip() == "✓", f"D-575: t2 complete -> check mark on card: {cov2.text!r}"
+                cov3 = has("queue-item-3-waveform-coverage")
+                assert cov3.is_displayed() and cov3.text.strip() == "✓", f"D-575: t3 complete 600/600 -> check mark: {cov3.text!r}"
+                cov1 = has("queue-item-1-waveform-coverage")
+                assert cov1.is_displayed(), "D-575: live card circle visible on desktop"
+                assert cov1.text.strip() == "6", f"D-575: live 130/2000 -> 6 on card: {cov1.text!r}"
+                assert "coverage-pulse" in (cov1.get_attribute("class") or ""), "D-575: pulse on the recording card"
+                # mobile viewport -> circles in the DOM but not displayed (hidden md:flex)
+                driver.set_window_size(375, 900)
+                cov2m = has("queue-item-2-waveform-coverage")
+                assert not cov2m.is_displayed(), "D-575: card coverage circle hidden on mobile (PublicHome)"
+                driver.set_window_size(1280, 2000)
+                # UserView: log out any admin session, log in as bob, check his own song card
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='logout-button']"):
+                    _wait_for("logout-button").click()
+                    has("login-button")
+                if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-user']"):
+                    if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='login-button']"):
+                        driver.get(daemon_url)
+                        has("login-button")
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-button']").click()
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("bob")
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("bob-password-123")
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+                    has("nav-user")
+                _wait_for("nav-user").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-item-1-waveform']"):
+                    time.sleep(0.25)
+                um = has("my-song-item-1-waveform-coverage")
+                assert um.is_displayed(), "D-575: card coverage circle visible on desktop (UserView)"
+                assert um.text.strip() == "6", f"D-575: live 130/2000 -> 6 on UserView card: {um.text!r}"
+                driver.set_window_size(375, 900)
+                umm = has("my-song-item-1-waveform-coverage")
+                assert not umm.is_displayed(), "D-575: card coverage circle hidden on mobile (UserView)"
+                driver.set_window_size(1280, 2000)
+
+            check("d575-coverage-circle-cards", c_d575_coverage_circle_cards)
 
             def _badge_geo(driver, row_testid):
                 return driver.execute_script(
