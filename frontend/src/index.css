@@ -205,3 +205,20 @@ body {
   display: inline-block;
   animation: waveform-badge-pulse 1.4s ease-in-out infinite;
 }
+
+/* D-575: the coverage circle in the song detail dialog pulses while the current song is in
+   an active recording mode (initial | partial_refetch | full_revalidation) - a red shadow
+   pulses outward from the circle edge; size and text of the circle stay fixed */
+@keyframes coverage-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0);
+  }
+}
+
+.coverage-pulse {
+  animation: coverage-pulse 1.4s ease-out infinite;
+}

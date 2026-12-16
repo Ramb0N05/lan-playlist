@@ -448,6 +448,16 @@ def main() -> int:
     if _ff.returncode != 0:
         print(_ff.stderr.strip())
         raise SystemExit("feature_flags_unit_check failed")
+    # D-575: coverage percent unit check (expected raster ceil(duration_ms/100), non-null
+    # present count, 0..100 with 100 only at full coverage) via plain Node
+    _cov = subprocess.run(
+        ["node", str(Path(__file__).parent / "coverage_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_cov.stdout.strip())
+    if _cov.returncode != 0:
+        print(_cov.stderr.strip())
+        raise SystemExit("coverage_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})
@@ -5014,16 +5024,24 @@ def main() -> int:
                 has("queue-item-2-waveform-complete")
                 assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform-complete']"), "D-536: partial recording must not show the marker"
                 assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-complete']"), "D-536: running recording must not show the marker"
-                # detail dialog of t2 (complete) via its cover
+                # detail dialog of t2 (complete, 1800/1800 blocks of 180 s) via its cover
+                # -> D-575 coverage circle shows the check mark, emerald, no pulse; the old
+                # D-536 complete badge is gone from the dialog
                 has("cover-2").click()
-                has("song-detail-waveform-complete")
+                cov2 = has("song-detail-waveform-coverage")
+                assert cov2.text.strip() == "✓", f"D-575: complete recording -> check mark: {cov2.text!r}"
+                assert "bg-emerald-600" in (cov2.get_attribute("class") or ""), "D-575: complete -> emerald circle"
+                assert "coverage-pulse" not in (cov2.get_attribute("class") or ""), "D-575: complete -> no pulse"
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-waveform-complete']"), "D-575: old complete badge removed from the dialog"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 time.sleep(0.5)
-                # detail dialog of t3 (partial) -> no marker
+                # detail dialog of t3 (partial, 300/600 blocks of 60 s) -> coverage number 50
                 has("cover-3").click()
                 has("song-detail-dialog")
                 time.sleep(0.8)
-                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-waveform-complete']"), "D-536: dialog of a partial recording must not show the marker"
+                cov3 = has("song-detail-waveform-coverage")
+                assert cov3.text.strip() == "50", f"D-575: partial recording -> coverage 50: {cov3.text!r}"
+                assert "bg-emerald-600" not in (cov3.get_attribute("class") or ""), "D-575: partial -> not emerald"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 # admin playlist on the same daemon-mode origin
                 time.sleep(0.5)
@@ -5109,6 +5127,83 @@ def main() -> int:
                 )
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
 
+            def c_d575_coverage_circle_dialog():
+                # D-575: coverage circle in the song detail dialog - desktop visible, mobile
+                # hidden, number 0..99 vs check mark at 100, pulsing red shadow while the
+                # current song records (initial mode), emerald at complete
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(300)}, "partial", 60000)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                driver.set_window_size(1280, 2000)  # desktop viewport (md+ -> circle visible)
+                has("cover-2").click()
+                cov = has("song-detail-waveform-coverage")
+                assert cov.is_displayed(), "D-575: coverage circle visible on desktop"
+                assert cov.text.strip() == "✓", f"D-575: 100% coverage -> check mark: {cov.text!r}"
+                assert cov.get_attribute("title") == "Coverage", "D-575: tooltip title=Coverage"
+                assert "bg-emerald-600" in (cov.get_attribute("class") or ""), "D-575: complete -> emerald"
+                assert "coverage-pulse" not in (cov.get_attribute("class") or ""), "D-575: complete -> no pulse"
+                assert "%" not in cov.text, "D-575: no percent sign in the circle"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                time.sleep(0.5)
+                # partial t3 -> number 50 (300/600), not emerald, no check mark
+                has("cover-3").click()
+                has("song-detail-dialog")
+                time.sleep(0.8)
+                cov = has("song-detail-waveform-coverage")
+                assert cov.text.strip() == "50", f"D-575: 300/600 blocks -> 50: {cov.text!r}"
+                assert "bg-emerald-600" not in (cov.get_attribute("class") or ""), "D-575: partial -> not emerald"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                # mobile viewport -> circle hidden (hidden md:flex)
+                driver.set_window_size(375, 900)
+                has("cover-3").click()
+                has("song-detail-dialog")
+                time.sleep(0.8)
+                cov = has("song-detail-waveform-coverage")
+                assert not cov.is_displayed(), "D-575: coverage circle hidden on mobile"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                driver.set_window_size(1280, 2000)
+                # current song t1 in active recording mode (growing, plays=0 -> initial):
+                # deliver 130 blocks -> live coverage 130/2000 = 6, pulsing red shadow
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000, plays=0, pending=0)
+                _force_t1_session()
+                httpx.post(
+                    f"{daemon_url}/api/device/heartbeat",
+                    json={
+                        "spotify_process_status": "running",
+                        "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 13000},
+                        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                        "default_device": "d1",
+                        "waveform_samples": [[i, [0.3, 0.3]] for i in range(130)],
+                    },
+                    headers={"X-Device-Token": "tok"},
+                    timeout=5,
+                )
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                    time.sleep(0.25)
+                has("cover-1").click()
+                has("song-detail-dialog")
+                time.sleep(0.8)
+                cov = has("song-detail-waveform-coverage")
+                assert cov.text.strip() == "6", f"D-575: live coverage 130/2000 -> 6: {cov.text!r}"
+                assert "coverage-pulse" in (cov.get_attribute("class") or ""), "D-575: pulse class while recording in mode initial"
+                assert "bg-emerald-600" not in (cov.get_attribute("class") or ""), "D-575: recording -> not emerald"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                # restore the seeded states for later checks
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
+
+            check("d575-coverage-circle-dialog", c_d575_coverage_circle_dialog)
 
             def _badge_geo(driver, row_testid):
                 return driver.execute_script(
