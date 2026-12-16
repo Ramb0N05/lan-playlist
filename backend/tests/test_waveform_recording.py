@@ -207,7 +207,8 @@ def test_heartbeat_record_request_only_when_data_missing(db, event, song, device
     req = res["waveform_record_requested"]
     assert req["spotify_track_id"] == "trk-rec"
     assert req["mode"] == "partial_refetch"  # D-497
-    assert req["missing_blocks"] == list(range(50, 151))  # D-493: window [50, 150], row has only block 0
+    # D-493 window [50, 150] plus D-546 lead gaps below the playhead (row has only block 0)
+    assert req["missing_blocks"] == [i for i in range(1, 151)]
 
 
 def test_heartbeat_ignores_waveform_fields_in_api_mode(db, event, song, device, monkeypatch):
@@ -615,12 +616,14 @@ def test_d493_heartbeat_record_request_carries_missing_blocks(db, event, song, d
     req = res["waveform_record_requested"]
     assert req["spotify_track_id"] == "trk-rec"
     assert req["mode"] == "partial_refetch"  # D-497
-    assert req["missing_blocks"] == list(range(500, 601))  # window [500, 600], row has no blocks there
+    # D-493 window [500, 600] plus D-546 lead gaps below the playhead (capped at 200
+    # below block 500 -> lead [300, 499]; the row has only blocks 0..1, both below the lead)
+    assert req["missing_blocks"] == list(range(300, 601))
     db.commit()
     # after merging block 500, the next response's window no longer lists it
     res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}, samples=[[500, [0.7, 0.7]]]), db=db, x_device_token="tok")
     assert 500 not in res["waveform_record_requested"]["missing_blocks"]
-    assert res["waveform_record_requested"]["missing_blocks"] == [i for i in range(500, 601) if i != 500]
+    assert res["waveform_record_requested"]["missing_blocks"] == [i for i in range(300, 601) if i != 500]
 
 
 # --- D-495: invalidate ALL waveforms of the active event ---
@@ -2068,3 +2071,38 @@ def test_d545_prev_redelivery_dedup_per_block_index(db, event, song, device, mon
     hist = wr._load_history(row)
     assert hist["blocks"]["50"] == [[0.5, 0.5], [0.7, 0.7]]  # seed + exactly one measurement
     device_routes._wf_sessions.clear()
+
+
+# --- D-546: missing_blocks also returns the gaps BELOW the playhead (lead window, capped) ---
+
+
+def test_d546_missing_blocks_lead_window(db, event, song):
+    """D-546: gaps below current_block are returned first (lowest first), the forward
+    window [current_block, current_block + 100] stays complete; without lead gaps the
+    result is identical to before; the lead is capped at MISSING_BLOCKS_LEAD_CAP = 200."""
+    # present: 0..9, 50..59, 300..399; current_block = 300 -> lead gaps 10..49 and 60..299
+    wr.merge_samples(db, event.id, "trk-rec", 200000, [[i, [0.5, 0.5]] for i in range(10)]
+                      + [[i, [0.5, 0.5]] for i in range(50, 60)] + [[i, [0.5, 0.5]] for i in range(300, 400)])
+    db.commit()
+    missing = wr.missing_blocks(db, event.id, "trk-rec", 300)
+    lead = [i for i in range(100, 300) if not (50 <= i < 60)]
+    fwd = [i for i in range(300, 401) if i < 300 or i >= 400]  # 300..399 present -> none... adjust below
+    fwd = [i for i in range(300, 401) if not (300 <= i < 400)]
+    assert missing == lead + fwd
+    assert missing[: len(lead)] == sorted(set(missing[: len(lead)]))  # lowest first
+    # no gaps below the playhead -> identical to the old behaviour (forward window only)
+    wr.merge_samples(db, event.id, "trk-rec2", 200000, [[i, [0.5, 0.5]] for i in range(300)])
+    db.commit()
+    assert wr.missing_blocks(db, event.id, "trk-rec2", 300) == list(range(300, 401))
+    # lead cap: with current_block = 1000 and NOTHING stored, the lead is exactly
+    # MISSING_BLOCKS_LEAD_CAP indices below the playhead, then the forward window
+    missing = wr.missing_blocks(db, event.id, "trk-rec3", 1000)
+    assert missing[: wr.MISSING_BLOCKS_LEAD_CAP] == list(range(800, 1000))
+    assert missing[wr.MISSING_BLOCKS_LEAD_CAP:] == list(range(1000, 1101))
+    assert len(missing) == wr.MISSING_BLOCKS_LEAD_CAP + 101
+    # mixed case: gaps below AND above the playhead
+    wr.merge_samples(db, event.id, "trk-rec4", 200000, [[i, [0.5, 0.5]] for i in range(95, 105)])
+    db.commit()
+    missing = wr.missing_blocks(db, event.id, "trk-rec4", 100)
+    assert missing[:5] == [0, 1, 2, 3, 4] or missing[0] == 0  # lowest lead gap first
+    assert 0 in missing and 94 in missing and 99 not in missing and 100 not in missing and 105 in missing
