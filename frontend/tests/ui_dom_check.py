@@ -3616,8 +3616,8 @@ def main() -> int:
                 # screen rects (getBoundingClientRect) so the CSS-pixel claim holds on screen
                 driver.get(BACKEND_URL)  # api-mode instance
                 time.sleep(1.5)
-                deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                deadline = time.time() + 15
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform'] svg rect.waveform-bar-top"):
                     time.sleep(0.25)
                 geo = driver.execute_script(
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -3651,8 +3651,8 @@ def main() -> int:
                 # D-526 Fall B (p < 1, t2 with 1800 blocks): exactly m columns render and
                 # each column's value is the MAXIMUM over its covered blocks
                 driver.get(daemon_url)
-                deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                deadline = time.time() + 15
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform'] svg rect.waveform-bar-top"):
                     time.sleep(0.25)
                 raw = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t2", timeout=5).json()["waveforms"]["t2"]
                 blocks = [v if isinstance(v, list) else [v, v] for v in raw]
@@ -3683,8 +3683,8 @@ def main() -> int:
                 try:
                     set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(big)}, "complete", big * 100)
                     driver.get(daemon_url)
-                    deadline = time.time() + 10
-                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
+                    deadline = time.time() + 15
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform'] svg path"):
                         time.sleep(0.25)
                     res = driver.execute_script(
                         "const el = document.querySelector(\"[data-testid='queue-item-3-waveform']\");"
