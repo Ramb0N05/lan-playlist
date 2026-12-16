@@ -4825,6 +4825,11 @@ def main() -> int:
                 set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)  # coverage 1.0 -> marker
                 set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(300)}, "partial", 60000)  # 300/600 -> no marker
                 driver.get(daemon_url)
+                time.sleep(1.2)
+                # the SPA may restore the admin route of the still-logged-in session (d487/d495
+                # logged in on this origin) - switch back to the public page explicitly
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
                     time.sleep(0.25)
