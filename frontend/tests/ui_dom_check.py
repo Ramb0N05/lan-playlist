@@ -369,6 +369,16 @@ def main() -> int:
     if _ton.returncode != 0:
         print(_ton.stderr.strip())
         raise SystemExit("tonality_unit_check failed")
+    # D-532: progress easing unit check (zero lag at constant target speed, correction
+    # error decays over the 1.5 s window, seek snaps, monotonic, clamped) via plain Node
+    _prog = subprocess.run(
+        ["node", str(Path(__file__).parent / "progress_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_prog.stdout.strip())
+    if _prog.returncode != 0:
+        print(_prog.stderr.strip())
+        raise SystemExit("progress_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})

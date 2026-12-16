@@ -4,6 +4,9 @@ import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
 import { WAVEFORM_BLOCK_MS } from "./waveforms";
 import { sseFallbackActive } from "./liveStream";
+import { SEEK_JUMP_MS, SMOOTH_WINDOW_MS, smoothStepMs, clampDisplayedMs } from "../lib/progress";
+
+export { SEEK_JUMP_MS, SMOOTH_WINDOW_MS, smoothStepMs, clampDisplayedMs };
 
 // NFR-004: live data via polling, default 10 s
 export const POLL_INTERVAL_MS = 10_000;
@@ -94,24 +97,11 @@ export function computeDisplayedMs(current: ProgressSource, receivedAt: number, 
   return Math.max(0, value);
 }
 
-// D-488: seek/correction decision tree for the smoothed display value.
-// - not playing -> frozen at the server value
-// - forward jump > SEEK_JUMP_MS -> snap directly (seek)
-// - backward jump > SEEK_JUMP_MS -> snap directly (seek back / song change)
-// - otherwise ease towards the target; while playing the displayed value never
-//   falls (monotonic), so poll corrections never cause a visible backwards jump
-export const SEEK_JUMP_MS = 5_000;
-// easing window for small poll corrections (~1.5 s, no visible jump)
-export const SMOOTH_WINDOW_MS = 1_500;
-
-export function smoothStepMs(displayed: number, target: number, dtMs: number, isPlaying: boolean): number {
-  if (!isPlaying) return target;
-  if (target - displayed > SEEK_JUMP_MS) return target;
-  if (displayed - target > SEEK_JUMP_MS) return target;
-  if (target <= displayed) return displayed;
-  const step = (target - displayed) * Math.min(1, Math.max(0, dtMs) / SMOOTH_WINDOW_MS);
-  return displayed + step;
-}
+// D-488/D-532: the seek/correction decision tree and the easing live in the pure,
+// node-testable module lib/progress.ts (re-exported above) - the display advances
+// locally at exactly playback tempo; only the correction error is eased with the
+// SMOOTH_WINDOW_MS window; not playing freezes, seek > SEEK_JUMP_MS snaps directly,
+// and the value stays monotonic while playing.
 
 // D-488: the receive time of the status data is recorded in the SAME render that
 // first sees the new data (a ref updated during render). The old effect-based state
@@ -148,7 +138,7 @@ export function useTrackProgress(track: ProgressSource | null | undefined): numb
       // D-525: the display is NOT clamped onto the newest waveform block - it may lie
       // slightly before the last received waveform sample (waveformFloorMs stays a pure
       // lower-bound helper, not a display clamp)
-      const next = smoothStepMs(displayedRef.current, target, PROGRESS_TICK_MS, track.is_playing);
+      const next = clampDisplayedMs(smoothStepMs(displayedRef.current, target, PROGRESS_TICK_MS, track.is_playing), track.duration_ms);
       displayedRef.current = next;
       setDisplayedMs(next);
     };
@@ -202,7 +192,7 @@ export function useSmoothProgress(track: ProgressSource | null | undefined): num
       const target = computeDisplayedMs(track, receivedAtRef.current, Date.now());
       // D-525: no clamp onto the newest waveform block - the display may lie slightly
       // before the last received waveform sample (waveformFloorMs is not applied here)
-      const next = smoothStepMs(displayedRef.current, target, dt, track.is_playing);
+      const next = clampDisplayedMs(smoothStepMs(displayedRef.current, target, dt, track.is_playing), track.duration_ms);
       displayedRef.current = next;
       setDisplayedMs(next);
       raf = requestAnimationFrame(tick);
