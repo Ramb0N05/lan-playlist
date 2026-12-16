@@ -17,13 +17,15 @@
 // Newly appearing bars grow in via the waveform-bar-in keyframe, unchanged bars do not
 // re-animate (stable keys), and the height/y transition smooths growing bars between
 // status polls.
-import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { computeWaveformLayout } from "../lib/waveformLayout";
 import {
   buildFeatureGroups,
   computeGroupIconGeometries,
-  tintColor,
-  tintForBlock,
+  blockTintInfo,
+  mergeTintInfos,
+  FEATURE_TINT_MIX_PCT,
+  type BlockTintInfo,
   type FeatureGroup,
 } from "../lib/featureFlags";
 import { FeatureIcon } from "./FeatureIcon";
@@ -122,32 +124,47 @@ export const WaveformDisplay = memo(function WaveformDisplay({
     if (!layout || featureGroups.length === 0 || size.cssHeight <= 0) return [];
     return computeGroupIconGeometries(featureGroups, cols, size.cssHeight * size.dpr);
   }, [featureGroups, cols, layout, size]);
-  // D-572: per-column winner flag (a column is tinted when any covered block lies in a group span)
+  // D-574: per-block tint - every single flagged block tints its column (unflagged blocks and
+  // group gap blocks stay neutral). A column aggregates its covered blocks' flags (union in
+  // priority order): one flag -> solid color-mix tint, several flags -> linear gradient.
   const colTint = useMemo(() => {
-    if (featureGroups.length === 0) return new Map<number, string>();
-    const m = new Map<number, string>();
+    const m = new Map<number, BlockTintInfo>();
+    if (!featureFlags) return m;
     for (const col of cols) {
-      for (let b = col.blockStart; b < col.blockEnd; b++) {
-        const w = tintForBlock(featureGroups, b);
-        if (w) {
-          m.set(col.x, tintColor(w));
-          break;
-        }
-      }
+      const infos: (BlockTintInfo | null)[] = [];
+      for (let b = col.blockStart; b < col.blockEnd; b++) infos.push(blockTintInfo(featureFlags, b));
+      const merged = mergeTintInfos(infos);
+      if (merged) m.set(col.x, merged);
     }
     return m;
-  }, [featureGroups, cols]);
+  }, [featureFlags, cols]);
+  // D-574: stable svg gradient ids for the multi-flag columns (linearGradient per column,
+  // horizontal over the flag colors in priority order)
+  const gid = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const gradId = (x: number) => `${gid}-wfg-${x}`;
+  const colFill = (x: number): string => {
+    const info = colTint.get(x);
+    if (!info) return "currentColor";
+    if (info.colors.length === 1) return `color-mix(in srgb, ${info.colors[0]} ${FEATURE_TINT_MIX_PCT}%, currentColor)`;
+    return `url(#${gradId(x)})`;
+  };
+  const gradients = useMemo(() => {
+    const defs: { id: string; colors: string[] }[] = [];
+    for (const [x, info] of colTint) if (info.colors.length > 1) defs.push({ id: gradId(x), colors: info.colors });
+    return defs;
+  }, [colTint, gid]);
   // D-533 (render performance): one path string per channel half, computed once per
   // layout (memoized) - static cards render exactly these two paths, the live recording
   // card renders individual rects so each new bar can run the waveform-bar-in keyframe.
-  // D-572: in path mode the bars are split into tint runs (fill = color-mix of the winner
-  // color into the original currentColor), so tinted and untinted segments coexist
+  // D-574: in path mode the bars are split into tint runs (flagged columns keep their own
+  // segment with fill = color-mix/gradient url and a tooltip), so tinted and neutral
+  // segments coexist; segments merge only when fill AND tooltip are identical
   const pathDs = useMemo(() => {
-    const segs: { top: { d: string; fill: string | null }[]; bottom: { d: string; fill: string | null }[] } = { top: [], bottom: [] };
-    const push = (arr: { d: string; fill: string | null }[], d: string, fill: string | null) => {
+    const segs: { top: { d: string; fill: string; tooltip: string | null }[]; bottom: { d: string; fill: string; tooltip: string | null }[] } = { top: [], bottom: [] };
+    const push = (arr: { d: string; fill: string; tooltip: string | null }[], d: string, fill: string, tooltip: string | null) => {
       const last = arr[arr.length - 1];
-      if (last && last.fill === fill) last.d += d;
-      else arr.push({ d, fill });
+      if (last && last.fill === fill && last.tooltip === tooltip) last.d += d;
+      else arr.push({ d, fill, tooltip });
     };
     for (const col of cols) {
       const v = col.value;
@@ -156,12 +173,13 @@ export const WaveformDisplay = memo(function WaveformDisplay({
       const hr = Math.max(0.5, (v[1] * 50) / 255);
       const x0 = col.x;
       const x1 = col.x + col.width; // bar spans [x0, x1)
-      const fill = colTint.get(col.x) ?? null;
-      push(segs.top, `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`, fill);
-      push(segs.bottom, `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`, fill);
+      const fill = colFill(x0);
+      const tooltip = colTint.get(x0)?.tooltip ?? null;
+      push(segs.top, `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`, fill, tooltip);
+      push(segs.bottom, `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`, fill, tooltip);
     }
     return segs;
-  }, [cols, colTint]);
+  }, [cols, colTint, gid]);
   const visCls = badgesDesktopOnly ? "hidden md:block" : "";
   const energyVisible = energy != null;
   const showBadges = tonality != null || bpm != null || energyVisible;
@@ -178,6 +196,8 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           cols={cols}
           pathDs={pathDs}
           colTint={colTint}
+          colFill={colFill}
+          gradients={gradients}
           iconGeos={iconGeos}
           nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
         />
@@ -237,6 +257,8 @@ function WaveformBars({
   cols,
   pathDs,
   colTint,
+  colFill,
+  gradients,
   iconGeos,
   nodeBudget,
 }: {
@@ -246,8 +268,10 @@ function WaveformBars({
   values: ([number, number] | null)[];
   layout: ReturnType<typeof computeWaveformLayout> | null;
   cols: ReturnType<typeof computeWaveformLayout>["columns"];
-  pathDs: { top: { d: string; fill: string | null }[]; bottom: { d: string; fill: string | null }[] };
-  colTint: Map<number, string>; // D-572: column x -> tint fill (winner color mixed into currentColor)
+  pathDs: { top: { d: string; fill: string; tooltip: string | null }[]; bottom: { d: string; fill: string; tooltip: string | null }[] };
+  colTint: Map<number, BlockTintInfo>; // D-574: column x -> merged per-block tint info (tooltip = flags of the covered blocks)
+  colFill: (x: number) => string; // D-574: column x -> fill (currentColor | color-mix | gradient url)
+  gradients: { id: string; colors: string[] }[]; // D-574: linearGradient defs for multi-flag columns
   iconGeos: ReturnType<typeof computeGroupIconGeometries>; // D-572: feature-group icons (above bars, below text)
   nodeBudget: boolean;
 }) {
@@ -267,6 +291,33 @@ function WaveformBars({
       ))}
     </>
   );
+  // D-574: one linearGradient per multi-flag column, horizontal over the flag colors in
+  // priority order; rendered in both render paths
+  const defs = (
+    <defs>
+      {gradients.map((g) => (
+        <linearGradient key={g.id} id={g.id} x1="0" y1="0" x2="1" y2="0">
+          {g.colors.map((c, i) => (
+            <stop key={`${c}-${i}`} offset={`${(i / (g.colors.length - 1)) * 100}%`} stopColor={c} />
+          ))}
+        </linearGradient>
+      ))}
+    </defs>
+  );
+  // D-574: hover tooltip via <title> on the flagged element; the bars span is
+  // pointer-events-none, so only flagged segments re-enable pointer events to receive hover
+  const segPath = (s: { d: string; fill: string; tooltip: string | null }, cls: string, key: string) => (
+    <path
+      key={key}
+      className={cls}
+      shapeRendering="crispEdges"
+      d={s.d}
+      fill={s.fill}
+      style={s.tooltip ? { pointerEvents: "auto" } : undefined}
+    >
+      {s.tooltip ? <title>{s.tooltip}</title> : null}
+    </path>
+  );
   // D-533: static cards (no active recording) always render the memoized path pair;
   // the live card renders rects, falling back to the same path geometry beyond the node
   // budget (D-504/D-526: identical device-pixel geometry in both render paths)
@@ -282,12 +333,9 @@ function WaveformBars({
       >
         {layout && (
         <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
-          {pathDs.top.map((s, i) => (
-            <path key={`t${i}`} className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" d={s.d} fill={s.fill ?? "currentColor"} />
-          ))}
-          {pathDs.bottom.map((s, i) => (
-            <path key={`b${i}`} className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" d={s.d} fill={s.fill ?? "currentColor"} />
-          ))}
+          {defs}
+          {pathDs.top.map((s, i) => segPath(s, "waveform-bar waveform-bar-top", `t${i}`))}
+          {pathDs.bottom.map((s, i) => segPath(s, "waveform-bar waveform-bar-bottom", `b${i}`))}
           {icons}
         </svg>
         )}
@@ -304,14 +352,18 @@ function WaveformBars({
     >
       {layout && (
       <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
+        {defs}
         {cols.map((col) => {
           const v = col.value;
           if (v === null) return null; // D-481: no bar for an all-null column
           const hl = Math.max(0.5, (v[0] * 50) / 255);
           const hr = Math.max(0.5, (v[1] * 50) / 255);
-          const fill = colTint.get(col.x) ?? "currentColor"; // D-572: tint mixes into the original bar color
+          const fill = colFill(col.x); // D-574: per-block tint (color-mix or gradient) or neutral currentColor
+          const tooltip = colTint.get(col.x)?.tooltip ?? null;
           return (
-            <g key={col.x}>
+            <g key={col.x} style={tooltip ? { pointerEvents: "auto" } : undefined}>
+              {/* D-574: hover tooltip lists the flags of this block; only flagged bars get pointer events */}
+              {tooltip ? <title>{tooltip}</title> : null}
               {/* D-526: bar spans [col.x, col.x + col.width) in device pixels */}
               <rect className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill={fill} />
               <rect className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill={fill} />

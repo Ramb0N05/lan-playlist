@@ -287,11 +287,12 @@ def _with_db(db_name: str, fn) -> None:
         db.close()
 
 
-def set_recording(db_name: str, track_id: str, seconds: dict, status: str, duration_ms: int, bpm: float | None = None, key: int | None = None, mode: int | None = None, plays: int | None = None, pending: int | None = None, energy: int | None = None) -> None:
+def set_recording(db_name: str, track_id: str, seconds: dict, status: str, duration_ms: int, bpm: float | None = None, key: int | None = None, mode: int | None = None, plays: int | None = None, pending: int | None = None, energy: int | None = None, flags: dict | None = None) -> None:
     """D-472: upsert a waveform recording row in a UI test DB (drives the live status fields).
     D-519: bpm/key/mode are the daemon-reported evaluated values stored on the row.
     D-544: plays/pending set recording_plays/revalidation_pending (drive waveform_record_mode).
-    D-549: energy sets the energy_score column (drives the energy badge)."""
+    D-549: energy sets the energy_score column (drives the energy badge).
+    D-574: flags sets the feature_flags column ({"<idx>": [flags]}); pass {} to clear to "{}"."""
     from sqlalchemy import select
 
     def _fn(db):
@@ -318,6 +319,8 @@ def set_recording(db_name: str, track_id: str, seconds: dict, status: str, durat
         if pending is not None:
             row.revalidation_pending = pending
         row.energy_score = energy  # unconditional: None clears a value set by an earlier check (D-549)
+        if flags is not None:
+            row.feature_flags = _json.dumps({str(k): v for k, v in flags.items()})  # D-574
 
     _with_db(db_name, _fn)
 
@@ -5041,6 +5044,51 @@ def main() -> int:
                 set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
 
             check("d536-complete-marker-card-dialog-admin", c_d536_complete_marker_card_dialog_admin)
+
+            def c_d574_per_block_tint_gradient_tooltip():
+                # D-574: every flagged block is tinted individually - single flag -> solid
+                # color-mix fill with the flag color, multi flag -> linearGradient fill over
+                # the flag colors (priority order); hover tooltip (<title>) lists the flags of
+                # the block; unflagged blocks stay neutral (currentColor)
+                flags_t2 = {str(i): ["zaag"] for i in range(100, 200)}
+                flags_t2.update({str(i): ["zaag", "metal_wall"] for i in range(300, 400)})
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000, flags=flags_t2)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                has("queue-item-2-waveform")
+                time.sleep(0.8)
+                info = driver.execute_script(
+                    "const bars = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                    "if (!bars) return null;"
+                    "const els = [...bars.querySelectorAll('path.waveform-bar, rect.waveform-bar')];"
+                    "return {"
+                    " mixZaag: els.filter(e => (e.getAttribute('fill') || '').includes('#ef4444')).length,"
+                    " grad: els.filter(e => (e.getAttribute('fill') || '').startsWith('url(#')).length,"
+                    " neutral: els.filter(e => (e.getAttribute('fill') || '') === 'currentColor').length,"
+                    " titles: [...bars.querySelectorAll('title')].map(t => t.textContent),"
+                    " grads: bars.querySelectorAll('linearGradient').length,"
+                    " hoverable: els.filter(e => { const t = e.closest('[style*=pointer-events]'); return !!t; }).length"
+                    "};"
+                )
+                assert info, "D-574: waveform bars of t2 must exist"
+                assert info["mixZaag"] > 0, "D-574: single-flag blocks tinted with color-mix #ef4444"
+                assert info["grad"] > 0, "D-574: multi-flag blocks use a linearGradient fill"
+                assert info["grads"] > 0, "D-574: linearGradient defs present"
+                assert info["neutral"] > 0, "D-574: unflagged blocks stay neutral (currentColor)"
+                assert "zaag" in info["titles"], f"D-574: tooltip lists single flag: {info['titles']}"
+                assert "zaag, metal_wall" in info["titles"], f"D-574: tooltip lists multi flags in priority order: {info['titles']}"
+                assert info["hoverable"] > 0, "D-574: flagged bars re-enable pointer events for the hover tooltip"
+                # group icons (D-572) unchanged
+                assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-flag-zaag']"), "D-572 icons still rendered"
+                # restore the seeded state for later checks
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+
+            check("d574-per-block-tint-gradient-tooltip", c_d574_per_block_tint_gradient_tooltip)
 
             def _force_t1_session():
                 # D-544: re-open the t1 recording session so waveform_record_mode is read

@@ -10,8 +10,11 @@ import {
   computeGroupIconGeometries,
   tintForBlock,
   tintColor,
+  blockTintInfo,
+  mergeTintInfos,
   FEATURE_COLORS,
   FEATURE_TINT_MIX_PCT,
+  FEATURE_FLAG_PRIORITY,
   GROUP_ICON_MIN_PX,
   GROUP_ICON_HEIGHT_MARGIN_PX,
 } from "../src/lib/featureFlags.ts";
@@ -121,6 +124,42 @@ assert(buildFeatureGroups({ "5": [] }).length === 0, "flag block with empty list
   eq(geos.length, 1, "wide group icon");
   assert(Math.abs(geos[0].size - ((40 - GROUP_ICON_HEIGHT_MARGIN_PX) * 100) / 40) < 1e-9, "icon side = block height - 3 when width is larger");
   assert(Math.abs(geos[0].y - (50 - geos[0].size / 2)) < 1e-9, "icon top = 50 - size/2");
+}
+
+// 7) D-574: blockTintInfo - per-block tint, single flag -> one color + tooltip; multi flag
+//    -> gradient colors in FEATURE_FLAG_PRIORITY order + comma-joined tooltip; no flag -> null
+{
+  const flags = { 3: ["zaag"], 4: ["metal_wall", "zaag"], 5: [], 6: ["unknown_flag"] };
+  const single = blockTintInfo(flags, 3);
+  eq(single.flags, ["zaag"], "single flag flags");
+  eq(single.colors, [FEATURE_COLORS.zaag], "single flag -> one gradient color");
+  eq(single.tooltip, "zaag", "single flag tooltip");
+  const multi = blockTintInfo(flags, 4);
+  eq(multi.flags, ["zaag", "metal_wall"], "multi flag ordered by priority (zaag before metal_wall)");
+  eq(multi.colors, [FEATURE_COLORS.zaag, FEATURE_COLORS.metal_wall], "multi flag gradient stops in priority order");
+  eq(multi.tooltip, "zaag, metal_wall", "multi flag tooltip lists the block's flags");
+  assert(blockTintInfo(flags, 2) === null, "block without flags -> null (neutral)");
+  assert(blockTintInfo(flags, 5) === null, "block with empty flag list -> null");
+  assert(blockTintInfo(flags, 6) === null, "block with only unknown flags -> null");
+  assert(blockTintInfo(null, 3) === null, "null flags map -> null");
+  // priority order is ZAAG -> TRIPLET_KICK -> REVERSE_BASS -> METAL_WALL regardless of input order
+  const all = blockTintInfo({ 0: ["metal_wall", "reverse_bass", "triplet_kick", "zaag"] }, 0);
+  eq(all.flags, [...FEATURE_FLAG_PRIORITY], "all four flags in priority order");
+  eq(all.tooltip, "zaag, triplet_kick, reverse_bass, metal_wall", "tooltip in priority order");
+}
+
+// 8) D-574: mergeTintInfos - union of covered blocks' flags in priority order (aggregated
+//    column), empty -> null
+{
+  const a = blockTintInfo({ 0: ["zaag"] }, 0);
+  const b = blockTintInfo({ 1: ["metal_wall"] }, 1);
+  const m = mergeTintInfos([a, b, null]);
+  eq(m.flags, ["zaag", "metal_wall"], "merged column flags in priority order");
+  eq(m.tooltip, "zaag, metal_wall", "merged column tooltip");
+  assert(mergeTintInfos([null, null]) === null, "no flagged blocks -> null (neutral column)");
+  assert(mergeTintInfos([]) === null, "empty -> null");
+  const same = mergeTintInfos([a, blockTintInfo({ 2: ["zaag"] }, 2)]);
+  eq(same.flags, ["zaag"], "same flag twice -> single color (solid tint, no gradient)");
 }
 
 if (failures > 0) {

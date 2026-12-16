@@ -127,6 +127,37 @@ export function tintColor(winner: FeatureFlag): string {
   return `color-mix(in srgb, ${FEATURE_COLORS[winner]} ${FEATURE_TINT_MIX_PCT}%, currentColor)`;
 }
 
+// D-574: per-block tint info. Every single block with at least one flag is tinted (blocks
+// without flags stay neutral, group spans/gap blocks are NOT tinted anymore). One flag ->
+// solid color-mix tint (FEATURE_TINT_MIX_PCT); several flags -> a linear gradient over the
+// flag colors in FEATURE_FLAG_PRIORITY order; the tooltip lists the flags of this block.
+export interface BlockTintInfo {
+  flags: FeatureFlag[]; // flags of the block in FEATURE_FLAG_PRIORITY order
+  colors: string[]; // FEATURE_COLORS per flag (gradient stops, same order)
+  tooltip: string; // comma-separated flag names of this block, e.g. "zaag, metal_wall"
+}
+
+export function blockTintInfo(flags: FlagMap | null | undefined, block: number): BlockTintInfo | null {
+  if (!flags) return null;
+  const raw = flags[String(block)];
+  if (!Array.isArray(raw)) return null;
+  const set = new Set<FeatureFlag>();
+  for (const f of raw) if (isFlag(f)) set.add(f);
+  if (set.size === 0) return null;
+  const ordered = FEATURE_FLAG_PRIORITY.filter((f) => set.has(f));
+  return { flags: ordered, colors: ordered.map((f) => FEATURE_COLORS[f]), tooltip: ordered.join(", ") };
+}
+
+// D-574: merge the tint infos of several blocks covered by one aggregated column into one:
+// the union of their flags in priority order (single color -> solid tint, several -> gradient)
+export function mergeTintInfos(infos: readonly (BlockTintInfo | null)[]): BlockTintInfo | null {
+  const set = new Set<FeatureFlag>();
+  for (const info of infos) if (info) for (const f of info.flags) set.add(f);
+  if (set.size === 0) return null;
+  const ordered = FEATURE_FLAG_PRIORITY.filter((f) => set.has(f));
+  return { flags: ordered, colors: ordered.map((f) => FEATURE_COLORS[f]), tooltip: ordered.join(", ") };
+}
+
 // geometry of one group's icon in viewBox units. columns come from computeWaveformLayout
 // (x/width in device px = viewBox x units, the svg viewBox is "0 0 W_dev 100"); heightDevPx is
 // the rendered svg height in device px (100 viewBox units map to heightDevPx px).
