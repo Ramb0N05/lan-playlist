@@ -161,6 +161,7 @@ async def public_status(db: Session = Depends(get_db)):
             current["waveform_blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
             current["waveform_live"] = live["values"]
             current["waveform_bpm"] = live["bpm"]  # D-499: live BPM of the current song
+            current["waveform_energy"] = live["energy"]  # D-549: live energy score of the current song (None without data)
             # D-544: recording mode of the current song - the active session's mode
             # (D-531 restart-safe); without a session the mode of the recording row
             current["waveform_record_mode"] = (
@@ -264,6 +265,7 @@ def _live_snapshot(db: Session) -> dict:
         "waveform_live": {},
         "blocks_collected": 0,
         "waveform_bpm": None,
+        "waveform_energy": None,  # D-549: live energy score of the current song (daemon mode)
         "waveform_record_mode": None,  # D-544: null outside daemon mode, overwritten below
     }
     event = _active_event(db)
@@ -276,6 +278,7 @@ def _live_snapshot(db: Session) -> dict:
         # D-503: blocks_collected is the frontier of the current play (0 without session)
         snap["blocks_collected"] = int(sess["frontier"]) if sess is not None else 0
         snap["waveform_bpm"] = live["bpm"]
+        snap["waveform_energy"] = live["energy"]  # D-549: live energy score
         # D-544: session mode (D-531 restart-safe), else the recording row's mode
         snap["waveform_record_mode"] = (
             sess["mode"] if sess is not None else waveform_recording.recording_mode(waveform_recording.get_recording(db, event.id, state["track_id"]))
@@ -334,6 +337,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
     bpms: dict[str, float | None] = {}  # D-499: BPM per daemon recording (daemon mode only)
     keys: dict[str, dict | None] = {}  # D-515/D-518: {key, mode} per track (api mode only)
     complete: dict[str, bool] = {}  # D-536: complete flag per track (daemon mode only)
+    energies: dict[str, int | None] = {}  # D-549: energy score per daemon recording (daemon mode only)
     track_ids = [t.strip() for t in (ids or "").split(",") if t.strip()][:200]
     for tid in track_ids:
         row = db.get(TrackWaveform, tid)
@@ -356,13 +360,14 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
             bpms = waveform_recording.recordings_bpm(db, event.id, track_ids)  # D-499/D-519: daemon-reported
             keys = waveform_recording.recordings_keys(db, event.id, track_ids)  # D-519: daemon-reported keys map
             complete = waveform_recording.recordings_complete(db, event.id, track_ids)  # D-536: coverage == 1.0 per track
+            energies = waveform_recording.recordings_energies(db, event.id, track_ids)  # D-549: energy scores
     # D-515/D-518: in mode "api" the keys map comes from Spotify audio-features
     if get_settings().waveform_source == "api":
         from ..services.playback import track_key_of
 
         caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
         keys = {t: track_key_of(caches.get(t)) for t in track_ids}
-    return {"waveforms": out, "bpms": bpms, "keys": keys, "complete": complete}  # D-536: empty in api/off mode
+    return {"waveforms": out, "bpms": bpms, "keys": keys, "complete": complete, "energies": energies}  # D-536/D-549: maps empty in api/off mode
 
 
 @router.get("/stats/charts")

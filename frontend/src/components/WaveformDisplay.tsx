@@ -50,11 +50,13 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   tonality,
   bpm,
   dbfs,
+  energy,
   badgesDesktopOnly,
   pulse = false,
   keyTestId,
   bpmTestId,
   dbTestId,
+  energyTestId,
 }: {
   values: ([number, number] | null)[] | null | undefined;
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) - fixed bar positions
@@ -63,11 +65,13 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   tonality: Tonality | null | undefined; // Camelot key badge (null -> no badge)
   bpm: number | null | undefined; // BPM badge (null -> no badge)
   dbfs: WaveformDbfs | null; // D-543: dBFS badge (null or both fields null -> no badge)
+  energy?: number | null; // D-549: energy badge (null -> no badge), rendered between dBFS and tonality
   badgesDesktopOnly: boolean; // true -> badges hidden md:block (queue cards), false -> always visible (dialog)
   pulse: boolean; // D-544: badges of the current song pulse while recording (initial/full_revalidation)
   keyTestId: string;
   bpmTestId: string;
   dbTestId: string; // D-543
+  energyTestId: string; // D-549
 }) {
   const hasValues = values != null && values.length > 0;
   const spanRef = useRef<HTMLSpanElement>(null);
@@ -130,7 +134,8 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   }, [cols]);
   const visCls = badgesDesktopOnly ? "hidden md:block" : "";
   const dbVisible = dbfs != null && (dbfs.current != null || dbfs.median != null);
-  const showBadges = tonality != null || bpm != null || dbVisible;
+  const energyVisible = energy != null;
+  const showBadges = tonality != null || bpm != null || dbVisible || energyVisible;
   if (!hasValues && !showBadges) return null; // D-485: no data -> no placeholder, render nothing
   return (
     <>
@@ -146,9 +151,10 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
         />
       )}
-      {/* D-541/D-542: badge row Dezibel/Tonart/BPM - a right-anchored, absolutely
+      {/* D-541/D-542: badge row Dezibel/Energy/Tonart/BPM - a right-anchored, absolutely
           positioned flex row (right-1, vertically centered via -translate-y-1/2 only,
-          no inline transform - D-523) with fixed-width slots. Anchor invariant: the right
+          no inline transform - D-523) with fixed-width slots. D-549: the energy badge sits
+          between the dBFS area and the key column. Anchor invariant: the right
           edges of the dB area, the key column and the BPM column never move, whatever the
           values are. Each badge renders only when its value is non-null; cards desktop-only
           (hidden md:flex), dialog always visible. All badges use text-xs font-semibold. */}
@@ -160,6 +166,12 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           {dbVisible && (
             <span data-testid={dbTestId} className={`text-right text-xs font-semibold text-neutral-400 ${visCls}`}>
               <span className={pulse ? "waveform-badge-pulse" : undefined}>{dbfsText(dbfs!)}</span>
+            </span>
+          )}
+          {energyVisible && (
+            // D-549: energy badge - lightning emoji U+26A1, one space, then the integer score
+            <span data-testid={energyTestId} className={`text-xs font-semibold text-amber-300 ${visCls}`} title="Energie-Score (0–100)">
+              <span className={pulse ? "waveform-badge-pulse" : undefined}>⚡ {energy}</span>
             </span>
           )}
           {tonality != null && (

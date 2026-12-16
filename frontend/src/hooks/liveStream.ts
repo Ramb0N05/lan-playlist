@@ -53,6 +53,7 @@ export function useStatusStream(enabled: boolean) {
         waveform_live: d.waveform_live,
         waveform_blocks_collected: d.blocks_collected,
         waveform_bpm: d.waveform_bpm,
+        waveform_energy: d.waveform_energy ?? null, // D-549
         waveform_key: d.waveform_key ?? null, // D-515
         waveform_record_mode: d.waveform_record_mode ?? null, // D-544
       });

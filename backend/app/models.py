@@ -224,6 +224,13 @@ class TrackCache(Base):
     cover_urls: Mapped[str | None] = mapped_column(String, nullable=True)  # D-513: JSON list of all album images [{url, width, height}]
     track_key: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-515: Spotify key 0-11 (-1 = permanently forbidden 403), from /v1/audio-features
     track_mode: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-515: 0 = minor, 1 = major
+    # D-549: track metrics mirrored from the daemon recording rows (latest merged values)
+    median_dbfs: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    dynamics_db: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    silence_share: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    energy_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    intro_peak_db: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    metrics_history: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # D-549: measurement history JSON for the median merge (pattern of D-535 analysis_history)
     fetched_at: Mapped[str] = mapped_column(String, nullable=False)
 
 
@@ -344,6 +351,13 @@ class TrackWaveformRecording(Base):
     track_key: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported key 0..11 (C=0), None until estimable
     track_mode: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported mode (1=major, 0=minor)
     analysis_history: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # D-535: measurement history {"blocks": {"<idx>": [[l,r],...]}, "bpm": [..]} for mean/median merging
+    # D-549: track metrics computed exclusively from the raw [l, r] blocks (never from
+    # normalized display values); recomputed in full on every merge/finalize/revalidation
+    median_dbfs: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    dynamics_db: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    silence_share: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    energy_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    intro_peak_db: Mapped[float | None] = mapped_column(REAL, nullable=True)  # peak of blocks 0..49 (first 5 s), used by the bossfight add mode
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
 

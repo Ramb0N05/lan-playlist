@@ -91,6 +91,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformKey,
   waveformComplete = false,
   waveformDbfs = null,
+  waveformEnergy = null,
   waveformPulse = false,
 }: {
   item: QueueSongItem;
@@ -109,6 +110,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
   waveformComplete?: boolean; // D-536: daemon mode - complete marker (coverage == 1.0); a running recording never shows it
   waveformDbfs?: { current: number | null; median: number | null } | null; // D-543: daemon mode - dBFS badge values (null in api/off mode)
+  waveformEnergy?: number | null; // D-549: daemon mode - energy score 0..100 (null -> no badge)
   waveformPulse?: boolean; // D-544: badges of the current song pulse while initial/full_revalidation recording
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
@@ -134,11 +136,13 @@ export const QueueSongCard = memo(function QueueSongCard({
           tonality={waveformKey}
           bpm={waveformBpm}
           dbfs={waveformDbfs}
+          energy={waveformEnergy}
           badgesDesktopOnly
           pulse={waveformPulse}
           keyTestId={`${testIds.row}-waveform-key`}
           bpmTestId={`${testIds.row}-waveform-bpm`}
           dbTestId={`${testIds.row}-waveform-db`}
+          energyTestId={`${testIds.row}-waveform-energy`}
         />
       )}
       {/* D-536: complete marker in the badge style of the key/BPM badges, top right;

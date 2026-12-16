@@ -83,6 +83,12 @@ def _migrate(engine) -> None:
             conn.execute(text("ALTER TABLE track_cache ADD COLUMN track_key INTEGER"))
         if "track_mode" not in tc_cols:
             conn.execute(text("ALTER TABLE track_cache ADD COLUMN track_mode INTEGER"))
+        # D-549: track metrics mirrored from the recording rows + their measurement history
+        for col in ("median_dbfs", "dynamics_db", "silence_share", "energy_score", "intro_peak_db"):
+            if col not in tc_cols:
+                conn.execute(text(f"ALTER TABLE track_cache ADD COLUMN {col} REAL"))
+        if "metrics_history" not in tc_cols:
+            conn.execute(text("ALTER TABLE track_cache ADD COLUMN metrics_history TEXT NOT NULL DEFAULT '{}'"))
         # D-500: version of the reporting daemon on the device row
         pd_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(playback_devices)"))]
         if "daemon_version" not in pd_cols:
@@ -128,6 +134,10 @@ def _migrate(engine) -> None:
         # D-535: measurement history for mean/median merging of revalidated blocks and BPM
         if "analysis_history" not in twr_cols:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN analysis_history TEXT NOT NULL DEFAULT '{}'"))
+        # D-549: track metrics from the raw [l, r] blocks (median/dynamics/silence/energy/intro peak)
+        for col in ("median_dbfs", "dynamics_db", "silence_share", "energy_score", "intro_peak_db"):
+            if col not in twr_cols:
+                conn.execute(text(f"ALTER TABLE track_waveform_recording ADD COLUMN {col} REAL"))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

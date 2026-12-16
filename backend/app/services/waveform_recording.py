@@ -66,6 +66,134 @@ GAP_REFETCH_MIN_COVERAGE = 0.98
 # and transports only the evaluated values (track_key/track_mode/bpm) in the
 # heartbeat; they are stored on the recording row (set_analysis) and served from there.
 
+# D-549: intro window for the bossfight boost - blocks 0..49 = the first 5 s
+INTRO_WINDOW_BLOCKS = 50
+
+
+def compute_track_metrics(blocks: dict[int, list[float]]) -> dict:
+    """D-549: track metrics computed EXCLUSIVELY from the raw stored [l, r] RMS blocks
+    (0..1 per channel, never from normalized 0..255 display values or api-mode buckets).
+
+    - block dBFS = 20*log10((l+r)/2); a block level <= 0 yields no dBFS value
+    - a non-silent block has level >= SILENCE_FLOOR
+    - median_dbfs: median of the dBFS values of the non-silent blocks; if there are none,
+      the median over ALL present blocks; no blocks at all -> None
+    - dynamics_db: p90 - p10 of the dBFS values of the non-silent blocks; none -> None
+    - silence_share: share of the present blocks with level < SILENCE_FLOOR (0..1);
+      no blocks -> None
+    - intro_peak_db: maximum dBFS of the blocks 0..INTRO_WINDOW_BLOCKS-1 (first 5 s);
+      no values in the window -> None
+    - energy_score: deterministic integer 0..100 (None without data), monotonic in its
+      inputs - higher median_dbfs -> higher score, higher dynamics_db -> higher score,
+      higher silence_share -> lower score. Formula:
+        loud = clamp((median_dbfs + 60) / 60, 0, 1)   # -60 dBFS -> 0, 0 dBFS -> 1
+        dyn  = clamp((dynamics_db or 0) / 40, 0, 1)   # 0..40 dB dynamic range
+        sil  = clamp(silence_share, 0, 1)
+        energy_score = clamp(round(70*loud + 30*dyn - 20*sil), 0, 100)
+      (70 points for loudness, 30 for dynamics, up to 20 subtracted for silence share)
+    """
+    import math
+
+    present = [block_level(pair) for pair in blocks.values()]
+    if not present:
+        return {"median_dbfs": None, "dynamics_db": None, "silence_share": None, "energy_score": None, "intro_peak_db": None}
+    dbfs_all = [20.0 * math.log10(lv) for lv in present if lv > 0]
+    non_silent = [lv for lv in present if lv >= SILENCE_FLOOR]
+    dbfs_non_silent = [20.0 * math.log10(lv) for lv in non_silent if lv > 0]
+    if dbfs_non_silent:
+        median_dbfs = float(statistics.median(dbfs_non_silent))
+    elif dbfs_all:
+        median_dbfs = float(statistics.median(dbfs_all))
+    else:
+        median_dbfs = None
+    if dbfs_non_silent:
+        s = sorted(dbfs_non_silent)
+        dynamics_db = _percentile(s, 0.9) - _percentile(s, 0.1)
+    else:
+        dynamics_db = None
+    silence_share = sum(1 for lv in present if lv < SILENCE_FLOOR) / len(present)
+    intro = [20.0 * math.log10(block_level(blocks[i])) for i in range(INTRO_WINDOW_BLOCKS) if i in blocks and block_level(blocks[i]) > 0]
+    intro_peak_db = max(intro) if intro else None
+    if median_dbfs is None or silence_share is None:
+        energy_score = None
+    else:
+        loud = max(0.0, min(1.0, (median_dbfs + 60.0) / 60.0))
+        dyn = max(0.0, min(1.0, ((dynamics_db or 0.0)) / 40.0))
+        sil = max(0.0, min(1.0, silence_share))
+        energy_score = int(max(0, min(100, round(70.0 * loud + 30.0 * dyn - 20.0 * sil))))
+    return {
+        "median_dbfs": median_dbfs,
+        "dynamics_db": dynamics_db,
+        "silence_share": silence_share,
+        "energy_score": energy_score,
+        "intro_peak_db": intro_peak_db,
+    }
+
+
+def _apply_metrics(row: TrackWaveformRecording, blocks: dict[int, list[float]], now: datetime) -> dict:
+    """D-549: recompute the track metrics IN FULL from the stored raw blocks (never
+    incrementally) and store them on the recording row; returns the metrics dict."""
+    metrics = compute_track_metrics(blocks)
+    row.median_dbfs = metrics["median_dbfs"]
+    row.dynamics_db = metrics["dynamics_db"]
+    row.silence_share = metrics["silence_share"]
+    row.energy_score = metrics["energy_score"]
+    row.intro_peak_db = metrics["intro_peak_db"]
+    row.updated_at = to_iso(now)
+    return metrics
+
+
+def mirror_metrics_to_cache(db: Session, event_id: int, track_id: str, now: datetime | None = None) -> None:
+    """D-549: mirror the recording row's metrics into TrackCache. Across several
+    full_revalidation runs the stored value is the per-field MEDIAN over the measurement
+    history (metrics_history JSON, pattern of D-535 analysis_history); once the
+    recording reaches status complete the history is dropped and only the latest value
+    remains. The newest value is always the valid one for display and logic."""
+    from ..models import TrackCache
+
+    now = now or _now()
+    row = get_recording(db, event_id, track_id)
+    if row is None or row.energy_score is None and row.median_dbfs is None:
+        return
+    cache = db.get(TrackCache, track_id)
+    if cache is None:
+        cache = TrackCache(spotify_track_id=track_id, title=track_id, artist="", duration_ms=0, fetched_at=to_iso(now))
+        db.add(cache)
+        db.flush()
+    # "complete" is a status set at finalize - during a full_revalidation the coverage may
+    # already be 1.0 while the status is still partial/growing, and the history must keep
+    # accumulating there (dropped only once the row actually reaches status complete)
+    complete = row.status == "complete"
+    if complete:
+        # history dropped at complete: only the latest (current row) values remain
+        cache.median_dbfs = row.median_dbfs
+        cache.dynamics_db = row.dynamics_db
+        cache.silence_share = row.silence_share
+        cache.energy_score = row.energy_score
+        cache.intro_peak_db = row.intro_peak_db
+        if cache.metrics_history and cache.metrics_history != "{}":
+            cache.metrics_history = "{}"
+        cache.fetched_at = to_iso(now)
+        db.flush()
+        return
+    try:
+        hist = json.loads(cache.metrics_history or "{}")
+    except Exception:
+        hist = {}
+    measurements = hist.get("metrics") if isinstance(hist.get("metrics"), list) else []
+    measurements.append([
+        row.median_dbfs, row.dynamics_db, row.silence_share, row.energy_score, row.intro_peak_db,
+    ])
+    hist = {"metrics": measurements}
+    cache.metrics_history = json.dumps(hist, separators=(",", ":"))
+    # per-field median over all measurements (None entries skipped); with a single
+    # measurement the median is that measurement itself
+    for col_idx, field in enumerate(("median_dbfs", "dynamics_db", "silence_share", "energy_score", "intro_peak_db")):
+        vals = [m[col_idx] for m in measurements if isinstance(m, list) and len(m) > col_idx and m[col_idx] is not None]
+        setattr(cache, field, float(statistics.median(vals)) if vals else None)
+    cache.fetched_at = to_iso(now)
+    db.flush()
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -268,6 +396,7 @@ def merge_samples(db: Session, event_id: int, track_id: str, duration_ms: int, s
     if blocks:
         row.status = "growing"
     _save_blocks(row, blocks, now)
+    _apply_metrics(row, blocks, now)  # D-549: live full recompute from the raw blocks after every merge
     _maybe_clear_history_if_complete(row, blocks, now)  # D-535: history dropped at coverage 1.0
     db.flush()
     return ack
@@ -289,6 +418,8 @@ def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: i
     row.status = "complete" if is_complete(row) else "partial"
     if row.status == "complete":
         clear_history(row, now)  # D-535: history dropped once the row is complete
+    _apply_metrics(row, blocks, now)  # D-549: full recompute from the raw blocks at finalize
+    mirror_metrics_to_cache(db, event_id, track_id, now)  # D-549: mirror + history median (dropped at complete)
     # D-519: bpm is daemon-reported (set_analysis), not estimated here anymore
     row.updated_at = to_iso(now)
     db.flush()
@@ -443,6 +574,8 @@ def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list,
         pending = True  # raster indices still missing after the play
     row.revalidation_pending = 1 if pending else 0
     _save_blocks(row, blocks, now)
+    _apply_metrics(row, blocks, now)  # D-549: full recompute from the raw blocks after a full_revalidation
+    mirror_metrics_to_cache(db, event_id, track_id, now)  # D-549: one history measurement per revalidation run
     _maybe_clear_history_if_complete(row, blocks, now)  # D-535: history dropped at coverage 1.0
     db.flush()
     return pending
@@ -506,7 +639,7 @@ def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
     recording."""
     row = get_recording(db, event_id, track_id)
     if row is None:
-        return {"status": None, "blocks_collected": 0, "values": {}, "bpm": None}
+        return {"status": None, "blocks_collected": 0, "values": {}, "bpm": None, "energy": None}
     values = recording_values(row)
     return {
         "status": row.status,
@@ -514,6 +647,7 @@ def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
         "values": {str(i): v for i, v in enumerate(values) if v is not None},
         # D-499/D-519: live BPM - the daemon-reported value of the recording (None until estimable)
         "bpm": row.bpm,
+        "energy": row.energy_score,  # D-549: live energy score of the recording (None without data)
     }
 
 
@@ -532,6 +666,24 @@ def recordings_bpm(db: Session, event_id: int, track_ids: list[str]) -> dict[str
     ).scalars().all()
     for row in rows:
         out[row.spotify_track_id] = row.bpm
+    return out
+
+
+def recordings_energies(db: Session, event_id: int, track_ids: list[str]) -> dict[str, int | None]:
+    """D-549: energy score per finished (complete|partial|invalidated) recording of the
+    active event - the value recomputed from the raw blocks (None without data)."""
+    out: dict[str, int | None] = {}
+    if not track_ids:
+        return out
+    rows = db.execute(
+        select(TrackWaveformRecording).where(
+            TrackWaveformRecording.event_id == event_id,
+            TrackWaveformRecording.spotify_track_id.in_(track_ids),
+            TrackWaveformRecording.status.in_(["complete", "partial", "invalidated"]),
+        )
+    ).scalars().all()
+    for row in rows:
+        out[row.spotify_track_id] = row.energy_score
     return out
 
 
@@ -726,6 +878,12 @@ def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now:
     row.track_key = None
     row.track_mode = None
     row.bpm = None
+    # D-549: the metrics belong to the OLD wave as well - cleared with it
+    row.median_dbfs = None
+    row.dynamics_db = None
+    row.silence_share = None
+    row.energy_score = None
+    row.intro_peak_db = None
     clear_history(row, now)  # D-535: the history of the OLD wave is dropped too
     row.updated_at = to_iso(now)
     db.flush()

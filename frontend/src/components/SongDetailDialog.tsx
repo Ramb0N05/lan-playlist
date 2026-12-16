@@ -105,6 +105,13 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
           median: medianDbfs(wf.rawValues),
         }
       : null;
+  // D-549: energy score - live value of the current song, else the energies map (daemon mode only)
+  const wfEnergy =
+    waveformMode === "daemon"
+      ? isCurrent
+        ? (statusData?.current?.waveform_energy ?? null)
+        : (waveforms.data?.energies?.[song.spotify_track_id ?? ""] ?? null)
+      : null;
   const playheadPct =
     isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
@@ -156,6 +163,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 tonality={key}
                 bpm={bpm}
                 dbfs={wfDbfs}
+                energy={wfEnergy}
                 badgesDesktopOnly={false}
                 // D-544: badges pulse only while the current song records in initial/full_revalidation
                 pulse={
@@ -166,6 +174,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 keyTestId="song-detail-waveform-key"
                 bpmTestId="song-detail-waveform-bpm"
                 dbTestId="song-detail-waveform-db"
+                energyTestId="song-detail-waveform-energy"
               />
               {/* D-536: complete marker in the badge style of the key/BPM badges, top left of
                   the waveform area; only at coverage == 1.0 (daemon mode) */}

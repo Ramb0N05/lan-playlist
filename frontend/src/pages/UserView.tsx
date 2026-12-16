@@ -311,6 +311,13 @@ export function UserView() {
                       median: medianDbfs(wf.rawValues),
                     }
                   : null;
+              // D-549: energy badge - live value of the current song from the status, else the energies map
+              const wfEnergy =
+                waveformMode === "daemon"
+                  ? isCurrent && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
+                    ? (status.data.current.waveform_energy ?? null)
+                    : (waveforms.data?.energies?.[s.spotify_track_id] ?? null)
+                  : null;
               return (
                 <QueueSongCard
                   key={s.id}
@@ -326,6 +333,7 @@ export function UserView() {
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false}
                   waveformDbfs={wfDbfs}
+                  waveformEnergy={wfEnergy}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation
                   waveformPulse={
                     isCurrent &&

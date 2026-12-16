@@ -425,6 +425,13 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                       median: medianDbfs(wf.rawValues),
                     }
                   : null;
+              // D-549: energy badge - live value of the current song from the status, else the energies map
+              const wfEnergy =
+                waveformMode === "daemon"
+                  ? isCurrent && s?.current && s.current.spotify_track_id === q.spotify_track_id
+                    ? (s.current.waveform_energy ?? null)
+                    : (waveforms.data?.energies?.[q.spotify_track_id] ?? null)
+                  : null;
               return (
                 <QueueSongCard
                   key={q.position}
@@ -441,6 +448,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false}
                   waveformDbfs={wfDbfs}
+                  waveformEnergy={wfEnergy}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation
                   waveformPulse={
                     isCurrent &&

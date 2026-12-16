@@ -28,6 +28,7 @@ export interface PublicStatus {
     waveform_blocks_collected?: number; // D-484: daemon mode, confirmed 100 ms blocks so far
     waveform_live?: Record<string, [number, number]>; // D-484: daemon mode, 100 ms slot -> [l, r] RMS values (0..1)
     waveform_bpm?: number | null; // D-499: daemon mode, live BPM of the current song (recorded parts so far)
+    waveform_energy?: number | null; // D-549: daemon mode, live energy score of the current song (0..100, null without data)
     waveform_key?: { key: number; mode: number } | null; // D-515: daemon mode, tonality of the current song
     waveform_record_mode?: "initial" | "full_revalidation" | "partial_refetch" | null; // D-544: daemon mode, recording mode of the current song (null outside daemon mode / without recording need)
     latency_ms?: number | null; // D-521: measured transport delay of the last heartbeat beat
