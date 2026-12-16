@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
-import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
+import { cardWaveform, useWaveforms, WAVEFORM_BLOCK_MS, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
+import { currentDbfs, medianDbfs } from "../lib/dbfs";
 import { useStatusStream } from "../hooks/liveStream";
 import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
@@ -300,6 +301,16 @@ export function UserView() {
                 status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
                   ? (status.data.current.waveform_key ?? waveforms.data?.keys?.[s.spotify_track_id] ?? null)
                   : (waveforms.data?.keys?.[s.spotify_track_id] ?? null);
+              // D-543: dBFS badge values - daemon mode with raw values only (api/off -> null -> no badge)
+              const wfDbfs =
+                waveformMode === "daemon" && wf?.rawValues
+                  ? {
+                      current: isCurrent
+                        ? currentDbfs(wf.rawValues, Math.floor(progressMs / WAVEFORM_BLOCK_MS), status.data?.current?.waveform_record_mode === "initial")
+                        : null,
+                      median: medianDbfs(wf.rawValues),
+                    }
+                  : null;
               return (
                 <QueueSongCard
                   key={s.id}
@@ -314,6 +325,7 @@ export function UserView() {
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false}
+                  waveformDbfs={wfDbfs}
                   onCoverClick={openDetailCb}
                   actions={actionsById.get(s.id)}
                   testIds={testIdsById.get(s.id) ?? { row: `my-song-item-${s.id}`, cover: `my-song-cover-${s.id}`, progress: `my-song-progress-${s.id}`, bar: "my-song-progress-bar" }}

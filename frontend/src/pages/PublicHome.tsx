@@ -14,7 +14,8 @@ import { Button, Card, formatDuration } from "../components/ui";
 import { copyText } from "../lib/clipboard";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
-import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
+import { cardWaveform, useWaveforms, WAVEFORM_BLOCK_MS, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
+import { currentDbfs, medianDbfs } from "../lib/dbfs";
 import { useStatusStream } from "../hooks/liveStream";
 import { StatsCharts, type StatsChartData } from "../components/StatsCharts";
 
@@ -413,6 +414,17 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 s?.current && s.current.spotify_track_id === q.spotify_track_id
                   ? (s.current.waveform_key ?? waveforms.data?.keys?.[q.spotify_track_id] ?? null)
                   : (waveforms.data?.keys?.[q.spotify_track_id] ?? null);
+              // D-543: dBFS badge values - daemon mode with raw values only (api/off -> null -> no badge);
+              // current song gets the playhead window value, every song the median
+              const wfDbfs =
+                waveformMode === "daemon" && wf?.rawValues
+                  ? {
+                      current: isCurrent
+                        ? currentDbfs(wf.rawValues, Math.floor(progressMs / WAVEFORM_BLOCK_MS), s?.current?.waveform_record_mode === "initial")
+                        : null,
+                      median: medianDbfs(wf.rawValues),
+                    }
+                  : null;
               return (
                 <QueueSongCard
                   key={q.position}
@@ -428,6 +440,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false}
+                  waveformDbfs={wfDbfs}
                   trailing={trailingByPos.get(q.position)}
                   testIds={testIdsByPos.get(q.position) ?? { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" }}
                 />

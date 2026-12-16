@@ -12,7 +12,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
 import { useSmoothProgress } from "../hooks/polling";
-import { cardWaveform, useWaveforms } from "../hooks/waveforms";
+import { cardWaveform, useWaveforms, WAVEFORM_BLOCK_MS } from "../hooks/waveforms";
+import { currentDbfs, medianDbfs } from "../lib/dbfs";
 import { Button, Card, formatDuration } from "./ui";
 import { WaveformDisplay } from "./WaveformDisplay";
 import { copyText } from "../lib/clipboard";
@@ -92,6 +93,18 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     : (waveforms.data?.keys?.[song.spotify_track_id ?? ""] ?? null);
   // D-536: complete marker (coverage == 1.0, daemon mode only) - a running recording shows none
   const wfComplete = waveformMode === "daemon" ? (waveforms.data?.completes?.[song.spotify_track_id ?? ""] ?? false) : false;
+  // D-543: dBFS badge values - daemon mode with raw values only (api/off -> null -> no badge);
+  // the current song gets the playhead window value (text "{current} dBFS (x̃ {median} dBFS)"),
+  // every other song only the median ("x̃ {median} dBFS")
+  const wfDbfs =
+    waveformMode === "daemon" && wf?.rawValues
+      ? {
+          current: isCurrent
+            ? currentDbfs(wf.rawValues, Math.floor(progressMs / WAVEFORM_BLOCK_MS), statusData?.current?.waveform_record_mode === "initial")
+            : null,
+          median: medianDbfs(wf.rawValues),
+        }
+      : null;
   const playheadPct =
     isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
@@ -142,7 +155,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 live={isCurrent && statusData?.current?.waveform_recording_status === "growing"}
                 tonality={key}
                 bpm={bpm}
-                dbfs={null}
+                dbfs={wfDbfs}
                 badgesDesktopOnly={false}
                 pulse={false}
                 keyTestId="song-detail-waveform-key"

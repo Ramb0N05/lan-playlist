@@ -410,6 +410,16 @@ def main() -> int:
     if _prog.returncode != 0:
         print(_prog.stderr.strip())
         raise SystemExit("progress_unit_check failed")
+    # D-543: dBFS unit check (block level, median, playhead window + clamping, initial
+    # fallback, empty input, rounding/decimal comma) via plain Node
+    _dbfs = subprocess.run(
+        ["node", str(Path(__file__).parent / "dbfs_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_dbfs.stdout.strip())
+    if _dbfs.returncode != 0:
+        print(_dbfs.stderr.strip())
+        raise SystemExit("dbfs_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})
@@ -4983,6 +4993,58 @@ def main() -> int:
                 time.sleep(0.5)
 
             check("d542-waveform-design", c_d542_waveform_design)
+
+            def _dbfs_fmt(level: float) -> str:
+                # mirror of formatDbfs (frontend/src/lib/dbfs.ts): one decimal, comma, ASCII hyphen
+                v = math.floor(20 * math.log10(level) * 10 + 0.5) / 10
+                return f"{v:.1f}".replace(".", ",")
+
+            def c_d543_dbfs_badge():
+                # D-543: dBFS badge on card + dialog (daemon mode), both text formats,
+                # right-aligned with the fixed slot gap to the key column, none in api mode
+                import math as _math
+                XT = "x̃"  # x + U+0303
+                driver.get(daemon_url)
+                time.sleep(1.2)
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-db']"):
+                    time.sleep(0.25)
+                # t2 (complete, not current): median-only format "x̃ {median} dBFS"
+                # levels 0.8 (i%7==0) / 0.2 -> 1800 blocks, median = dB(0.2)
+                t2 = text_of("queue-item-2-waveform-db")
+                assert t2 == f"{XT} {_dbfs_fmt(0.2)} dBFS", f"D-543: t2 median badge: {t2!r} want {XT} {_dbfs_fmt(0.2)} dBFS"
+                # t1 (current, growing, 80 live blocks, levels 0.3+0.05*(i%5)): "{current} dBFS (x̃ {median} dBFS)"
+                # median of the 80 blocks = dB(0.4); current depends on the reported record mode
+                mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"].get("waveform_record_mode")
+                if mode == "initial":
+                    cur_level = 0.4  # last 5 recorded blocks 75..79 -> median block 77 -> 0.4
+                else:
+                    cur_level = 0.45  # normal window [77..79] -> median 0.45 (position_ms 8000 -> block 80 clamped to 79)
+                t1 = text_of("queue-item-1-waveform-db")
+                want1 = f"{_dbfs_fmt(cur_level)} dBFS ({XT} {_dbfs_fmt(0.4)} dBFS)"
+                assert t1 == want1, f"D-543: t1 current badge: {t1!r} want {want1!r} (mode={mode})"
+                # anchor: db area right edge sits exactly WAVEFORM_BADGE_GAP_PX (2px) left of the key column
+                geo = driver.execute_script(
+                    "const db = document.querySelector(\"[data-testid='queue-item-2-waveform-db']\").getBoundingClientRect();"
+                    "const key = document.querySelector(\"[data-testid='queue-item-2-waveform-key']\").getBoundingClientRect();"
+                    "return {gap: key.left - db.right, dbRight: db.right, keyLeft: key.left};"
+                )
+                assert abs(geo["gap"] - 2) < 0.6, f"D-543: db->key gap must be the fixed 2px: {geo}"
+                # dialog of t2: same badge, median-only, always visible
+                has("cover-2").click()
+                dt = text_of("song-detail-waveform-db")
+                assert dt == f"{XT} {_dbfs_fmt(0.2)} dBFS", f"D-543: dialog db badge: {dt!r}"
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                time.sleep(0.5)
+                # api mode: no dBFS badge at all (no absolute level)
+                driver.get(BACKEND_URL)
+                time.sleep(1.5)
+                n = driver.execute_script("return document.querySelectorAll(\"[data-testid$='-waveform-db']\").length;")
+                assert n == 0, f"D-543: api mode must render no dBFS badge: {n}"
+
+            check("d543-dbfs-badge", c_d543_dbfs_badge)
         finally:
             daemon_proc.terminate()
             off_proc.terminate()
