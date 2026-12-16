@@ -120,6 +120,21 @@ ENERGY_SIL_WEIGHT = 20.0  # D-549/D-564: weight subtracted for the silence share
 DYNAMICS_DIVISOR_DB = 15.0  # D-564 (aendert D-549's 40): 10-13 dB block dynamics -> 0.67-0.87
 LOUD_FULL_SCALE_DBFS = 60.0  # D-549: loud = clamp((median_dbfs + 60)/60, 0, 1)
 
+# D-570: per-block song-feature flags (mirrors the daemon's D-569 flag names; the backend
+# never sees PCM, only these evaluated values). FEATURE_FLAGS_NONE marker: a row whose
+# feature_flags column is NULL has NO flag data (written by a daemon before this feature
+# version) and behaves unchanged; a non-NULL value (including "{}") means flag data present.
+FEATURE_FLAGS = ("zaag", "triplet_kick", "reverse_bass", "metal_wall")
+
+# D-571 (F4): energy integration from the persisted flags. tekk_share = min(1, sum of the
+# three tekk shares zaag/triplet_kick/reverse_bass over all stored blocks); the energy score
+# is adjusted by ENERGY_FEATURE_MAX_ADJUST * (2*tekk_share - 1) - monotonically rising
+# boost with growing tekk shares, monotonically falling penalty with their absence (a row
+# WITH flag data but none of the three flags is measurably penalized). Rows with
+# metal_share > 0 are exempt (neither boost nor penalty); rows without flag data (NULL)
+# are unchanged.
+ENERGY_FEATURE_MAX_ADJUST = 10.0  # D-571: max |adjust| of the energy score (points)
+
 
 def pulse_score(blocks: dict[int, list[float]], bpm: float | None) -> float | None:
     """D-564 (R5): normalized autocorrelation strength of the block-level series at
@@ -164,10 +179,15 @@ def pulse_score(blocks: dict[int, list[float]], bpm: float | None) -> float | No
     return max(0.0, min(1.0, max(ac_at(lag), ac_at(2.0 * lag))))
 
 
-def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = None) -> dict:
-    """D-549 (aendert D-564): track metrics computed EXCLUSIVELY from the raw stored
+def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = None, feature_flags: dict[int, list[str]] | None = None) -> dict:
+    """D-549 (aendert D-564, D-570/D-571): track metrics computed EXCLUSIVELY from the raw stored
     [l, r] RMS blocks (0..1 per channel, never from normalized 0..255 display values
     or api-mode buckets); bpm is the daemon-reported tempo of the recording row.
+    D-571 (F4): feature_flags = {block_idx: [flags]} of the row (None = no flag data ->
+    unchanged, altrow exemption). With flag data present: the tekk shares
+    zaag/triplet_kick/reverse_bass over all stored blocks adjust the energy score by
+    ENERGY_FEATURE_MAX_ADJUST * (2*mean_share - 1) (boost monotone in the shares, penalty
+    monotone falling with their absence); metal_share > 0 exempts the row from both.
 
     - block dBFS = 20*log10((l+r)/2); a block level <= 0 yields no dBFS value
     - a non-silent block has level >= SILENCE_FLOOR
@@ -232,6 +252,18 @@ def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = No
             # D-549/D-564 general branch: 70 loud + 30 dynamics (recalibrated divisor) - 20 silence
             dyn = max(0.0, min(1.0, ((dynamics_db or 0.0)) / DYNAMICS_DIVISOR_DB))
             energy_score = int(max(0, min(100, round(ENERGY_LOUD_WEIGHT * loud + ENERGY_DYN_WEIGHT * dyn - ENERGY_SIL_WEIGHT * sil))))
+        # D-571 (F4): feature-flag adjustment of the energy score (None = no flag data -> unchanged)
+        if feature_flags is not None and energy_score is not None:
+            n = len(blocks)
+            shares = {
+                f: (sum(1 for i in blocks if f in (feature_flags.get(i) or [])) / n if n else 0.0)
+                for f in FEATURE_FLAGS
+            }
+            if shares["metal_wall"] > 0.0:
+                pass  # metal exemption: neither boost nor penalty
+            else:
+                tekk_share = min(1.0, shares["zaag"] + shares["triplet_kick"] + shares["reverse_bass"])
+                energy_score = int(max(0, min(100, round(energy_score + ENERGY_FEATURE_MAX_ADJUST * (2.0 * tekk_share - 1.0)))))
     return {
         "median_dbfs": median_dbfs,
         "dynamics_db": dynamics_db,
@@ -242,10 +274,11 @@ def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = No
 
 
 def _apply_metrics(row: TrackWaveformRecording, blocks: dict[int, list[float]], now: datetime) -> dict:
-    """D-549 (aendert D-564): recompute the track metrics IN FULL from the stored raw
-    blocks (never incrementally) and store them on the recording row; the daemon-reported
-    row.bpm feeds the D-564 pulse/tekk term of the energy score. Returns the metrics dict."""
-    metrics = compute_track_metrics(blocks, bpm=row.bpm)
+    """D-549 (aendert D-564, D-570/D-571): recompute the track metrics IN FULL from the stored
+    raw blocks (never incrementally) and store them on the recording row; the daemon-reported
+    row.bpm feeds the D-564 pulse/tekk term and the persisted row.feature_flags (D-570, parsed)
+    feed the D-571 feature adjustment of the energy score. Returns the metrics dict."""
+    metrics = compute_track_metrics(blocks, bpm=row.bpm, feature_flags=_load_flags(row))
     row.median_dbfs = metrics["median_dbfs"]
     row.dynamics_db = metrics["dynamics_db"]
     row.silence_share = metrics["silence_share"]
@@ -386,16 +419,23 @@ def _save_blocks(row: TrackWaveformRecording, blocks: dict[int, list[float]], no
 
 
 def _load_history(row: TrackWaveformRecording) -> dict:
-    """D-535: measurement history {"blocks": {"<idx>": [[l, r], ...]}, "bpm": [..]}."""
+    """D-535 (aendert D-570): measurement history {"blocks": {"<idx>": [[l, r], ...]},
+    "bpm": [..], "flags": {"<idx>": [[flag, ...], ...]}} - the flag measurements run parallel
+    to the block-value measurements (D-570 majority merge)."""
     try:
         raw = json.loads(row.analysis_history or "{}")
     except Exception:
-        return {"blocks": {}, "bpm": []}
+        return {"blocks": {}, "bpm": [], "flags": {}}
     if not isinstance(raw, dict):
-        return {"blocks": {}, "bpm": []}
+        return {"blocks": {}, "bpm": [], "flags": {}}
     blocks = raw.get("blocks") if isinstance(raw.get("blocks"), dict) else {}
     bpm = raw.get("bpm") if isinstance(raw.get("bpm"), list) else []
-    return {"blocks": {str(k): v for k, v in blocks.items()}, "bpm": [float(v) for v in bpm]}
+    flags = raw.get("flags") if isinstance(raw.get("flags"), dict) else {}
+    return {
+        "blocks": {str(k): v for k, v in blocks.items()},
+        "bpm": [float(v) for v in bpm],
+        "flags": {str(k): v for k, v in flags.items()},
+    }
 
 
 def _save_history(row: TrackWaveformRecording, hist: dict, now: datetime) -> None:
@@ -436,6 +476,113 @@ def _maybe_clear_history_if_complete(row: TrackWaveformRecording, blocks: dict[i
     expected = expected_block_count(row.duration_ms, grid)
     if expected > 0 and _stored_in_raster(row, blocks) >= expected:
         clear_history(row, now)
+
+
+# --- D-570: per-block song-feature flags (persistence + majority merge) ---
+
+
+def _load_flags(row: TrackWaveformRecording) -> dict[int, list[str]] | None:
+    """D-570: parse row.feature_flags -> {block_idx: [flags]}. Returns None when the column
+    is NULL - the altrow marker: the row has NO flag data (written by a daemon before this
+    feature version) and behaves unchanged; a non-NULL value (incl. "{}") means flag data
+    is present (possibly no flags set)."""
+    if row.feature_flags is None:
+        return None
+    try:
+        raw = json.loads(row.feature_flags)
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[int, list[str]] = {}
+    for k, v in raw.items():
+        try:
+            idx = int(k)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(v, (list, tuple)):
+            out[idx] = sorted({str(f) for f in v if str(f) in FEATURE_FLAGS})
+        else:
+            out[idx] = []
+    return out
+
+
+def _save_flags(row: TrackWaveformRecording, flags: dict[int, list[str]], now: datetime) -> None:
+    row.feature_flags = json.dumps({str(k): sorted(set(flags[k])) for k in sorted(flags)}, separators=(",", ":"))
+    row.updated_at = to_iso(now)
+
+
+def majority_flags(measurements: list[list[str]]) -> list[str]:
+    """D-570: strict-majority merge of one block's flag measurements - a flag counts for
+    the block when it was set in MORE than half of all measurements (per flag independent);
+    a single measurement yields exactly its own flags."""
+    if not measurements:
+        return []
+    half = len(measurements) / 2.0
+    return [f for f in FEATURE_FLAGS if sum(1 for m in measurements if f in m) > half]
+
+
+def _merge_flag_measurement(row: TrackWaveformRecording, hist: dict, idx: int, flags: list[str], now: datetime) -> list[str]:
+    """D-570: append one flag measurement of a block to the history (D-535 pattern,
+    parallel to the block values) and return the strict-majority merged flag set."""
+    vals = hist["flags"].setdefault(str(int(idx)), [])
+    vals.append(sorted({str(f) for f in flags if str(f) in FEATURE_FLAGS}))
+    merged = majority_flags(vals)
+    _save_history(row, hist, now)
+    return merged
+
+
+def parse_feature_flags(flags) -> list[tuple[int, list[str]]]:
+    """D-570: parse the heartbeat's feature_flags list [[idx, [flag, ...]], ...] - malformed
+    entries dropped, unknown flag names dropped."""
+    out: list[tuple[int, list[str]]] = []
+    for entry in flags or []:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        try:
+            idx = int(entry[0])
+        except (TypeError, ValueError):
+            continue
+        vals = entry[1] if isinstance(entry[1], (list, tuple)) else [entry[1]]
+        fl = sorted({str(f) for f in vals if str(f) in FEATURE_FLAGS})
+        out.append((idx, fl))
+    return out
+
+
+def merge_feature_flags(db: Session, event_id: int, track_id: str, flags: list, now: datetime | None = None) -> int:
+    """D-570: merge the heartbeat's (block_index, [flags]) pairs into the recording row
+    (live path, initial/partial_refetch modes) - FIRST WRITE WINS per block index, exactly
+    like merge_samples: a re-delivered batch never overwrites. The first write also flips
+    the altrow marker (feature_flags NULL -> "{}" / data). Returns the highest handled
+    block index (-1 for an empty list). Recomputes the metrics (D-571 energy integration)."""
+    now = now or _now()
+    parsed = parse_feature_flags(flags)
+    if not parsed:
+        return -1
+    row = get_recording(db, event_id, track_id)
+    if row is None:
+        row = TrackWaveformRecording(
+            event_id=event_id, spotify_track_id=track_id, seconds="{}", duration_ms=0,
+            status="growing", block_ms=BLOCK_MS, created_at=to_iso(now), updated_at=to_iso(now),
+        )
+        db.add(row)
+    stored = _load_flags(row)
+    if stored is None:
+        stored = {}
+        row.feature_flags = "{}"  # D-570: marker flips from "no flag data" to "flag data present"
+    ack = -1
+    changed = False
+    for idx, fl in parsed:
+        ack = max(ack, idx)
+        if idx not in stored:  # first write wins (dedup of re-delivered batches)
+            stored[idx] = fl
+            changed = True
+    if changed:
+        _save_flags(row, stored, now)
+    blocks = _load_blocks(row)
+    _apply_metrics(row, blocks, now)  # D-549/D-571: full recompute incl. the flag adjustment
+    db.flush()
+    return ack
 
 
 def _ensure_block_grid(row: TrackWaveformRecording) -> dict[int, list[float]]:
@@ -698,7 +845,8 @@ def _has_noise_trigger(affected: set[int]) -> bool:
 
 
 def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list, now: datetime | None = None,
-                       final_analysis: dict | None = None, baseline: dict | None = None) -> bool:
+                       final_analysis: dict | None = None, baseline: dict | None = None,
+                       feature_flags: list | None = None) -> bool:
     """D-497/D-535/D-548 (aendert D-560/D-563) full_revalidation play end. Every delivered
     value of an already stored block is MERGED via the per-block measurement history
     (D-548: 2nd measurement -> mean of stored+new, 3rd and later -> median over all
@@ -717,6 +865,11 @@ def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list,
        revalidation_pending = 0. A failed BPM condition never sets pending itself.
     3. otherwise the unchanged raster rule: pending = 1 exactly when raster indices are
        still missing after the play.
+    D-570: feature_flags (the play's deduped (idx, [flags]) pairs) are merged with the same
+    per-block measurement history (parallel to the block values, hist["flags"]): a stored
+    block's new measurement is appended and the stored flag set takes the strict-majority
+    merged result; a previously missing block takes the measurement directly (one
+    measurement -> its own flags).
     Returns the pending flag and persists it."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
@@ -725,6 +878,7 @@ def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list,
     blocks = _ensure_block_grid(row)
     hist = _load_history(row)
     parsed = parse_samples(samples)
+    parsed_flags = parse_feature_flags(feature_flags)
     # D-563 (R4): noise gate on the raw test material BEFORE any mean/median merge
     affected = _noise_affected_indices(blocks, parsed)
     noise_hit = _has_noise_trigger(affected)
@@ -735,6 +889,7 @@ def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list,
         discard_blocks(db, event_id, track_id, sorted(affected), now)
         blocks = _load_blocks(row)
         hist = _load_history(row)
+        flags_now = _load_flags(row) or {}
         for idx, pair in parsed:
             if idx in affected:
                 continue  # D-563: affected blocks are not merged into the history
@@ -744,11 +899,23 @@ def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list,
                 blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
             else:
                 blocks[idx] = pair
+        for idx, fl in parsed_flags:
+            if idx in affected:
+                continue  # D-563/D-570: discarded blocks take no flag measurement either
+            if idx in blocks:
+                if str(idx) not in hist["flags"]:
+                    hist["flags"][str(idx)] = [list(flags_now.get(idx, []))]  # seed with the stored flags
+                flags_now[idx] = _merge_flag_measurement(row, hist, idx, fl, now)
+            else:
+                flags_now[idx] = fl
+        if flags_now or row.feature_flags is not None:
+            _save_flags(row, flags_now, now)
         # D-563: pending exclusively from the D-562 gate after the discard
         pending = coverage_of(row, blocks) < min_coverage_gate(row.duration_ms)
         if pending:
             row.noise_pending_count = noise_count + 1
     else:
+        flags_now = _load_flags(row) or {}
         for idx, pair in parsed:
             if idx in blocks:
                 if str(idx) not in hist["blocks"]:
@@ -756,6 +923,15 @@ def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list,
                 blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
             else:
                 blocks[idx] = pair  # first measurement of a previously missing block
+        for idx, fl in parsed_flags:
+            if idx in blocks:
+                if str(idx) not in hist["flags"]:
+                    hist["flags"][str(idx)] = [list(flags_now.get(idx, []))]  # seed with the stored flags
+                flags_now[idx] = _merge_flag_measurement(row, hist, idx, fl, now)
+            else:
+                flags_now[idx] = fl  # first measurement of a previously missing block
+        if flags_now or row.feature_flags is not None:
+            _save_flags(row, flags_now, now)
         # D-560 (R1): clear condition -> pending = 0; otherwise the raster rule
         clear = False
         if final_analysis is not None and baseline is not None:
@@ -824,6 +1000,20 @@ def discard_blocks(db: Session, event_id: int, track_id: str, indices, now: date
             for k in dropped:
                 del hist["blocks"][k]
             _save_history(row, hist, now)
+        # D-563/D-570: the flag history AND the stored flags of discarded indices go too
+        hist = _load_history(row)
+        dropped_flags = [str(i) for i in drop if str(i) in hist["flags"]]
+        stored_flags = _load_flags(row)
+        if stored_flags is not None:
+            removed = [i for i in drop if i in stored_flags]
+            if removed or dropped_flags:
+                for i in removed:
+                    del stored_flags[i]
+                _save_flags(row, stored_flags, now)
+        if dropped_flags:
+            for k in dropped_flags:
+                del hist["flags"][k]
+            _save_history(row, hist, now)
         db.flush()
     return n
 
@@ -850,11 +1040,13 @@ def recording_values(row: TrackWaveformRecording) -> list[list[float] | None]:
 def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
     """Stateless live read for /api/public/status: collected blocks plus the
     100 ms-normalized stereo values of the current (possibly still growing)
-    recording."""
+    recording. D-570: "flags" carries the per-block feature flags ({str(idx): [flags]}),
+    None when the row has no flag data (altrow marker)."""
     row = get_recording(db, event_id, track_id)
     if row is None:
-        return {"status": None, "blocks_collected": 0, "values": {}, "bpm": None, "energy": None}
+        return {"status": None, "blocks_collected": 0, "values": {}, "bpm": None, "energy": None, "flags": None}
     values = recording_values(row)
+    flags = _load_flags(row)
     return {
         "status": row.status,
         "blocks_collected": len(values),
@@ -862,6 +1054,7 @@ def live_waveform(db: Session, event_id: int, track_id: str) -> dict:
         # D-499/D-519: live BPM - the daemon-reported value of the recording (None until estimable)
         "bpm": row.bpm,
         "energy": row.energy_score,  # D-549: live energy score of the recording (None without data)
+        "flags": {str(k): v for k, v in flags.items()} if flags is not None else None,  # D-570
     }
 
 
@@ -1043,6 +1236,26 @@ def recordings_complete(db: Session, event_id: int, track_ids: list[str]) -> dic
     return out
 
 
+def recordings_flags(db: Session, event_id: int, track_ids: list[str]) -> dict[str, dict[str, list[str]] | None]:
+    """D-570: {str(block_idx): [flags]} per finished (complete|partial|invalidated) recording
+    of the active event; None per track when the row has NO flag data (altrow marker NULL -
+    the row behaves unchanged and is never feature-adjusted). Served by the waveforms endpoint."""
+    out: dict[str, dict[str, list[str]] | None] = {}
+    if not track_ids:
+        return out
+    rows = db.execute(
+        select(TrackWaveformRecording).where(
+            TrackWaveformRecording.event_id == event_id,
+            TrackWaveformRecording.spotify_track_id.in_(track_ids),
+            TrackWaveformRecording.status.in_(["complete", "partial", "invalidated"]),
+        )
+    ).scalars().all()
+    for row in rows:
+        flags = _load_flags(row)
+        out[row.spotify_track_id] = {str(k): v for k, v in flags.items()} if flags is not None else None
+    return out
+
+
 def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[list[float] | None]]:
     """Complete read path for mode "daemon": 100 ms-normalized stereo values
     (None-padded up to the highest recorded block, D-481) for every track with a
@@ -1088,6 +1301,9 @@ def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now:
     row.track_key = None
     row.track_mode = None
     row.bpm = None
+    # D-570: the feature flags belong to the OLD wave as well - cleared back to the
+    # "no flag data" marker (NULL); the new recording's flags flip it again on first write
+    row.feature_flags = None
     # D-549: the metrics belong to the OLD wave as well - cleared with it
     row.median_dbfs = None
     row.dynamics_db = None

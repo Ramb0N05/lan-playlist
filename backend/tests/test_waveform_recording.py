@@ -732,7 +732,7 @@ def test_d497_apply_revalidation_corrects_small_deviation(db, event, song):
     assert row.revalidation_pending == 0
     assert wr.recording_values(row)[0] == [0.55, 0.525]  # mean of [0.5, 0.5] and [0.6, 0.55]
     # coverage is 1.0 -> the history is dropped again (D-535)
-    assert wr._load_history(row) == {"blocks": {}, "bpm": []}
+    assert wr._load_history(row) == {"blocks": {}, "bpm": [], "flags": {}}
 
 
 def test_d548_apply_revalidation_merges_large_deviation_and_flags_only_missing_raster(db, event, song):
@@ -749,7 +749,7 @@ def test_d548_apply_revalidation_merges_large_deviation_and_flags_only_missing_r
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row.revalidation_pending == 0
     assert wr.recording_values(row)[50] == [0.75, 0.25]  # mean of [0.5,0.5] and [1.0,0.0]
-    assert wr._load_history(row) == {"blocks": {}, "bpm": []}  # cleared at coverage 1.0
+    assert wr._load_history(row) == {"blocks": {}, "bpm": [], "flags": {}}  # cleared at coverage 1.0
     # missing blocks after the play -> pending even without any deviation
     wr.merge_samples(db, event.id, "trk-rec2", 10000, [[i, [0.5, 0.5]] for i in range(50)])
     db.commit()
@@ -1961,7 +1961,7 @@ def test_d535_history_cleared_on_complete_reset_and_discard(db, event, song):
     # merge the last missing block -> coverage 1.0 -> history dropped
     wr.merge_samples(db, event.id, "trk-rec", 10000, [[99, [0.5, 0.5]]])
     db.commit()
-    assert wr._load_history(wr.get_recording(db, event.id, "trk-rec")) == {"blocks": {}, "bpm": []}
+    assert wr._load_history(wr.get_recording(db, event.id, "trk-rec")) == {"blocks": {}, "bpm": [], "flags": {}}
     # discard removes the index from the history as well
     wr.merge_samples(db, event.id, "trk-rec", 10000, [])  # keep row
     row = wr.get_recording(db, event.id, "trk-rec")
@@ -1976,7 +1976,7 @@ def test_d535_history_cleared_on_complete_reset_and_discard(db, event, song):
     db.commit()
     assert wr.reset_recording_for_rerecord(db, event.id, "trk-rec") is True
     db.commit()
-    assert wr._load_history(wr.get_recording(db, event.id, "trk-rec")) == {"blocks": {}, "bpm": []}
+    assert wr._load_history(wr.get_recording(db, event.id, "trk-rec")) == {"blocks": {}, "bpm": [], "flags": {}}
 
 
 # --- D-545: the previous track's pending end blocks ride with the change beat ---
@@ -2021,7 +2021,7 @@ def test_d545_prev_samples_merged_into_prev_row_before_finalize(db, event, song,
     values = wr.recording_values(row)
     assert len(values) == 100  # block 150 did NOT extend the stored wave
     assert values[99] == [0.5, 0.5]
-    assert wr._load_history(row) == {"blocks": {}, "bpm": []}  # cleared at coverage 1.0
+    assert wr._load_history(row) == {"blocks": {}, "bpm": [], "flags": {}}  # cleared at coverage 1.0
     assert wr.get_recording(db, event.id, "trk-other") is None  # new track's row untouched
     assert not [d for e, d in events if e == "blocks"], "no SSE blocks delta for prev samples"
     device_routes._wf_sessions.clear()
@@ -2207,7 +2207,7 @@ def test_d548_block_median_convergence_without_pending(db, event, song):
     row = wr.get_recording(db, event.id, "trk-rec2")
     assert row.revalidation_pending == 0
     assert wr.is_complete(row)
-    assert wr._load_history(row) == {"blocks": {}, "bpm": []}
+    assert wr._load_history(row) == {"blocks": {}, "bpm": [], "flags": {}}
 
 
 # --- D-562 (R3): duration-dependent coverage gate ---
@@ -2668,3 +2668,181 @@ async def test_d567_heartbeat_waveform_merge_parallel_to_sync(file_db, monkeypat
     block_events = [p for k, p in published if k == "blocks"]
     assert block_events, "SSE blocks delta must be published"
     assert any(ev.get("blocks_collected") == 4 for ev in block_events), block_events
+
+
+
+# --- D-570: per-block feature flags - persistence, majority merge, altrow marker ---
+
+
+def _fblocks(levels, start=0):
+    return [[i, [lv, lv]] for i, lv in enumerate(levels, start=start)]
+
+
+def _beat_flags(playback, samples=None, flags=None):
+    payload = _beat(playback, samples=samples)
+    if flags is not None:
+        payload["feature_flags"] = flags
+    return payload
+
+
+def test_d570_merge_feature_flags_first_write_wins_and_marker(db, event, song, monkeypatch):
+    """D-570: live merge - first write wins per block, the altrow marker flips from NULL
+    (no flag data) to a JSON object on the first flag batch; a re-delivered batch does not
+    overwrite."""
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, _fblocks([0.5] * 20))
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.feature_flags is None  # altrow marker before any flag batch
+    ack = wr.merge_feature_flags(db, event.id, "trk-rec", [[3, ["zaag"]], [5, ["metal_wall", "zaag"]]])
+    db.commit()
+    assert ack == 5
+    flags = wr._load_flags(wr.get_recording(db, event.id, "trk-rec"))
+    assert flags == {3: ["zaag"], 5: ["metal_wall", "zaag"]}
+    # re-delivery (lost ack) must not overwrite
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[3, ["triplet_kick"]], [7, ["reverse_bass"]]])
+    db.commit()
+    flags = wr._load_flags(wr.get_recording(db, event.id, "trk-rec"))
+    assert flags[3] == ["zaag"] and flags[7] == ["reverse_bass"]
+    # unknown flag names are dropped
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[9, ["zaag", "genre_metal"]]])
+    db.commit()
+    assert wr._load_flags(wr.get_recording(db, event.id, "trk-rec"))[9] == ["zaag"]
+
+
+def test_d570_majority_flags_strict_majority():
+    """D-570: a flag counts when set in MORE than half of all measurements (per flag
+    independent); exactly 50 percent is NO majority; a single measurement yields its flags."""
+    assert wr.majority_flags([["zaag"]]) == ["zaag"]
+    assert wr.majority_flags([["zaag"], []]) == []  # 1/2 is not > 1/2
+    assert wr.majority_flags([["zaag"], ["zaag"], []]) == ["zaag"]  # 2/3 > 1/2
+    assert wr.majority_flags([["zaag"], ["triplet_kick"], ["zaag", "triplet_kick"]]) == ["zaag", "triplet_kick"]  # 2/3 each
+    assert wr.majority_flags([["zaag"], ["triplet_kick"]]) == []  # 1/2 each
+    assert wr.majority_flags([]) == []
+
+
+def test_d570_revalidation_merges_flags_with_majority(db, event, song, monkeypatch):
+    """D-570: a full_revalidation play appends flag measurements to the per-block history
+    (parallel to the block values, seeded with the stored flags); the stored flag set takes
+    the strict-majority merged result."""
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, _fblocks([0.5] * 20))
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[i, ["zaag"]] for i in range(10)] + [[i, []] for i in range(10, 20)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    row.revalidation_pending = 1
+    db.commit()
+    # revalidation play: blocks 0..9 now measured WITHOUT zaag (stored [zaag] + new [] -> 1/2 -> no
+    # majority); blocks 10..19 measured WITH zaag (stored [] + new [zaag] -> 1/2 -> no majority);
+    # block 5 measured zaag again -> [zaag], [], [zaag] -> 2/3 -> zaag
+    wr.apply_revalidation(
+        db, event.id, "trk-rec", _fblocks([0.5] * 20),
+        feature_flags=[[i, []] for i in range(10)] + [[i, ["zaag"]] for i in range(10, 20)] + [[5, ["zaag"]]],
+    )
+    db.commit()
+    flags = wr._load_flags(wr.get_recording(db, event.id, "trk-rec"))
+    assert flags[0] == []  # stored [zaag] + new [] -> 1/2 -> no majority
+    assert flags[5] == ["zaag"]  # [zaag], [], [zaag] -> 2/3 -> zaag
+    assert flags[10] == []  # stored [] + new [zaag] -> 1/2 -> no majority
+    hist = wr._load_history(wr.get_recording(db, event.id, "trk-rec"))
+    assert len(hist["flags"]["5"]) == 3  # seeded with stored + 2 measurements
+
+
+def test_d570_discard_blocks_removes_flags_and_history(db, event, song):
+    """D-570: discard_blocks removes the stored flags AND the flag history of the
+    discarded indices (D-563 noise gate)."""
+    wr.merge_samples(db, event.id, "trk-rec", 10000, _fblocks([0.5] * 10))
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[i, ["zaag"]] for i in range(10)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    row.revalidation_pending = 1
+    db.commit()
+    wr.apply_revalidation(db, event.id, "trk-rec", _fblocks([0.5] * 10), feature_flags=[[i, ["zaag"]] for i in range(10)])
+    db.commit()
+    assert wr.discard_blocks(db, event.id, "trk-rec", [2, 3, 4]) == 3
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    flags = wr._load_flags(row)
+    assert 2 not in flags and 3 not in flags and 4 not in flags and flags[5] == ["zaag"]
+    hist = wr._load_history(row)
+    assert "2" not in hist["flags"] and "5" in hist["flags"]
+
+
+def test_d570_reset_rerecord_clears_flags_to_marker(db, event, song):
+    """D-570: reset_recording_for_rerecord clears the flags of the old wave back to the
+    NULL marker (no flag data); the next flag batch flips it again."""
+    wr.merge_samples(db, event.id, "trk-rec", 10000, _fblocks([0.5] * 10))
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[0, ["zaag"]]])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    row.status = "invalidated"
+    db.commit()
+    assert wr.reset_recording_for_rerecord(db, event.id, "trk-rec") is True
+    db.commit()
+    assert wr.get_recording(db, event.id, "trk-rec").feature_flags is None
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[0, ["metal_wall"]]])
+    db.commit()
+    assert wr._load_flags(wr.get_recording(db, event.id, "trk-rec")) == {0: ["metal_wall"]}
+
+
+def test_d570_recordings_flags_and_live_waveform(db, event, song, monkeypatch):
+    """D-570: recordings_flags serves {str(idx): [flags]} per finished row, None for a row
+    without flag data (altrow exemption); live_waveform carries the flags key."""
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, _fblocks([0.5] * 10))
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[2, ["zaag"]]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    wr.merge_samples(db, event.id, "trk-old", 10000, _fblocks([0.4] * 10))
+    wr.finalize_recording(db, event.id, "trk-old", 10000)
+    db.commit()
+    flags = wr.recordings_flags(db, event.id, ["trk-rec", "trk-old"])
+    assert flags["trk-rec"] == {"2": ["zaag"]}
+    assert flags["trk-old"] is None  # altrow: no flag data
+    live = wr.live_waveform(db, event.id, "trk-rec")
+    assert live["flags"] == {"2": ["zaag"]}
+    assert wr.live_waveform(db, event.id, "trk-old")["flags"] is None
+    assert wr.live_waveform(db, event.id, "nope")["flags"] is None
+
+
+def test_d570_heartbeat_carries_feature_flags_into_row_and_sse_delta(db, event, song, device, monkeypatch):
+    """D-570: a heartbeat with feature_flags stores them on the row (first write wins) and
+    publishes them in the SSE blocks delta; a heartbeat WITHOUT the field (old daemon)
+    leaves a fresh row's marker at NULL."""
+    _daemon_mode(monkeypatch)
+    from app.services import live as live_hub
+    from app.routes import device as device_routes
+
+    published = []
+    monkeypatch.setattr(live_hub, "publish", lambda kind, payload: published.append((kind, payload)))
+    device_routes.heartbeat(_beat_flags(PLAYING, samples=[[0, [0.5, 0.5]]], flags=[[0, ["zaag"]], [1, ["triplet_kick"]]]), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr._load_flags(row) == {0: ["zaag"], 1: ["triplet_kick"]}
+    deltas = [p for k, p in published if k == "blocks"]
+    assert deltas and deltas[0].get("feature_flags") == [[0, ["zaag"]], [1, ["triplet_kick"]]]
+    # old daemon: no feature_flags field -> the fresh row of the other song keeps NULL
+    other = Song(event_id=event.id, spotify_track_id="trk-old", title="Anderer", artist="Andere",
+                 duration_ms=10000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    published.clear()
+    device_routes.heartbeat(_beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100}, samples=[[0, [0.4, 0.4]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert wr.get_recording(db, event.id, "trk-old").feature_flags is None
+    deltas = [p for k, p in published if k == "blocks"]
+    assert all("feature_flags" not in d for d in deltas)
+
+
+def test_d570_waveforms_endpoint_serves_flags_map(db, event, song, monkeypatch):
+    """D-570: /api/public/waveforms carries the flags map in daemon mode (None per track
+    without flag data), empty in api mode."""
+    _daemon_mode(monkeypatch)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, _fblocks([0.5] * 10))
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[4, ["reverse_bass"]]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    out = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert out["flags"]["trk-rec"] == {"4": ["reverse_bass"]}
+    _api_mode(monkeypatch)
+    out = public_routes.public_waveforms(ids="trk-rec", db=db)
+    assert out["flags"] == {}

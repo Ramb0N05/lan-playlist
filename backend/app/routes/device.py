@@ -88,6 +88,7 @@ def _end_wf_play(db: Session, event_id: int, track_id: str, duration_ms: int, fi
             waveform_recording.apply_revalidation(
                 db, event_id, track_id, sess.get("samples", []),
                 final_analysis=final_analysis, baseline=sess.get("baseline"),
+                feature_flags=sess.get("flags", []),  # D-570: majority merge at play end
             )
         waveform_recording.bump_recording_plays(db, event_id, track_id)
     waveform_recording.finalize_recording(db, event_id, track_id, duration_ms)
@@ -133,6 +134,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
         waveform_samples_prev = wf["waveform_samples_prev"]
         hb_final_analysis = wf["final_analysis"]
         hb_track_key, hb_track_mode, hb_bpm = wf["track_key"], wf["track_mode"], wf["bpm"]
+        feature_flags = wf.get("feature_flags")  # D-570: evaluated per-block flags (absent for old daemons)
         song_changed = wf["song_changed"]
         if isinstance(waveform_samples_prev, list) and waveform_samples_prev and prev_playback.get("title"):
             # D-545: the previous track's pending end blocks (waveform_samples_prev) are
@@ -225,6 +227,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     "new": set(),
                     "levels": {},
                     "samples": [],
+                    "flags": {},  # D-570: deduped (idx, [flags]) pairs of this play for the revalidation majority merge
                     "frontier": 0,
                     "baseline": {
                         "track_key": wf_row.track_key if wf_row is not None else None,
@@ -244,6 +247,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     "new": set(),
                     "levels": {},
                     "samples": [],
+                    "flags": {},  # D-570: deduped (idx, [flags]) pairs of this play for the revalidation majority merge
                     "frontier": 0,
                     "baseline": {
                         "track_key": wf_row.track_key if wf_row is not None else None,
@@ -270,6 +274,23 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                 waveform_recording.merge_samples(s, wf_event_id, wf_track, wf_duration, waveform_samples)
                 if sess is not None:
                     delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
+            if isinstance(feature_flags, list) and feature_flags:
+                # D-570: live per-block feature flags - deduped into the session (first write
+                # wins per block index within the play, used by the full_revalidation majority
+                # merge at play end), merged into the row (first write wins) and published with
+                # the SSE blocks delta so live waves render the flags
+                sess = _wf_sessions.get((wf_event_id, wf_track))
+                if sess is not None:
+                    for idx, fl in waveform_recording.parse_feature_flags(feature_flags):
+                        if idx not in sess["flags"]:
+                            sess["flags"][idx] = fl
+                waveform_recording.merge_feature_flags(s, wf_event_id, wf_track, feature_flags)
+                if delta is None:
+                    delta = {
+                        "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                        "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                    }
+                delta["feature_flags"] = feature_flags
             if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
                 sess = _wf_sessions.get((wf_event_id, wf_track))
                 sess_mode = sess.get("mode") if sess is not None else wf_mode
@@ -293,6 +314,8 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                         "track_mode": hb_track_mode,
                         "bpm": hb_bpm,
                     }
+                if delta is not None and isinstance(feature_flags, list) and feature_flags:
+                    delta["feature_flags"] = feature_flags  # D-570: keep the flags in the delta
             if song_changed or not new_playback.get("playing"):
                 prev_song = None
                 if prev_playback.get("title"):
@@ -405,6 +428,9 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     hb_track_key = payload.pop("track_key", None)
     hb_track_mode = payload.pop("track_mode", None)
     hb_bpm = payload.pop("bpm", None)
+    # D-570: the daemon transports ONLY the evaluated per-block feature flags
+    # (block_index, [flag, ...]) - popped like the samples, stored on the recording row
+    hb_feature_flags = payload.pop("feature_flags", None)
     # D-521: latency measurement fields (position observation timestamp + previous beat's
     # RTT/clock offset) - popped like the samples, used for the per-beat transport delay
     hb_position_ts = payload.pop("position_ts", None)
@@ -514,6 +540,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 "track_key": hb_track_key,
                 "track_mode": hb_track_mode,
                 "bpm": hb_bpm,
+                "feature_flags": hb_feature_flags,  # D-570: evaluated per-block flags
                 "song_changed": song_changed,
             }
             from ..scheduler import jobs as jobs_mod
