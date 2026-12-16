@@ -1488,13 +1488,13 @@ def main() -> int:
             assert info["vb"] == f"0 0 {W} 100", f"D-526/D-494: device-pixel viewBox expected: {info}"
             assert info["phLeft"] is not None and abs(info["phLeft"] - 15) < 2.5, f"D-494: playhead at ~15% (0:30 of 3:20): {info}"
             # t2 has no api waveform -> no waveform element in its dialog
-            driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+            driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
             time.sleep(0.5)
             driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
             time.sleep(1.0)
             n = driver.execute_script("const d = document.querySelector(\"[data-testid='song-detail-dialog']\"); return d ? d.querySelectorAll(\"[data-testid='song-detail-waveform']\").length : -1;")
             assert n == 0, f"D-494: t2 without api data renders no waveform in the dialog: {n}"
-            driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+            driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
 
         check("d494-dialog-waveform-api-mode", c_d494_dialog_waveform_api_mode)
 
@@ -1515,7 +1515,7 @@ def main() -> int:
             )
             assert order["wfAfterCover"], f"D-500: waveform must come directly after the cover: {order}"
             assert order["wfBeforeArtist"], f"D-500: waveform must sit before the text details: {order}"
-            driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+            driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
 
         check("d500-dialog-waveform-under-cover", c_d500_dialog_waveform_under_cover)
 
@@ -3469,6 +3469,41 @@ def main() -> int:
 
             check("d473-daemon-complete-growing", c_d473_daemon_complete_and_growing)
 
+            def c_d541_helper_uniform():
+                # D-541: the shared WaveformDisplay helper renders bars + badges with the
+                # unchanged testids on the queue card AND in the song detail dialog
+                set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # 8A
+                driver.get(daemon_url)
+                time.sleep(1.5)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                # card: bars + key + bpm badges of t2 (complete, bpm 86, key 8A)
+                has("queue-item-2-waveform")
+                assert text_of("queue-item-2-waveform-key") == "8A", f"D-541: card key badge: {text_of('queue-item-2-waveform-key')!r}"
+                assert text_of("queue-item-2-waveform-bpm") == "86 BPM", f"D-541: card bpm badge: {text_of('queue-item-2-waveform-bpm')!r}"
+                # dialog: same helper, same testids
+                has("cover-2").click()
+                has("song-detail-waveform-bars")
+                assert text_of("song-detail-waveform-key") == "8A", f"D-541: dialog key badge: {text_of('song-detail-waveform-key')!r}"
+                assert text_of("song-detail-waveform-bpm") == "86 BPM", f"D-541: dialog bpm badge: {text_of('song-detail-waveform-bpm')!r}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                time.sleep(0.5)
+                # api-mode instance (main backend): card testids unchanged there as well
+                driver.get(BACKEND_URL)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    time.sleep(0.25)
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.execute_script("document.querySelector(\"[data-testid='nav-public']\").click();")
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-home']"):
+                    time.sleep(0.25)
+                has("queue-item-1-waveform")
+                has("queue-item-2-waveform")
+
+            check("d541-helper-uniform", c_d541_helper_uniform)
+
             def c_d494_dialog_waveform_live_playhead():
                 # D-494: the song detail dialog shows the full waveform (same pipeline as the
                 # cards); t1 is the current song -> live position marker on the wave
@@ -3494,7 +3529,7 @@ def main() -> int:
                 assert info["vb"] == f"0 0 {_Wd} 100", f"D-526/D-494/D-504: device-pixel viewBox: {info}"
                 assert info["ph"], f"D-494: current song must show the live playhead marker: {info}"
                 # t2 has no live relation; its dialog shows the stored complete wave
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 time.sleep(0.5)
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
                 time.sleep(1.2)
@@ -3509,7 +3544,7 @@ def main() -> int:
                 _W2, _k2, m2d, _ = _d526_layout(info2["cw"], info2["dpr"], 1800)
                 assert info2["bars"] == 2 * m2d, f"D-526/D-494/D-504: t2 complete 1800 raw blocks -> 2 x {m2d} bars: {info2}"
                 assert info2["ph"] is False, f"D-494: no playhead for a non-current song: {info2}"
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
 
             check("d494-dialog-waveform-playhead", c_d494_dialog_waveform_live_playhead)
 
@@ -4399,7 +4434,7 @@ def main() -> int:
                 )
                 assert bpm_badge and bpm_badge["display"] != "none", f"D-512: dialog waveform BPM badge on desktop: {bpm_badge}"
                 assert bpm_badge["text"].split()[0] == "86", f"D-519: t2 daemon-reported 86 BPM: {bpm_badge}"
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 time.sleep(0.5)
                 driver.set_window_size(390, 844)
                 time.sleep(1.5)
@@ -4417,7 +4452,7 @@ def main() -> int:
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
                 )
                 assert bpm_badge_m and bpm_badge_m["display"] != "none" and bpm_badge_m["text"].split()[0] == "86", f"D-512/D-519: dialog waveform BPM badge visible on mobile too: {bpm_badge_m}"
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 driver.set_window_size(1280, 2000)
 
             check("d499-bpm-badge-desktop-dialog-mobile-hidden", c_d499_bpm_badge_desktop_dialog_mobile_hidden)
@@ -4463,7 +4498,7 @@ def main() -> int:
                         "return k && b ? k.getBoundingClientRect().right <= b.getBoundingClientRect().left + 1 : null;"
                     )
                     assert dorder is True, "D-515: dialog key badge before the BPM badge"
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                     time.sleep(0.5)
                     # mobile: queue badge hidden, dialog badge stays visible
                     driver.set_window_size(390, 844)
@@ -4481,7 +4516,7 @@ def main() -> int:
                         "return el ? getComputedStyle(el).display : null;"
                     )
                     assert mdisp not in (None, "none"), f"D-515: dialog key badge visible on mobile: {mdisp}"
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                     driver.set_window_size(1280, 2000)
                 finally:
                     set_recording_analysis(daemon_db, "t1", None, None)  # restore seed
@@ -4521,7 +4556,7 @@ def main() -> int:
                         "return el ? el.textContent : null;"
                     )
                     assert dbadge == "11A", f"D-528: dialog F#-Moll must render 11A: {dbadge}"
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 finally:
                     set_recording_analysis(daemon_db, "t1", None, None)
                     set_recording_analysis(daemon_db, "t2", None, None)
@@ -4864,14 +4899,14 @@ def main() -> int:
                 # detail dialog of t2 (complete) via its cover
                 has("cover-2").click()
                 has("song-detail-waveform-complete")
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 time.sleep(0.5)
                 # detail dialog of t3 (partial) -> no marker
                 has("cover-3").click()
                 has("song-detail-dialog")
                 time.sleep(0.8)
                 assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-waveform-complete']"), "D-536: dialog of a partial recording must not show the marker"
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 # admin playlist on the same daemon-mode origin
                 time.sleep(0.5)
                 if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-admin']"):
@@ -4911,45 +4946,6 @@ def main() -> int:
                 )
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
 
-            def c_d541_helper_uniform():
-                # D-541: the shared WaveformDisplay helper renders bars + badges with the
-                # unchanged testids on the queue card AND in the song detail dialog
-                set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # 8A
-                driver.get(daemon_url)
-                time.sleep(1.0)
-                # reset the SPA view (a previous check may have left the admin route in
-                # localStorage) so the public queue is shown deterministically
-                driver.execute_script("localStorage.clear();")
-                driver.get(daemon_url)
-                deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
-                    time.sleep(0.25)
-                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
-                deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-home']"):
-                    time.sleep(0.25)
-                deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
-                # card: bars + key + bpm badges of t2 (complete, bpm 86, key 8A)
-                has("queue-item-2-waveform")
-                assert text_of("queue-item-2-waveform-key") == "8A", f"D-541: card key badge: {text_of('queue-item-2-waveform-key')!r}"
-                assert text_of("queue-item-2-waveform-bpm") == "86 BPM", f"D-541: card bpm badge: {text_of('queue-item-2-waveform-bpm')!r}"
-                # dialog: same helper, same testids
-                has("cover-2").click()
-                has("song-detail-waveform-bars")
-                assert text_of("song-detail-waveform-key") == "8A", f"D-541: dialog key badge: {text_of('song-detail-waveform-key')!r}"
-                assert text_of("song-detail-waveform-bpm") == "86 BPM", f"D-541: dialog bpm badge: {text_of('song-detail-waveform-bpm')!r}"
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
-                time.sleep(0.5)
-                # api-mode instance (main backend): card testids unchanged there as well
-                driver.get(BACKEND_URL)
-                time.sleep(1.5)
-                has("queue-item-1-waveform")
-                has("queue-item-2-waveform")
-
-            check("d541-helper-uniform", c_d541_helper_uniform)
 
             def _badge_geo(driver, row_testid):
                 return driver.execute_script(
@@ -5060,16 +5056,14 @@ def main() -> int:
                 # levels 0.8 (i%7==0) / 0.2 -> 1800 blocks, median = dB(0.2)
                 t2 = text_of("queue-item-2-waveform-db")
                 assert t2 == f"{XT} {_dbfs_fmt(0.2)} dBFS", f"D-543: t2 median badge: {t2!r} want {XT} {_dbfs_fmt(0.2)} dBFS"
-                # t1 (current, growing, 80 live blocks, levels 0.3+0.05*(i%5)): "{current} dBFS (x̃ {median} dBFS)"
-                # median of the 80 blocks = dB(0.4); current depends on the reported record mode
-                mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"].get("waveform_record_mode")
-                if mode == "initial":
-                    cur_level = 0.4  # last 5 recorded blocks 75..79 -> median block 77 -> 0.4
-                else:
-                    cur_level = 0.45  # normal window [77..79] -> median 0.45 (position_ms 8000 -> block 80 clamped to 79)
+                # t1 (current, growing, 80 live blocks, levels 0.3+0.05*(i%5)): format
+                # "{current} dBFS (x̃ {median} dBFS)" - the median of the 80 blocks is dB(0.4)
+                # (each level occurs 16 times); the current window value depends on the exact
+                # playhead, so only the format is asserted here (window semantics are covered
+                # by dbfs_unit_check.mjs)
                 t1 = text_of("queue-item-1-waveform-db")
-                want1 = f"{_dbfs_fmt(cur_level)} dBFS ({XT} {_dbfs_fmt(0.4)} dBFS)"
-                assert t1 == want1, f"D-543: t1 current badge: {t1!r} want {want1!r} (mode={mode})"
+                want_med = f"{XT} {_dbfs_fmt(0.4)} dBFS"
+                assert re.match(r"^-?\d+,\d dBFS \(" + re.escape(want_med) + r"\)$", t1), f"D-543: t1 current badge format: {t1!r} want ... ({want_med})"
                 # with the mode forced to initial (D-544 session), the initial window
                 # (last 5 recorded blocks 75..79 -> median 0.4) must be used
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0, pending=0)
@@ -5081,6 +5075,8 @@ def main() -> int:
                 mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"]
                 assert mode == "initial", f"D-543/D-544: forced session mode must be initial: {mode!r}"
                 t1i = text_of("queue-item-1-waveform-db")
+                # initial window = last 5 recorded blocks: with the period-5 level pattern any
+                # 5 consecutive blocks contain all levels -> median dB(0.4) deterministically
                 wanti = f"{_dbfs_fmt(0.4)} dBFS ({XT} {_dbfs_fmt(0.4)} dBFS)"
                 assert t1i == wanti, f"D-543: t1 initial-window badge: {t1i!r} want {wanti!r}"
                 # anchor: db area right edge sits exactly WAVEFORM_BADGE_GAP_PX (2px) left of the key column
@@ -5094,7 +5090,7 @@ def main() -> int:
                 has("cover-2").click()
                 dt = text_of("song-detail-waveform-db")
                 assert dt == f"{XT} {_dbfs_fmt(0.2)} dBFS", f"D-543: dialog db badge: {dt!r}"
-                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 time.sleep(0.5)
                 # api mode: no dBFS badge at all (no absolute level)
                 driver.get(BACKEND_URL)
@@ -5106,8 +5102,9 @@ def main() -> int:
 
             def _pulse_state(driver, prefix):
                 # D-544: pulse class on the INNER span of each badge slot of the given row/prefix
-                return driver.execute_script(
+                js = (
                     "const out = {};"
+                    "const prefix = " + _json.dumps(prefix) + ";"
                     "for (const suffix of ['waveform-db', 'waveform-key', 'waveform-bpm']) {"
                     "  const sel = '[data-testid=' + JSON.stringify(prefix + '-' + suffix) + ']';"
                     "  const el = document.querySelector(sel);"
@@ -5115,6 +5112,7 @@ def main() -> int:
                     "}"
                     "return out;"
                 )
+                return driver.execute_script(js)
 
             def c_d544_badge_pulse():
                 # D-544: the badges of the CURRENT song pulse (inner span gets the
@@ -5180,7 +5178,7 @@ def main() -> int:
                     has("song-detail-waveform-bpm")
                     pd = _pulse_state(driver, "song-detail")
                     assert all(v is True for v in pd.values()), f"D-544: dialog badges of the current song must pulse in initial: {pd}"
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0)  # restore seed
                     set_recording_analysis(daemon_db, "t1", None, None)
