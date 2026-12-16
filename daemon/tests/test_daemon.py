@@ -3135,10 +3135,12 @@ def test_linux_list_devices_strips_internal_latency_fields(monkeypatch):
     assert result == [{"id": "alsa_output.usb-Logitech_G933-00.analog-stereo", "name": "G933 Gaming Headset", "is_default": True}]
 
 
-def test_windows_default_output_latency_injected_query_never_imports_sounddevice():
+def test_windows_default_output_latency_injected_query_never_imports_sounddevice(monkeypatch):
     from daemon.devices import windows as devices
 
-    assert "sounddevice" not in sys.modules
+    # sys.modules["sounddevice"] = None makes any real `import sounddevice` raise
+    # ImportError, so this passes only if the injected query path never imports it (S-03)
+    monkeypatch.setitem(sys.modules, "sounddevice", None)
     info = devices.default_output_latency(
         query=lambda: {"device": 3, "name": "Headphones (G933)", "default_high_output_latency_s": 0.0417}
     )
@@ -3146,7 +3148,6 @@ def test_windows_default_output_latency_injected_query_never_imports_sounddevice
     assert info["estimate_ms"] == pytest.approx(41.7)
     assert info["source"] == "sounddevice-default-high-output-latency"
     assert info["details"]["device"] == 3
-    assert "sounddevice" not in sys.modules  # the real module was never imported (S-03)
 
 
 def test_windows_default_output_latency_query_failure_returns_none():
