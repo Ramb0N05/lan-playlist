@@ -2445,8 +2445,16 @@ def main() -> int:
         def c_queue_hint_only_concrete_states_monitoring():
             # MOD-378: same rendering rules on the monitoring page (same shared component)
             for val in ("ok", None, "garbage-state", "foreign_playlist", "manual_queue", "unknown"):
-                reload_with_queue_override(val, to_monitoring=True)
-                assert_hint_for(val)
+                try:
+                    reload_with_queue_override(val, to_monitoring=True)
+                    assert_hint_for(val)
+                except Exception:
+                    # debug: where was the browser when current-song was missing?
+                    has_cs = bool(driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-song']"))
+                    body = " ".join(driver.execute_script("return document.body ? document.body.innerText : ''").split())[:400]
+                    print(f"DEBUG monitoring val={val!r} url={driver.current_url} has_current_song={has_cs}")
+                    print("DEBUG body:", body)
+                    raise
 
         check("queue-state-hint-only-concrete-monitoring", c_queue_hint_only_concrete_states_monitoring)
         # reset override + fresh playback state so the following checks see a current track
