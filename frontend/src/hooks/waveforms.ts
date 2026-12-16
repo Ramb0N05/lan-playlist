@@ -56,7 +56,6 @@ export function normalizeWaveValues(values: RawWaveValue[]): (WavePair | null)[]
 export interface CardWaveform {
   values: (WavePair | null)[] | null; // sparse 100 ms blocks (daemon) / 300 api buckets; null = no data (renders nothing, D-485)
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) in daemon mode (fixed bar positions); undefined in api mode (grid = 300 buckets)
-  rawValues: RawWaveValue[] | null; // D-543: raw [l, r] pairs 0..1 (daemon mode only, stored + live override) for the dBFS badge; api mode has no absolute level -> null
 }
 
 // D-470/D-473/D-504: pick the waveform of one song card per the configured source mode
@@ -86,19 +85,18 @@ export function cardWaveform(
     const recordingActive = isCurrent && (current.waveform_recording_status === "growing" || (live != null && Object.keys(live).length > 0));
     if (recordingActive) {
       const keys = Object.keys(live ?? {});
-      if (keys.length === 0) return { values: null, totalBlocks, rawValues: null };
+      if (keys.length === 0) return { values: null, totalBlocks };
       const idxs = keys.map(Number).sort((a, b) => a - b);
       const sparse: RawWaveValue[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
       for (const k of idxs) sparse[k] = (live as Record<string, RawWaveValue>)[String(k)];
-      return { values: normalizeWaveValues(sparse), totalBlocks, rawValues: sparse }; // D-543: raw pairs for the dBFS badge
+      return { values: normalizeWaveValues(sparse), totalBlocks };
     }
     // complete/partial recordings come via the batched waveforms endpoint (100 ms stereo blocks)
     const rec = waveforms?.[trackId];
-    if (rec && rec.length) return { values: normalizeWaveValues(rec), totalBlocks, rawValues: rec }; // D-543
-    return { values: null, totalBlocks, rawValues: null };
+    if (rec && rec.length) return { values: normalizeWaveValues(rec), totalBlocks };
+    return { values: null, totalBlocks };
   }
-  // api mode: unchanged D-453 path (300 buckets 0..255, upmixed to both halves, no bucketing);
-  // D-543: api buckets carry no absolute level -> no dBFS badge
+  // api mode: unchanged D-453 path (300 buckets 0..255, upmixed to both halves, no bucketing)
   const api = waveforms?.[trackId] ?? null;
-  return { values: api ? normalizeWaveValues(api) : null, rawValues: null };
+  return { values: api ? normalizeWaveValues(api) : null };
 }

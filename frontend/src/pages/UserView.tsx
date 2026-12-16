@@ -4,8 +4,7 @@ import type { ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
-import { cardWaveform, useWaveforms, WAVEFORM_BLOCK_MS, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
-import { currentDbfs, medianDbfs } from "../lib/dbfs";
+import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
 import { useStatusStream } from "../hooks/liveStream";
 import { statusRefetchInterval, usePollingQuery } from "../hooks/polling";
 import { usePlayhead } from "../hooks/playhead";
@@ -303,16 +302,6 @@ export function UserView() {
                 status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
                   ? (status.data.current.waveform_key ?? waveforms.data?.keys?.[s.spotify_track_id] ?? null)
                   : (waveforms.data?.keys?.[s.spotify_track_id] ?? null);
-              // D-543: dBFS badge values - daemon mode with raw values only (api/off -> null -> no badge)
-              const wfDbfs =
-                waveformMode === "daemon" && wf?.rawValues
-                  ? {
-                      current: isCurrent
-                        ? currentDbfs(wf.rawValues, Math.floor(progressMs / WAVEFORM_BLOCK_MS), status.data?.current?.waveform_record_mode === "initial")
-                        : null,
-                      median: medianDbfs(wf.rawValues),
-                    }
-                  : null;
               // D-549: energy badge - live value of the current song from the status, else the energies map
               const wfEnergy =
                 waveformMode === "daemon"
@@ -334,7 +323,6 @@ export function UserView() {
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false}
-                  waveformDbfs={wfDbfs}
                   waveformEnergy={wfEnergy}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation
                   waveformPulse={

@@ -435,16 +435,6 @@ def main() -> int:
     if _ph.returncode != 0:
         print(_ph.stderr.strip())
         raise SystemExit("playhead_unit_check failed")
-    # D-543: dBFS unit check (block level, median, playhead window + clamping, initial
-    # fallback, empty input, rounding/decimal comma) via plain Node
-    _dbfs = subprocess.run(
-        ["node", str(Path(__file__).parent / "dbfs_unit_check.mjs")],
-        capture_output=True, text=True,
-    )
-    print(_dbfs.stdout.strip())
-    if _dbfs.returncode != 0:
-        print(_dbfs.stderr.strip())
-        raise SystemExit("dbfs_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})
@@ -5064,8 +5054,19 @@ def main() -> int:
                 assert abs(g1["key"]["width"] - 3 * g1["ch"]) < 0.6, f"D-542: key slot must be exactly 3ch: {g1}"
                 assert abs(g1["bpm"]["width"] - 7 * g1["ch"]) < 0.6, f"D-542: bpm slot must be exactly 7ch: {g1}"
                 assert abs(g1["keyTextCx"] - g1["key"]["cx"]) < 0.6, f"D-542: key text must be centered on the slot midline: {g1}"
-                assert abs((g1["bpm"]["left"] - g1["key"]["right"]) - 2) < 0.6, f"D-542: key->bpm gap must be the fixed 2px: {g1}"
+                assert abs((g1["bpm"]["left"] - g1["key"]["right"]) - 10) < 0.6, f"D-566: key->bpm gap must be the fixed 10px: {g1}"
                 assert g1["rowDisp"] == "flex", f"D-542: badge row visible at md width: {g1}"
+                # D-566: no dBFS badge element anywhere, badge row flex-nowrap and every
+                # badge span whitespace-nowrap (no value wraps)
+                n_db = driver.execute_script("return document.querySelectorAll(\"[data-testid$='-waveform-db']\").length;")
+                assert n_db == 0, f"D-566: no -waveform-db element may exist: {n_db}"
+                wrap = driver.execute_script(
+                    "const row = document.querySelector(\"[data-testid='queue-item-2-waveform-key']\").parentElement;"
+                    "const badges = row.querySelectorAll('[data-testid]');"
+                    "return {rowWrap: getComputedStyle(row).flexWrap, badgeWs: [...badges].map(b => getComputedStyle(b).whiteSpace)};"
+                )
+                assert wrap["rowWrap"] == "nowrap", f"D-566: badge row must be flex-nowrap: {wrap}"
+                assert wrap["badgeWs"] and all(ws == "nowrap" for ws in wrap["badgeWs"]), f"D-566: every badge must be whitespace-nowrap: {wrap}"
                 # anchor constancy: change values (8A/86 -> 12B/200) -> right edges identical
                 set_recording_analysis(daemon_db, "t2", key=4, mode=1, bpm=200.0)  # 12B
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
@@ -5092,74 +5093,8 @@ def main() -> int:
 
             check("d542-waveform-design", c_d542_waveform_design)
 
-            def _dbfs_fmt(level: float) -> str:
-                # mirror of formatDbfs (frontend/src/lib/dbfs.ts): one decimal, comma, ASCII hyphen
-                v = math.floor(20 * math.log10(level) * 10 + 0.5) / 10
-                return f"{v:.1f}".replace(".", ",")
-
-            def c_d543_dbfs_badge():
-                # D-543: dBFS badge on card + dialog (daemon mode), both text formats,
-                # right-aligned with the fixed slot gap to the key column, none in api mode
-                import math as _math
-                XT = "x̃"  # x + U+0303
-                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0)  # deterministic 80 blocks
-                driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                has("nav-logo")  # wait for nav-logo instead of fixed sleep
-                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
-                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
-                deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-db']"):
-                    time.sleep(0.25)
-                # t2 (complete, not current): median-only format "x̃ {median} dBFS"
-                # levels 0.8 (i%7==0) / 0.2 -> 1800 blocks, median = dB(0.2)
-                t2 = text_of("queue-item-2-waveform-db")
-                assert t2 == f"{XT} {_dbfs_fmt(0.2)} dBFS", f"D-543: t2 median badge: {t2!r} want {XT} {_dbfs_fmt(0.2)} dBFS"
-                # t1 (current, growing, 80 live blocks, levels 0.3+0.05*(i%5)): format
-                # "{current} dBFS (x̃ {median} dBFS)" - the median of the 80 blocks is dB(0.4)
-                # (each level occurs 16 times); the current window value depends on the exact
-                # playhead, so only the format is asserted here (window semantics are covered
-                # by dbfs_unit_check.mjs)
-                t1 = text_of("queue-item-1-waveform-db")
-                want_med = f"{XT} {_dbfs_fmt(0.4)} dBFS"
-                assert re.match(r"^-?\d+,\d dBFS \(" + re.escape(want_med) + r"\)$", t1), f"D-543: t1 current badge format: {t1!r} want ... ({want_med})"
-                # with the mode forced to initial (D-544 session), the initial window
-                # (last 5 recorded blocks 75..79 -> median 0.4) must be used
-                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0, pending=0)
-                _force_t1_session()
-                driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-db']"):
-                    time.sleep(0.25)
-                mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"]
-                assert mode == "initial", f"D-543/D-544: forced session mode must be initial: {mode!r}"
-                t1i = text_of("queue-item-1-waveform-db")
-                # initial window = last 5 recorded blocks: with the period-5 level pattern any
-                # 5 consecutive blocks contain all levels -> median dB(0.4) deterministically
-                wanti = f"{_dbfs_fmt(0.4)} dBFS ({XT} {_dbfs_fmt(0.4)} dBFS)"
-                assert t1i == wanti, f"D-543: t1 initial-window badge: {t1i!r} want {wanti!r}"
-                # anchor: db area right edge sits exactly WAVEFORM_BADGE_GAP_PX (2px) left of the next
-                # slot - the energy badge (D-549) when present, else the key column
-                geo = driver.execute_script(
-                    "const db = document.querySelector(\"[data-testid='queue-item-2-waveform-db']\").getBoundingClientRect();"
-                    "const en = document.querySelector(\"[data-testid='queue-item-2-waveform-energy']\");"
-                    "const next = en ? en.getBoundingClientRect() : document.querySelector(\"[data-testid='queue-item-2-waveform-key']\").getBoundingClientRect();"
-                    "return {gap: next.left - db.right, dbRight: db.right, nextLeft: next.left};"
-                )
-                assert abs(geo["gap"] - 2) < 0.6, f"D-543: db->next-slot gap must be the fixed 2px: {geo}"
-                # dialog of t2: same badge, median-only, always visible
-                has("cover-2").click()
-                dt = text_of("song-detail-waveform-db")
-                assert dt == f"{XT} {_dbfs_fmt(0.2)} dBFS", f"D-543: dialog db badge: {dt!r}"
-                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                time.sleep(0.5)
-                # api mode: no dBFS badge at all (no absolute level)
-                driver.get(BACKEND_URL)  # pristine state, full reload required
-                has("nav-logo")  # wait for nav-logo instead of fixed sleep
-                n = driver.execute_script("return document.querySelectorAll(\"[data-testid$='-waveform-db']\").length;")
-                assert n == 0, f"D-543: api mode must render no dBFS badge: {n}"
-
             def c_d549_energy_badge():
-                # D-549: energy badge between the dBFS and the tonality badge, content
+                # D-549: energy badge before the tonality badge, content
                 # "⚡ <score>" (U+26A1 + space + integer); live value for the current song
                 # (t1), energies map for finished recordings (t2); pulse only on the current
                 # song's badges while recording initial; dialog shows it on all viewports
@@ -5170,10 +5105,10 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     # card t2 (complete): badge from the energies map
                     assert text_of("queue-item-2-waveform-energy") == "⚡ 73", f"D-549: card energy badge: {text_of('queue-item-2-waveform-energy')!r}"
-                    # badge order inside the badge row: dBFS < energy < tonality < BPM (left edges,
+                    # badge order inside the badge row: energy < tonality < BPM (left edges,
                     # via Selenium element rects - robust against re-renders between queries)
                     def _lefts():
-                        return [has(f"queue-item-2-waveform-{s}").rect["x"] for s in ("db", "energy", "key", "bpm")]
+                        return [has(f"queue-item-2-waveform-{s}").rect["x"] for s in ("energy", "key", "bpm")]
                     lefts = None
                     deadline = time.time() + 10
                     while time.time() < deadline:
@@ -5181,7 +5116,14 @@ def main() -> int:
                         if lefts == sorted(lefts):
                             break
                         time.sleep(0.5)
-                    assert lefts is not None and lefts == sorted(lefts), f"D-549: badge order dBFS < energy < key < BPM violated: {lefts}"
+                    assert lefts is not None and lefts == sorted(lefts), f"D-549: badge order energy < key < BPM violated: {lefts}"
+                    # D-566: fixed 10px gap between the energy and the key badge as well
+                    geo_e = driver.execute_script(
+                        "const en = document.querySelector(\"[data-testid='queue-item-2-waveform-energy']\").getBoundingClientRect();"
+                        "const ke = document.querySelector(\"[data-testid='queue-item-2-waveform-key']\").getBoundingClientRect();"
+                        "return ke.left - en.right;"
+                    )
+                    assert abs(geo_e - 10) < 0.6, f"D-566: energy->key gap must be the fixed 10px: {geo_e}"
                     # current song t1 (growing): live energy from the status field
                     assert text_of("queue-item-1-waveform-energy") == "⚡ 55", f"D-549: live card energy badge: {text_of('queue-item-1-waveform-energy')!r}"
                     # pulse only on the current song (t1 growing, plays=0 -> record mode initial)
@@ -5201,18 +5143,17 @@ def main() -> int:
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0)
                     set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
-                    # restore the 8A seed of the surrounding checks (d543/d544 expect the key badge)
+                    # restore the 8A seed of the surrounding checks (d544 expects the key badge)
                     set_recording_analysis(daemon_db, "t2", 9, 0, bpm=86.0)
 
             check("d549-energy-badge", c_d549_energy_badge)
-            check("d543-dbfs-badge", c_d543_dbfs_badge)
 
             def _pulse_state(driver, prefix):
                 # D-544: pulse class on the INNER span of each badge slot of the given row/prefix
                 js = (
                     "const out = {};"
                     "const prefix = " + _json.dumps(prefix) + ";"
-                    "for (const suffix of ['waveform-db', 'waveform-key', 'waveform-bpm']) {"
+                    "for (const suffix of ['waveform-key', 'waveform-bpm']) {"
                     "  const sel = '[data-testid=' + JSON.stringify(prefix + '-' + suffix) + ']';"
                     "  const el = document.querySelector(sel);"
                     "  out[suffix] = el && el.firstElementChild ? el.firstElementChild.classList.contains('waveform-badge-pulse') : null;"
@@ -5240,10 +5181,10 @@ def main() -> int:
                     mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"]
                     assert mode == "initial", f"D-544: status waveform_record_mode must be initial: {mode!r}"
                     p1 = _pulse_state(driver, "queue-item-1")
-                    assert p1 == {"waveform-db": True, "waveform-key": True, "waveform-bpm": True}, f"D-544: initial must pulse all three badges: {p1}"
+                    assert p1 == {"waveform-key": True, "waveform-bpm": True}, f"D-544: initial must pulse all badges: {p1}"
                     # non-current song (t2 complete -> mode null) never pulses
                     p2 = _pulse_state(driver, "queue-item-2")
-                    assert p2 == {"waveform-db": False, "waveform-key": False, "waveform-bpm": False}, f"D-544: t2 (not current) must not pulse: {p2}"
+                    assert p2 == {"waveform-key": False, "waveform-bpm": False}, f"D-544: t2 (not current) must not pulse: {p2}"
                     # full_revalidation also pulses
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=1, pending=0)
                     _force_t1_session()

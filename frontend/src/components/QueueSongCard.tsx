@@ -91,7 +91,6 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformBpm,
   waveformKey,
   waveformComplete = false,
-  waveformDbfs = null,
   waveformEnergy = null,
   waveformPulse = false,
 }: {
@@ -110,7 +109,6 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
   waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
   waveformComplete?: boolean; // D-536: daemon mode - complete marker (coverage == 1.0); a running recording never shows it
-  waveformDbfs?: { current: number | null; median: number | null } | null; // D-543: daemon mode - dBFS badge values (null in api/off mode)
   waveformEnergy?: number | null; // D-549: daemon mode - energy score 0..100 (null -> no badge)
   waveformPulse?: boolean; // D-544: badges of the current song pulse while initial/full_revalidation recording
 }) {
@@ -124,7 +122,7 @@ export const QueueSongCard = memo(function QueueSongCard({
         isCurrent ? "font-semibold text-emerald-300" : ""
       }`}
     >
-      {/* D-453/D-541: waveform (bars + Dezibel/Tonart/BPM badge row) as a dezent background
+      {/* D-453/D-541: waveform (bars + Energy/Tonart/BPM badge row) as a dezent background
           over the whole card, behind all content, via the shared WaveformDisplay helper;
           D-470: in mode "off" nothing waveform-related is rendered at all; D-485:
           without data the component renders nothing (no placeholder) */}
@@ -136,13 +134,11 @@ export const QueueSongCard = memo(function QueueSongCard({
           live={waveformLive}
           tonality={waveformKey}
           bpm={waveformBpm}
-          dbfs={waveformDbfs}
           energy={waveformEnergy}
           badgesDesktopOnly
           pulse={waveformPulse}
           keyTestId={`${testIds.row}-waveform-key`}
           bpmTestId={`${testIds.row}-waveform-bpm`}
-          dbTestId={`${testIds.row}-waveform-db`}
           energyTestId={`${testIds.row}-waveform-energy`}
         />
       )}
