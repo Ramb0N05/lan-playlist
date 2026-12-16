@@ -31,6 +31,7 @@ interface EventItem {
     budget_reset_mode: string;
     sunrise_source: string;
     reset_fixed_time: string | null; // block 12
+    add_mode?: string; // D-558: song-add position mode
   } | null;
 }
 
@@ -78,6 +79,7 @@ export function EventAdmin() {
     budget_reset_mode: "additive",
     sunrise_source: "sunrise", // block 12: default reset mode
     reset_fixed_time: "06:00",
+    add_mode: "standard", // D-558: default song-add mode
   });
   const [message, setMessage] = useState<string | null>(null);
 
@@ -124,6 +126,7 @@ export function EventAdmin() {
               budget_reset_mode: activeEvent.config.budget_reset_mode,
               sunrise_source: activeEvent.config.sunrise_source,
               reset_fixed_time: activeEvent.config.reset_fixed_time ?? "06:00",
+              add_mode: activeEvent.config.add_mode ?? "standard",
             }
           : {}),
       }));
@@ -300,6 +303,28 @@ export function EventAdmin() {
             <div className="text-sm text-neutral-400 md:col-span-2" data-testid="reset-preview">
               Vorschau nächster Reset: {resetPreview.data?.ts ? formatDateTime(resetPreview.data.ts) : "–"}
             </div>
+          </div>
+          <div className="contents">
+            {/* D-558: song-add mode dropdown, saved immediately via the config PUT route */}
+            <label className="text-sm" htmlFor="add-mode">Zugabe-Modus</label>
+            <Select
+              id="add-mode"
+              value={form.add_mode}
+              onChange={(e) => {
+                setForm({ ...form, add_mode: e.target.value });
+                if (activeEvent) updateConfig.mutate({ add_mode: e.target.value });
+              }}
+              data-testid="add-mode"
+              className="max-w-full min-w-0"
+            >
+              <option value="standard">Standard</option>
+              <option value="bossfight">Bossfight-Boost</option>
+              <option value="bleifuss">Bleifuß-Boost</option>
+              <option value="vorbeben">Vorbeben-Modus</option>
+              <option value="nachbeben">Nachbeben-Modus</option>
+              <option value="good_night">Gute-Nacht-Geschichte-Modus</option>
+              <option value="wake_up">Weckruf-Modus</option>
+            </Select>
           </div>
           <div className="contents">
             {/* block 12: fixed time only active in Bürokratenmodus (fixed) */}

@@ -22,6 +22,10 @@ def validate_fixed_time(value: str | None) -> str | None:
     return value
 
 
+# D-558: valid add_mode values of EventConfig.add_mode
+ADD_MODES = ("standard", "bossfight", "bleifuss", "vorbeben", "nachbeben", "good_night", "wake_up")
+
+
 def validate_password_strength(value: str) -> str:
     if len(value) < PASSWORD_MIN_LENGTH:
         raise ValueError(f"Passwort muss mindestens {PASSWORD_MIN_LENGTH} Zeichen lang sein")
@@ -117,6 +121,14 @@ class EventConfigUpdateRequest(BaseModel):
     budget_reset_mode: str | None = None
     sunrise_source: str | None = None  # block 12: reset mode
     reset_fixed_time: str | None = None  # block 12: hh:mm for the "fixed" mode
+    add_mode: str | None = None  # D-558: song-add position mode
+
+    @field_validator("add_mode")
+    @classmethod
+    def _add_mode(cls, v: str | None) -> str | None:
+        if v is not None and v not in ADD_MODES:
+            raise ValueError(f"Unbekannter Zugabe-Modus: {v}")
+        return v
 
     @field_validator("sunrise_source")
     @classmethod

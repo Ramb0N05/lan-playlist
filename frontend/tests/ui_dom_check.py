@@ -1942,6 +1942,22 @@ def main() -> int:
             assert "Startdatum" in form_text and "Enddatum" in form_text
             assert has("event-start").get_attribute("type") == "datetime-local"
             assert has("timezone-select")
+            # D-558: add-mode dropdown with the seven German labels
+            assert has("add-mode")
+            add_opts = has("add-mode").find_elements(By.TAG_NAME, "option")
+            add_labels = [o.text for o in add_opts]
+            assert add_labels == [
+                "Standard",
+                "Bossfight-Boost",
+                "Bleifuß-Boost",
+                "Vorbeben-Modus",
+                "Nachbeben-Modus",
+                "Gute-Nacht-Geschichte-Modus",
+                "Weckruf-Modus",
+            ], f"D-558: add-mode options: {add_labels}"
+            assert [o.get_attribute("value") for o in add_opts] == [
+                "standard", "bossfight", "bleifuss", "vorbeben", "nachbeben", "good_night", "wake_up",
+            ]
             # block 12: "Reset-Termin" label, five alphabetically sorted options, fixed time field
             assert "Reset-Termin" in form_text and "Sonnenaufgangs-Quelle" not in form_text
             opts = has("sunrise-source").find_elements(By.TAG_NAME, "option")

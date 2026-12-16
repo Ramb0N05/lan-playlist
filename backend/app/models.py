@@ -169,6 +169,7 @@ class EventConfig(Base):
     sunrise_source: Mapped[str] = mapped_column(String, nullable=False, default="sunrise")
     reset_fixed_time: Mapped[str | None] = mapped_column(String, nullable=True)
     auto_shuffle: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # MOD-399 (D-089)
+    add_mode: Mapped[str] = mapped_column(String, nullable=False, default="standard")  # D-558: song-add position mode (validated app-side, see schemas.ADD_MODES)
 
     __table_args__ = (
         CheckConstraint(

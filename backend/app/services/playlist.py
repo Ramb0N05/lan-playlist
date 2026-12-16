@@ -165,8 +165,11 @@ async def add_song(
     snapshot = (response or {}).get("snapshot_id")
     if snapshot:
         _store_snapshot(db, event.id, snapshot)
-        _set_sync_pending(db, event.id)  # D-101: next tick reconciles once
-    position = _next_position(db, event)
+    # D-559: the position follows the configured add_mode (decision tree); after the
+    # Spotify append the DB positions are adjusted (renumber pattern) and the sync-pending
+    # marker is set so the watchdog transfers the order - no extra Spotify calls per position
+    position = _compute_add_position(db, event, config, track_id)
+    _set_sync_pending(db, event.id)  # D-101/D-559: next tick reconciles the new order once
     song = Song(
         event_id=event.id,
         spotify_track_id=track_id,
@@ -178,6 +181,14 @@ async def add_song(
         position_in_playlist=position,
     )
     db.add(song)
+    db.flush()
+    # D-559: an insert position <= song count shifts the existing songs right (no collision
+    # before renumber_positions, which sorts by position then id)
+    count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
+    if position <= count - 1:
+        for s in db.execute(select(Song).where(Song.event_id == event.id, Song.id != song.id)).scalars().all():
+            if s.position_in_playlist >= position:
+                s.position_in_playlist += 1
     if user is not None and state is not None:
         state.budget_remaining_sec -= track.duration_ms // 1000
     action = "song_add_override" if fired else "song_add"
@@ -234,6 +245,94 @@ def _next_position(db: Session, event: Event) -> int:
     Spotify API call needed."""
     count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
     return count + 1
+
+
+# --- D-558/D-559: configurable song-add position (EventConfig.add_mode) ---
+
+
+def _song_is_unplayed(db: Session, song: Song) -> bool:
+    """D-559: a song counts as unplayed when it has no PlayHistory row and the persistent
+    counter has neither full nor partial plays (existing helpers song_played +
+    SongPlayCounter)."""
+    from ..models import SongPlayCounter
+
+    if song_played(db, song):
+        return False
+    counter = db.get(SongPlayCounter, (song.event_id, song.spotify_track_id))
+    if counter is not None and ((counter.plays or 0) > 0 or (counter.partial_plays or 0) > 0):
+        return False
+    return True
+
+
+def _track_metric(db: Session, event_id: int, track_id: str, field: str):
+    """D-559: metric of a track - recording row first (daemon mode), TrackCache mirror
+    as fallback (D-549)."""
+    from .waveform_recording import get_recording
+
+    row = get_recording(db, event_id, track_id)
+    value = getattr(row, field) if row is not None else None
+    if value is None:
+        cache = db.get(TrackCache, track_id)
+        if cache is not None:
+            value = getattr(cache, field)
+    return value
+
+
+def _compute_add_position(db: Session, event: Event, config: EventConfig | None, track_id: str) -> int:
+    """D-559: the 1-based insert position for a new song per the add_mode decision tree
+    (first matching rule wins). append = existing song count + 1 (position at the end).
+
+    1. standard (or any unknown value): end, as before (_next_position)
+    2. bleifuss: directly after the currently playing song; when nothing plays and
+       nothing is paused: position 1
+    3. bossfight: when the new song has an intro_peak_db AND it is the highest among all
+       unplayed songs, it moves to the front of the unplayed block; otherwise end
+       (a brand-new song without a recording has no intro peak yet -> end)
+    4. vorbeben/nachbeben: directly before/after the song with the highest energy_score
+       of the whole playlist (played, current and unplayed included); ties -> first
+       position; no energy data in the playlist -> end
+    5. good_night/wake_up: directly before/after the song with the lowest energy_score,
+       same tie/fallback rules
+    6. unknown value: end (rule 1/6)
+    """
+    songs = db.execute(
+        select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
+    ).scalars().all()
+    append = len(songs) + 1
+    mode = (getattr(config, "add_mode", None) or "standard") if config is not None else "standard"
+    if mode == "bleifuss":
+        from .playback import build_current_playback_state
+
+        state = build_current_playback_state(db)
+        if state.get("title") and (state.get("is_playing") or state.get("paused")) and state.get("position"):
+            return min(int(state["position"]) + 1, append)
+        return 1
+    if mode == "bossfight":
+        intro = _track_metric(db, event.id, track_id, "intro_peak_db")
+        if intro is None:
+            return append  # no recording yet -> no intro peak -> end for now
+        unplayed = [s for s in songs if _song_is_unplayed(db, s)]
+        if not unplayed:
+            return append
+        peaks = [_track_metric(db, event.id, s.spotify_track_id, "intro_peak_db") for s in unplayed]
+        peaks = [p for p in peaks if p is not None]
+        if peaks and intro < max(peaks):
+            return append  # not the highest intro peak among the unplayed songs
+        return min(s.position_in_playlist for s in unplayed)  # front of the unplayed block
+    if mode in ("vorbeben", "nachbeben", "good_night", "wake_up"):
+        energies = [(s, _track_metric(db, event.id, s.spotify_track_id, "energy_score")) for s in songs]
+        energies = [(s, e) for s, e in energies if e is not None]
+        if not energies:
+            return append  # no energy data in the playlist -> end
+        if mode in ("vorbeben", "nachbeben"):
+            best_val = max(e for _, e in energies)
+        else:
+            best_val = min(e for _, e in energies)
+        # tie -> first position in playlist order
+        target = min((s for s, e in energies if e == best_val), key=lambda s: s.position_in_playlist)
+        offset = 1 if mode in ("nachbeben", "wake_up") else 0
+        return min(target.position_in_playlist + offset, append)
+    return append  # standard + unknown values
 
 
 def _current_day_index(db: Session, event: Event) -> int:

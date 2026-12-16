@@ -103,6 +103,7 @@ async def list_events(db: Session = Depends(get_db), admin: User = Depends(requi
                 "gaming_required": bool(cfg.gaming_required), "budget_reset_mode": cfg.budget_reset_mode,
                 "sunrise_source": cfg.sunrise_source,
                 "reset_fixed_time": cfg.reset_fixed_time,  # block 12
+                "add_mode": cfg.add_mode,  # D-558: song-add position mode
             } if cfg else None,
         })
     from ..services import reset_time

@@ -71,6 +71,9 @@ def _migrate(engine) -> None:
         cfg_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(event_config)"))]
         if "auto_shuffle" not in cfg_cols:
             conn.execute(text("ALTER TABLE event_config ADD COLUMN auto_shuffle INTEGER NOT NULL DEFAULT 0"))
+        # D-558: add_mode on event_config (standard|bossfight|bleifuss|vorbeben|nachbeben|good_night|wake_up)
+        if "add_mode" not in cfg_cols:
+            conn.execute(text("ALTER TABLE event_config ADD COLUMN add_mode TEXT NOT NULL DEFAULT 'standard'"))
         # block 6: ~300px cover variant on track_cache
         tc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
         if "cover_url_300" not in tc_cols:
