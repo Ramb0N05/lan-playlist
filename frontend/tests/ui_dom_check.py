@@ -973,7 +973,10 @@ def main() -> int:
             assert len(samples) >= 4, f"not enough samples: {samples}"
             for t, v in samples:
                 assert v >= 30, f"D-488: displayed went below the server base: {samples}"
-                assert v <= 30 + t + 1.5, f"D-488: displayed ran ahead of base+elapsed: t={t:.1f} v={v}"
+                # D-532: the display advances at exact playback tempo and carries the lead
+                # (D-510/D-521, 500 ms initial here - api mode without measured latency),
+                # so it may sit ahead of the server base by lead + poll slack + rounding
+                assert v <= 30 + t + 3, f"D-488/D-532: displayed ran ahead of base+elapsed+lead: t={t:.1f} v={v}"
             for i in range(1, len(samples)):
                 dt = samples[i][0] - samples[i - 1][0]
                 assert samples[i][1] >= samples[i - 1][1], f"D-488: seconds went backwards: {samples}"
@@ -3801,11 +3804,14 @@ def main() -> int:
                         "return {xs: top.map((c) => c.x), n: top.length,"
                         " cw: el.clientWidth, dpr: window.devicePixelRatio};"
                     )
-                    W, k, m, cols = _d526_layout(res["cw"], res["dpr"], 300)
-                    assert k == 1, f"D-527 case needs one column per block (p>=2): W={W}, n=300, k={k}"
-                    expected_x = [c[0] for c in cols if not (c[2] in gap_blocks)]  # k=1: blockStart == column index
-                    assert res["n"] == m - len(gap_blocks), f"D-527: expected {m - 10} bars (m={m} minus 10 seeded gaps): {res['n']}"
-                    assert res["xs"] == expected_x, f"D-527: rendered columns must be exactly the non-null ones: missing extra={sorted(set(expected_x)-set(res['xs']))}, unexpected={sorted(set(res['xs'])-set(expected_x))}"
+                    # D-533: the grid is the TOTAL song length (t3 Song.duration_ms=60000 -> 600
+                    # blocks), the seeded row holds 300 blocks (0..299) with the 10 null gaps
+                    W, k, m, cols = _d526_layout(res["cw"], res["dpr"], 600)
+                    def _col_has_value(c):
+                        return any((b < 300 and b not in gap_blocks) for b in range(c[2], c[3]))
+                    rendered = [c for c in cols if _col_has_value(c)]
+                    assert res["n"] == len(rendered), f"D-527/D-533: expected {len(rendered)} rendered columns (m={m}, 10 seeded gaps): {res['n']}"
+                    assert res["xs"] == [c[0] for c in rendered], f"D-527: rendered columns must be exactly the non-null ones: missing extra={sorted(set([c[0] for c in rendered])-set(res['xs']))}, unexpected={sorted(set(res['xs'])-set([c[0] for c in rendered]))}"
                 finally:
                     set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)  # restore
 
@@ -4030,8 +4036,11 @@ def main() -> int:
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
                         "return el ? __waveCols(el, 'top').length * 2 : 0;"
                     )
-                    _Wo, _ko, _mo, cols_old = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 80)
-                    assert n_old == 2 * len(cols_old), f"D-522/D-533 seed: old invalidated wave (80 blocks in the 2000-block grid) must be visible as 2 x {len(cols_old)} bars: {n_old}"
+                    # the old wave served for t1 comes from the waveforms endpoint (in daemon
+                    # mode the seeded api row wins over the recording) - derive its length
+                    old_vals = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t1", timeout=5).json()["waveforms"]["t1"]
+                    _Wo, _ko, _mo, cols_old = _d533_cols(geo0["cw"], geo0["dpr"], 2000, len(old_vals))
+                    assert n_old == 2 * len(cols_old), f"D-522/D-533 seed: old invalidated wave ({len(old_vals)} values in the 2000-block grid) must be visible as 2 x {len(cols_old)} bars: {n_old}"
                     # new recording of t1 begins: song change to Testlied + 12 new blocks (0..11)
                     httpx.post(
                         f"{daemon_url}/api/device/heartbeat",
