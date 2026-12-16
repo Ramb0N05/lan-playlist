@@ -84,16 +84,20 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, waveform_samples_prev: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
     D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
     stereo pairs since the last waveform_ack - only present when there is something
     to send, so without a recording request the daemon stays completely silent
-    about waveforms. D-519/D-524: the optional "analysis" dict carries ONLY the evaluated
-    values track_key (0..11) / track_mode (0/1) / bpm - never PCM or spectral data;
-    "final_analysis" carries the same evaluated values recomputed from the FULL song
-    accumulation, sent once with the beat that observes the track change/stop."""
+    about waveforms. D-545: the optional "waveform_samples_prev" field carries the
+    previous track's pending samples (same list format) - present exactly when the
+    prev buffer is not empty, INDEPENDENT of recording_active/playing, resent on
+    every beat until the backend answers waveform_ack_prev. D-519/D-524: the optional
+    "analysis" dict carries ONLY the evaluated values track_key (0..11) / track_mode
+    (0/1) / bpm - never PCM or spectral data; "final_analysis" carries the same
+    evaluated values recomputed from the FULL song accumulation, sent once with the
+    beat that observes the track change/stop."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
@@ -105,6 +109,8 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
         payload["log"] = log_entries
     if waveform_samples:
         payload["waveform_samples"] = waveform_samples
+    if waveform_samples_prev:
+        payload["waveform_samples_prev"] = waveform_samples_prev  # D-545: previous track's end blocks
     if isinstance(analysis, dict):
         if analysis.get("track_key") is not None:
             payload["track_key"] = int(analysis["track_key"])
@@ -156,6 +162,7 @@ async def send_heartbeat(
     playback: dict | None = None,
     log_entries: list | None = None,
     waveform_samples: list | None = None,
+    waveform_samples_prev: list | None = None,
     loopback_available: bool | None = None,
     analysis: dict | None = None,
     final_analysis: dict | None = None,
@@ -164,7 +171,7 @@ async def send_heartbeat(
     offset_ms: float | None = None,
     get_state_ms: float | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, loopback_available, analysis, final_analysis, position_ts, rtt_ms, offset_ms, get_state_ms)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, waveform_samples_prev, loopback_available, analysis, final_analysis, position_ts, rtt_ms, offset_ms, get_state_ms)
     client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
     response = await client.post(
         f"{config.app_url}/api/device/heartbeat",
@@ -191,7 +198,9 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     (only while the backend requested recording and a track is playing - otherwise
     no waveform data at all), a "waveform_ack" in the response confirms the highest
     acked block index and deletes the samples locally, and a "waveform_record_requested"
-    starts the capture."""
+    starts the capture. D-545: on a track change the pending samples move into the prev
+    buffer and are sent as "waveform_samples_prev" on every beat until the response
+    answers "waveform_ack_prev" (which empties only the prev buffer)."""
     send = send or send_heartbeat
     sleep = sleep or asyncio.sleep
     monotonic = monotonic or time.monotonic
@@ -321,11 +330,13 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         if capture is not None and track_changed and wf_reset_key != key:
             # D-480: the old waveform_ack is a block index of the PREVIOUS track (e.g.
             # its last block 1800) - with it, samples_since(ack) would never deliver the
-            # new track's blocks 0..1799. Reset the ack to -1 and drop the previous
-            # track's unconfirmed samples so they are never merged into the new row.
+            # new track's blocks 0..1799. Reset the ack to -1. D-545: the previous
+            # track's unconfirmed samples are NOT dropped anymore - they move into the
+            # prev buffer and ride with the change beat as waveform_samples_prev, so the
+            # backend can still merge them into the PREVIOUS track's row.
             # Once per key change, so a failed beat does not discard fresh samples.
             last_waveform_ack = -1
-            capture.discard_pending()
+            capture.take_pending_as_prev()
             wf_reset_key = key
         scheduled = (now - last_sent) >= interval
         immediate = key != last_key and (now - last_sent) >= MIN_IMMEDIATE_BEAT_GAP_SEC
@@ -352,6 +363,11 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     wf_samples = capture.samples_since(last_waveform_ack) if recording_active else []
                     if wf_samples:
                         wf_kwargs["waveform_samples"] = wf_samples  # silent when empty (no request -> no data)
+                    # D-545: the previous track's pending samples ride with EVERY beat while
+                    # the prev buffer is non-empty - independent of recording_active/playing
+                    wf_prev = capture.prev_samples()
+                    if wf_prev:
+                        wf_kwargs["waveform_samples_prev"] = wf_prev
                     if recording_active and playing:
                         # D-519: transport ONLY the evaluated values (key/mode/bpm)
                         wf_kwargs["analysis"] = capture.analysis()
@@ -390,6 +406,11 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     if isinstance(result.get("waveform_ack"), int):
                         last_waveform_ack = max(last_waveform_ack, result["waveform_ack"])
                         capture.ack(result["waveform_ack"])  # D-471: confirmed -> delete locally
+                    if result.get("waveform_ack_prev"):
+                        # D-545: the prev batch was confirmed - empty the prev buffer only;
+                        # capture.ack() must NEVER see a prev index (a high prev index would
+                        # delete the new track's not-yet-sent low indices from _pending)
+                        capture.ack_prev()
                     if "waveform_record_requested" in result:
                         recording_active = True  # D-502: drives the 0.5 s beat interval
                         req = result["waveform_record_requested"]

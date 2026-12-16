@@ -645,6 +645,16 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
             self.discarded += 1
             self.pending.clear()
 
+        def take_pending_as_prev(self):  # D-545: pending moves to the prev buffer instead
+            self.prev = dict(self.pending)
+            self.pending.clear()
+
+        def prev_samples(self):  # D-545
+            return [[k, self.prev[k]] for k in sorted(getattr(self, "prev", {}))]
+
+        def ack_prev(self):  # D-545
+            self.prev = {}
+
         def analysis(self):
             return {"track_key": None, "track_mode": None, "bpm": None}  # D-519: stub has no evaluated values
 
@@ -665,7 +675,7 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
         {"ok": True, "waveform_ack": 1000, "waveform_record_requested": reqA},  # beat 0 (A): ack 1000 -> 1800 stays unacked
         {"ok": True, "waveform_record_requested": reqA},  # beat 1 (A, t=1000.5, D-502 0.5 s cadence): no ack
         {"ok": True, "waveform_record_requested": reqA},  # beat 2 (A, t=1001.0)
-        {"ok": True, "waveform_record_requested": reqB},  # beat 3 (B at t=1001.5): track change -> reset
+        {"ok": True, "waveform_ack_prev": True, "waveform_record_requested": reqB},  # beat 3 (B at t=1001.5): track change -> prev split + reset
         {"ok": True, "waveform_record_requested": reqB},  # beat 4 (B, t=1002.0)
     ]
 
@@ -695,9 +705,129 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
     assert "waveform_samples" not in sends[0]
     assert sends[1]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # A's unacked sample sent while A plays
     assert sends[2]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # still unacked (ack stayed 1000), beat 2 still A (flip at 1001.5)
-    assert cap.discarded >= 1  # A's pending sample discarded exactly at the track change
-    assert "waveform_samples" not in sends[3]  # reset beat: pending was discarded before collection
+    assert cap.discarded == 0  # D-545: the track change no longer discards - pending moves to the prev buffer
+    assert "waveform_samples" not in sends[3]  # change beat: regular field empty (reset), the tail rides as prev
+    assert sends[3]["waveform_samples_prev"] == [[1800, [0.9, 0.9]]]  # D-545: A's unacked end block on the change beat
+    assert cap.prev == {}  # waveform_ack_prev in the beat-3 response emptied the prev buffer
+    assert "waveform_samples_prev" not in sends[4]  # acked -> not resent
     assert sends[4]["waveform_samples"] == [[0, [0.4, 0.4]], [1, [0.5, 0.5]]]  # B delivers small indices despite the old ack 1000
+
+
+async def test_d545_prev_batch_resent_until_ack_and_acks_stay_track_separate():
+    # D-545: without waveform_ack_prev the prev batch is resent on every beat; the
+    # regular waveform_ack applies only to the new track's pending (ack collision in
+    # neither direction: ack_prev never clears pending, ack never clears prev)
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 180000}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500}
+
+    class StubCapture:
+        def __init__(self):
+            self.pending = {1800: [0.9, 0.9]}  # A's unacked end block
+            self.prev = {}
+            self.requested = False
+            self.loopback_available = True
+            self.output_latency_ms = 0.0
+
+        def set_output_latency_ms(self, ms):
+            self.output_latency_ms = ms
+
+        def sync_playback(self, playback):
+            pass
+
+        def set_anchor(self, position_ms, monotonic_ts=None):
+            pass
+
+        def invalidate_anchor(self):
+            pass
+
+        def set_requested(self, requested):
+            self.requested = requested
+
+        def ensure_started(self):
+            pass
+
+        def samples_since(self, ack_max):
+            return [[k, self.pending[k]] for k in sorted(self.pending) if k > ack_max]
+
+        def ack(self, max_idx):
+            for k in [k for k in self.pending if k <= max_idx]:
+                del self.pending[k]
+
+        def discard_pending(self):
+            self.pending.clear()
+
+        def take_pending_as_prev(self):
+            self.prev = dict(self.pending)
+            self.pending.clear()
+
+        def prev_samples(self):
+            return [[k, self.prev[k]] for k in sorted(self.prev)]
+
+        def ack_prev(self):
+            self.prev.clear()
+
+        def analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}
+
+        def final_analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}
+
+        def reset_analysis(self):
+            pass
+
+        def set_target_blocks(self, blocks):
+            pass
+
+    cap = StubCapture()
+    sends = []
+    reqA = {"spotify_track_id": "A", "duration_ms": 200000}
+    reqB = {"spotify_track_id": "B", "duration_ms": 100000}
+    responses = [
+        {"ok": True, "waveform_record_requested": reqA},  # beat 0 (A)
+        {"ok": True, "waveform_record_requested": reqA},  # beat 1 (A): regular samples, no ack yet
+        {"ok": True, "waveform_record_requested": reqA},  # beat 2 (A): resent
+        {"ok": True, "waveform_record_requested": reqB},  # beat 3 (B): track change -> prev split, NO waveform_ack_prev (lost ack)
+        {"ok": True, "waveform_ack": 1, "waveform_ack_prev": True, "waveform_record_requested": reqB},  # beat 4 (B): prev resent + new blocks acked up to 1
+        {"ok": True, "waveform_record_requested": reqB},  # beat 5 (B)
+    ]
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        idx = len(sends) - 1
+        if idx == 3:
+            cap.pending = {0: [0.4, 0.4], 1: [0.5, 0.5], 2: [0.6, 0.6]}  # B's blocks captured since the change
+        return responses[idx] if idx < len(responses) else {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 6:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert "waveform_samples_prev" not in sends[0] and "waveform_samples_prev" not in sends[1]
+    assert sends[3]["waveform_samples_prev"] == [[1800, [0.9, 0.9]]] and "waveform_samples" not in sends[3]  # change beat: tail as prev, regular empty
+    assert sends[4]["waveform_samples_prev"] == [[1800, [0.9, 0.9]]]  # no ack yet -> resent on the next beat
+    assert sends[4]["waveform_samples"] == [[0, [0.4, 0.4]], [1, [0.5, 0.5]], [2, [0.6, 0.6]]]  # new track's blocks separate from prev
+    # beat 4 response: waveform_ack=1 clears only pending <= 1, waveform_ack_prev clears only prev
+    assert sorted(cap.pending) == [2]  # ack(1) hit the new track's pending only
+    assert cap.prev == {}  # ack_prev cleared the prev batch
+    assert "waveform_samples_prev" not in sends[5]  # acked -> not resent anymore
+    assert sends[5]["waveform_samples"] == [[2, [0.6, 0.6]]]  # only the unacked remainder of the new track
     assert all(s.get("waveform_samples") != [[1800, [0.9, 0.9]]] for s in sends[3:])  # no A sample in B's beats
 
 
@@ -2864,6 +2994,15 @@ async def test_heartbeat_anchor_ts_after_varying_get_state_latency_d507():
         def discard_pending(self):
             pass
 
+        def take_pending_as_prev(self):  # D-545
+            pass
+
+        def prev_samples(self):  # D-545
+            return []
+
+        def ack_prev(self):  # D-545
+            pass
+
     cap = AnchorCapture()
     sends = []
 
@@ -3194,6 +3333,15 @@ class _D538LatencyCapture:
         pass
 
     def discard_pending(self):
+        pass
+
+    def take_pending_as_prev(self):  # D-545
+        pass
+
+    def prev_samples(self):  # D-545
+        return []
+
+    def ack_prev(self):  # D-545
         pass
 
     def analysis(self):

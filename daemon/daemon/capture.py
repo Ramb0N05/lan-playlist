@@ -185,6 +185,10 @@ class WaveformCapture:
         self._analysis: dict = {"track_key": None, "track_mode": None, "bpm": None}
         self._lock = threading.Lock()
         self._pending: dict[int, list[float]] = {}  # block_index -> [l, r] (D-484)
+        # D-545: prev buffer - the pending samples of the PREVIOUS track, moved aside
+        # atomically at a track change and transported as waveform_samples_prev with the
+        # change beat (and resent until the backend answers waveform_ack_prev)
+        self._prev_pending: dict[int, list[float]] = {}
         # D-501: anchor (position_ms, monotonic_ts) set by the heartbeat loop after
         # every control.get_state(); the capture thread interpolates from it instead
         # of calling get_state() per block (which drifts on slow MPRIS chains)
@@ -351,6 +355,37 @@ class WaveformCapture:
         to the previous track and must never be merged into the new track's row."""
         with self._lock:
             self._pending.clear()
+
+    def take_pending_as_prev(self) -> None:
+        """D-545: atomically move the complete _pending content into the prev buffer
+        (called at a track change instead of discard_pending, so the previous track's
+        end blocks ride with the change beat as waveform_samples_prev). When the prev
+        buffer still holds an UNACKED batch (a second change arrived before the
+        backend confirmed the first), the older batch is dropped with a WARNING -
+        defined state, the newer batch wins."""
+        with self._lock:
+            if self._prev_pending:
+                logger.warning(
+                    "dropping unacked prev sample batch (%d blocks) - track changed again before waveform_ack_prev",
+                    len(self._prev_pending),
+                )
+                self._prev_pending.clear()
+            self._prev_pending = dict(self._pending)
+            self._pending.clear()
+
+    def prev_samples(self) -> list[list]:
+        """D-545: (block_index, [l, r]) pairs of the prev buffer, sorted by block -
+        resent on every beat until the backend answers waveform_ack_prev."""
+        with self._lock:
+            return [[k, self._prev_pending[k]] for k in sorted(self._prev_pending)]
+
+    def ack_prev(self) -> None:
+        """D-545: the backend confirmed the prev batch (waveform_ack_prev) - empty the
+        prev buffer. NEVER touches _pending: a prev block index belongs to the previous
+        track and must never be passed to ack() (it would delete the new track's
+        not-yet-sent low indices)."""
+        with self._lock:
+            self._prev_pending.clear()
 
     # --- D-519: evaluated key/BPM analysis of the rolling PCM window ---
 

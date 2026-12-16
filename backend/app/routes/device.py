@@ -111,6 +111,11 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # D-472: waveform samples travel like the log entries - popped before the
     # keep-last-known merge so they never land in last_report_json
     waveform_samples = payload.pop("waveform_samples", None)
+    # D-545: the previous track's pending end blocks - popped the same way; the batch is
+    # acked whenever the field was present (also without a match or on errors), so the
+    # daemon never resends it endlessly
+    waveform_samples_prev = payload.pop("waveform_samples_prev", None)
+    waveform_ack_prev = True if waveform_samples_prev is not None else None
     # D-519: the daemon transports ONLY the evaluated analysis values (key/mode/bpm),
     # never PCM or spectral data - popped like the samples, stored on the recording row
     hb_track_key = payload.pop("track_key", None)
@@ -181,6 +186,42 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         from ..services import waveform_recording
 
         wf_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        if isinstance(waveform_samples_prev, list) and waveform_samples_prev and wf_event is not None and prev_playback.get("title"):
+            # D-545: the previous track's pending end blocks (waveform_samples_prev) are
+            # assigned via the previous playback report (same matching as final_analysis)
+            # and merged into the PREVIOUS track's row HERE - before the
+            # "song_changed or not playing" branch below calls _end_wf_play for that track,
+            # so the tail counts for the A3 evaluation, apply_revalidation, play counting
+            # and finalize (a full raster can reach "complete" thanks to the tail)
+            prev_matched = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
+            if prev_matched is not None:
+                prev_track = prev_matched.spotify_track_id
+                prev_duration = _track_duration_ms(db, prev_matched)
+                prev_row = waveform_recording.get_recording(db, wf_event.id, prev_track)
+                grid = prev_row.block_ms if prev_row is not None and prev_row.block_ms else waveform_recording.BLOCK_MS
+                expected = waveform_recording.expected_block_count(prev_duration, grid)
+                prev_sess = _wf_sessions.get((wf_event.id, prev_track))
+                prev_filtered: list = []
+                for idx, pair in waveform_recording.parse_samples(waveform_samples_prev):
+                    if expected > 0 and not 0 <= idx < expected:
+                        continue  # anchor extrapolation beyond the song end / silence / next track's start - dropped, must not extend the stored wave
+                    prev_filtered.append([idx, pair])
+                    if prev_sess is not None:
+                        prev_sess["levels"][idx] = waveform_recording.block_level(pair)
+                        if prev_sess.get("mode") == "full_revalidation":
+                            # dedup per block index: a re-delivery after a lost beat must not
+                            # enter the measurement history twice
+                            if all(s[0] != idx for s in prev_sess["samples"]):
+                                prev_sess["samples"].append([idx, pair])
+                        if idx not in prev_sess["existing"]:
+                            prev_sess["new"].add(idx)
+                        prev_sess["frontier"] = max(prev_sess["frontier"], idx + 1)
+                if prev_filtered:
+                    # upsert semantics of merge_samples unchanged (first write wins); NO SSE
+                    # "blocks" delta for prev samples - the frontend would patch them into
+                    # the live override of the NEW current song; the updated wave of the
+                    # previous song reaches the UI via the stored values on the next refetch
+                    waveform_recording.merge_samples(db, wf_event.id, prev_track, prev_duration, prev_filtered)
         if isinstance(hb_final_analysis, dict) and wf_event is not None and prev_playback.get("title"):
             # D-524/D-535: the daemon's final values land on the PREVIOUS song's recording row;
             # the per-mode lifecycle (initial stores, partial_refetch ignores, full_revalidation
@@ -386,6 +427,8 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         response["log_ack"] = log_ack  # MOD-130: daemon deletes confirmed entries
     if waveform_ack is not None:
         response["waveform_ack"] = waveform_ack  # D-472: daemon deletes confirmed samples
+    if waveform_ack_prev is not None:
+        response["waveform_ack_prev"] = waveform_ack_prev  # D-545: daemon empties the prev buffer
     if record_request is not None:
         response["waveform_record_requested"] = record_request  # D-472: ask the daemon to record this track
     return response

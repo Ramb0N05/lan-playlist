@@ -1964,3 +1964,107 @@ def test_d535_history_cleared_on_complete_reset_and_discard(db, event, song):
     assert wr.reset_recording_for_rerecord(db, event.id, "trk-rec") is True
     db.commit()
     assert wr._load_history(wr.get_recording(db, event.id, "trk-rec")) == {"blocks": {}, "bpm": []}
+
+
+# --- D-545: the previous track's pending end blocks ride with the change beat ---
+
+
+def test_d545_prev_samples_merged_into_prev_row_before_finalize(db, event, song, device, monkeypatch):
+    """D-545: waveform_samples_prev on the track-change beat is matched via the previous
+    playback report and merged into the PREVIOUS track's row BEFORE _end_wf_play runs,
+    so the tail counts for revalidation/coverage - a full raster reaches 'complete';
+    indices beyond the prev track's raster are dropped; the response acks the prev batch
+    and no SSE blocks delta is published for it; the new track's row stays untouched."""
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    row0 = _d535_row(db, event, blocks=99, plays=1, key=4, mode=1, bpm=120.0)  # 99 of 100 blocks -> full_revalidation
+    # stored values match the play's varying profile (a flat profile would read as noise, A3)
+    row0.seconds = json.dumps({str(i): VARYING(99)[i][1] for i in range(99)})
+    db.commit()
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    # play of trk-rec starts (session opens in full_revalidation mode) with the same varying profile
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 0}, samples=VARYING(99)), db=db, x_device_token="tok")
+    db.commit()
+    events.clear()
+    # track change beat: the daemon's prev batch carries block 99 (the missing tail) plus
+    # block 150 (anchor extrapolation beyond the song end - must be dropped)
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["waveform_samples_prev"] = [[99, [0.5, 0.5]], [150, [0.9, 0.9]]]
+    res = device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    assert res.get("waveform_ack_prev") is True  # acked although the batch was consumed
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "complete"  # tail filled the raster before finalize
+    assert row.recording_plays == 2  # play counted
+    assert row.revalidation_pending == 0
+    values = wr.recording_values(row)
+    assert len(values) == 100  # block 150 did NOT extend the stored wave
+    assert values[99] == [0.5, 0.5]
+    assert wr._load_history(row) == {"blocks": {}, "bpm": []}  # cleared at coverage 1.0
+    assert wr.get_recording(db, event.id, "trk-other") is None  # new track's row untouched
+    assert not [d for e, d in events if e == "blocks"], "no SSE blocks delta for prev samples"
+    device_routes._wf_sessions.clear()
+
+
+def test_d545_prev_samples_for_unknown_prev_title_dropped_and_acked(db, event, song, device, monkeypatch):
+    """D-545: the beat before the change had a title that matches no song of the event -
+    the prev batch is discarded, still acked."""
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    # first beat plays an unknown title (no Song row matches)
+    device_routes.heartbeat(_beat({"playing": True, "title": "Fremd", "artist": "X", "position_ms": 0}), db=db, x_device_token="tok")
+    db.commit()
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["waveform_samples_prev"] = [[50, [0.7, 0.7]]]
+    res = device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    assert res.get("waveform_ack_prev") is True
+    assert wr.get_recording(db, event.id, "trk-other") is None  # nothing merged into the new row
+    assert wr.get_recording(db, event.id, "trk-rec") is None
+    device_routes._wf_sessions.clear()
+
+
+def test_d545_prev_redelivery_dedup_per_block_index(db, event, song, device, monkeypatch):
+    """D-545: a re-delivered prev batch (lost beat) must not enter the measurement history
+    twice - dedup per block index in the session samples; merge itself is first-write-wins."""
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    # 51 of 100 blocks stored (blocks 0..50, varying profile matching the play below) -> full_revalidation
+    row0 = _d535_row(db, event, blocks=51, plays=1, key=4, mode=1, bpm=120.0)
+    stored = {str(i): VARYING(51)[i][1] for i in range(50)}
+    stored["50"] = [0.5, 0.5]
+    row0.seconds = json.dumps(stored)
+    db.commit()
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    # play delivers blocks 0..49 only (varying, so not A3-noise); block 50 arrives solely via the prev batch
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 0}, samples=VARYING(50)), db=db, x_device_token="tok")
+    db.commit()
+    # change beat with the already-stored block 50 delivered twice in the batch (re-delivery artifact)
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["waveform_samples_prev"] = [[50, [0.7, 0.7]], [50, [0.7, 0.7]]]
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    # block 50 was stored [0.5,0.5]; ONE re-measurement [0.7,0.7] -> mean [0.6,0.6]; a double
+    # delivery would give median([0.5,0.7,0.7]) = [0.7,0.7] - so [0.6,0.6] proves the dedup
+    assert wr.recording_values(row)[50] == [0.6, 0.6]
+    hist = wr._load_history(row)
+    assert hist["blocks"]["50"] == [[0.5, 0.5], [0.7, 0.7]]  # seed + exactly one measurement
+    device_routes._wf_sessions.clear()

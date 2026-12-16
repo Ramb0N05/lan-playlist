@@ -194,6 +194,16 @@ class StubCapture:
         self.discarded = getattr(self, "discarded", 0) + 1
         self.pending.clear()
 
+    def take_pending_as_prev(self):  # D-545
+        self.prev = dict(self.pending)
+        self.pending.clear()
+
+    def prev_samples(self):  # D-545
+        return [[k, self.prev[k]] for k in sorted(getattr(self, "prev", {}))]
+
+    def ack_prev(self):  # D-545
+        self.prev = {}
+
     def analysis(self):
         return {"track_key": None, "track_mode": None, "bpm": None}  # D-519: no evaluated values in stubs
 
@@ -289,6 +299,53 @@ def test_capture_discard_pending_clears_unacked_samples():
     assert cap.samples_since(-1) == []
     cap.ingest_block([0.1, 0.1], 0, 2)  # the new track records from block 0 again
     assert [k for k, _ in cap.samples_since(-1)] == [0]
+
+
+# --- D-545: prev buffer - pending samples of the previous track ride with the change beat ---
+
+
+def test_d545_take_pending_as_prev_moves_atomically_and_clears_pending():
+    cap = WaveformCapture()
+    cap.ingest_block_index([0.1, 0.2], 1700, 2)
+    cap.ingest_block_index([0.3, 0.4], 1800, 2)
+    cap.take_pending_as_prev()
+    assert cap.samples_since(-1) == []  # pending empty after the split
+    assert cap.prev_samples() == [[1700, [0.1, 0.2]], [1800, [0.3, 0.4]]]
+    # new track samples stay separate from the prev batch
+    cap.ingest_block([0.5, 0.5], 0, 2)
+    assert [k for k, _ in cap.samples_since(-1)] == [0]
+    assert [s[0] for s in cap.prev_samples()] == [1700, 1800]
+
+
+def test_d545_prev_samples_sorted_and_ack_prev_empties_only_prev():
+    cap = WaveformCapture()
+    cap.ingest_block_index([0.1, 0.1], 1800, 2)
+    cap.ingest_block_index([0.2, 0.2], 1700, 2)  # ingest order must not matter
+    cap.take_pending_as_prev()
+    assert [s[0] for s in cap.prev_samples()] == [1700, 1800]  # sorted by block index
+    cap.ingest_block_index([0.5, 0.5], 0, 2)  # new track block
+    cap.ack_prev()
+    assert cap.prev_samples() == []
+    assert [k for k, _ in cap.samples_since(-1)] == [0]  # ack_prev never touches _pending
+    # the regular ack never touches the prev buffer either (no ack collision in either direction)
+    cap.ingest_block_index([0.3, 0.3], 1750, 2)
+    cap.take_pending_as_prev()
+    cap.ack(2000)  # a high regular ack (e.g. of the new track's indices) must not clear prev
+    assert [s[0] for s in cap.prev_samples()] == [0, 1750]  # block 0 was pending at the split, it moved along
+    assert cap.samples_since(-1) == []
+
+
+def test_d545_unacked_prev_batch_dropped_with_warning(caplog):
+    cap = WaveformCapture()
+    cap.ingest_block_index([0.1, 0.1], 1800, 2)
+    cap.take_pending_as_prev()  # first change: prev = {1800}, not yet acked
+    cap.ingest_block_index([0.2, 0.2], 50, 2)
+    with caplog.at_level(logging.WARNING, logger="daemon.capture"):
+        cap.take_pending_as_prev()  # second change before the ack: older batch dropped
+    assert any("unacked prev" in r.message for r in caplog.records)
+    assert [s[0] for s in cap.prev_samples()] == [50]  # the newer batch wins
+    cap.ack_prev()
+    assert cap.prev_samples() == []
 
 
 def test_build_payload_waveform_fields():
