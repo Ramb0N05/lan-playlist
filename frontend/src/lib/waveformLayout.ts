@@ -32,11 +32,17 @@ export function computeWaveformLayout(
   containerCssWidth: number,
   dpr: number,
   values: readonly (readonly [number, number] | null)[],
+  totalBlocks?: number,
 ): WaveformLayout {
   const cssW = Number.isFinite(containerCssWidth) ? Math.max(0, containerCssWidth) : 0;
   const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   const W = Math.max(1, Math.floor(cssW * ratio)); // device-pixel width of the container
-  const n = values.length;
+  // D-533: the grid is the TOTAL block count of the song (ceil(duration_ms / 100)), not
+  // values.length - block index i always lands in grid slot [i, totalBlocks), so every bar
+  // has a fixed position at a constant card width and a growing recording builds up
+  // strictly from left to right instead of spreading over the full card width
+  const grid = Number.isFinite(totalBlocks) && (totalBlocks as number) > 0 ? Math.floor(totalBlocks as number) : values.length;
+  const n = Math.max(values.length, grid);
   if (n === 0) return { viewBoxWidth: W, columns: [] };
   const p = W / n; // device pixels per block
   const k = Math.max(1, Math.ceil(2 / p)); // aggregation factor (>= 2 device px per column)

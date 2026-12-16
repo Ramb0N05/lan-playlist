@@ -101,6 +101,37 @@ def _d526_normalize(blocks: list) -> list:
     return [[out[0][i], out[1][i]] for i in range(len(pairs))]
 
 
+# D-533: static waveform cards render ONE memoized path per channel half; the actively
+# recording (live) card renders individual rects. The DOM checks extract the per-column
+# geometry from EITHER render path via this JS helper: __waveCols(el, 'top'|'bottom')
+# returns [{x, w, h, y}] per rendered column (top half: y + h = 50, bottom half: y = 50).
+WAVE_COLS_FN = (
+    "function __waveCols(el, half){"
+    "const svg = el ? el.querySelector('svg') : null; if (!svg) return [];"
+    "const rects = Array.from(svg.querySelectorAll('rect.waveform-bar-' + half));"
+    "if (rects.length) return rects.map(r => ({x: Number(r.getAttribute('x')), w: Number(r.getAttribute('width')), h: Number(r.getAttribute('height')), y: Number(r.getAttribute('y'))}));"
+    "const p = svg.querySelector('path.waveform-bar-' + half); if (!p) return [];"
+    "const out = [];"
+    "for (const seg of p.getAttribute('d').split('M')) {"
+    "if (!seg) continue;"
+    "const m = seg.match(/^([\\d.]+) 50L[\\d.]+ ([\\d.]+)L([\\d.]+) [\\d.]+L[\\d.]+ 50Z/);"
+    "if (!m) continue;"
+    "const x0 = Number(m[1]), yMid = Number(m[2]), x1 = Number(m[3]);"
+    "out.push({x: x0, w: x1 - x0, h: yMid <= 50 ? 50 - yMid : yMid - 50, y: Math.min(yMid, 50)});"
+    "}"
+    "return out;}"
+)
+
+
+def _d533_cols(client_width: float, dpr: float, grid: int, values_len: int):
+    """D-533: with the total grid (totalBlocks = ceil(duration_ms/100)) only the columns
+    covering a non-null block render (D-481); for values dense from block 0 that is
+    every column with blockStart < values_len. Returns (W, k, m, rendered_cols)."""
+    W, k, m, cols = _d526_layout(client_width, dpr, grid)
+    rendered = [c for c in cols if c[2] < values_len]
+    return W, k, m, rendered
+
+
 def seed(db_path: Path | None = None) -> None:
     db_path = db_path or (SHOTS.parent / "ui-test.db")
     for suffix in ("", "-wal", "-shm"):
@@ -1421,12 +1452,14 @@ def main() -> int:
             driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-1']").click()
             time.sleep(1.2)
             info = driver.execute_script(
+                WAVE_COLS_FN +
                 "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
                 "const card = d.firstElementChild;"
                 "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
                 "const svg = wf ? wf.querySelector('svg') : null;"
                 "const ph = d.querySelector(\"[data-testid='song-detail-playhead']\");"
-                "return {cls: card.className, bars: svg ? svg.querySelectorAll('rect.waveform-bar').length : 0,"
+                "const top = __waveCols(wf, 'top'), bottom = __waveCols(wf, 'bottom');"
+                "return {cls: card.className, bars: top.length + bottom.length,"
                 " vb: svg ? svg.getAttribute('viewBox') : null, phLeft: ph ? parseFloat(ph.style.left) : null,"
                 " cw: wf ? wf.clientWidth : 0, dpr: window.devicePixelRatio};"
             )
@@ -1478,7 +1511,7 @@ def main() -> int:
                 time.sleep(0.25)
             w1 = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                "return {cls: el ? el.className : null, rects: el ? el.querySelectorAll('rect').length : 0,"
+                "return {cls: el ? el.className : null,"
                 " z: el ? getComputedStyle(el).zIndex : null, pos: el ? getComputedStyle(el).position : null,"
                 " cw: el ? el.clientWidth : 0, dpr: window.devicePixelRatio};"
             )
@@ -1486,22 +1519,29 @@ def main() -> int:
             # D-485/D-526: 300 api buckets rendered as two bars (left half top, right half
             # bottom) per device-pixel column (p >= 2 here -> one column per bucket)
             _W, _k, m1, _ = _d526_layout(w1["cw"], w1["dpr"], 300)
-            assert w1["rects"] == 2 * m1, f"D-485/D-526: 300 buckets -> 2 x {m1} bars expected: {w1}"
+            # D-533: static cards render one path per channel half - column count via helper
+            wcnt = driver.execute_script(
+                WAVE_COLS_FN +
+                "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                "return {top: __waveCols(el, 'top').length, bottom: __waveCols(el, 'bottom').length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
+            )
+            assert wcnt["top"] == m1 and wcnt["bottom"] == m1, f"D-485/D-526/D-533: 300 buckets -> {m1} columns per half expected (rect or path): {wcnt}"
             # D-461/D-485 geometry: the seeded buckets vary, so the bars must have differing
             # heights within their 50-high half (top: y + height = 50, bottom: y = 50,
             # height <= 50) - values >= 100 must not fill the whole card height anymore
             wgeo = driver.execute_script(
-                "const el = document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
-                "const rects = Array.from(el.querySelectorAll('rect'));"
-                "return {heights: rects.map((r) => Number(r.getAttribute('height'))),"
-                " ys: rects.map((r) => Number(r.getAttribute('y'))),"
-                " cls: rects.map((r) => r.getAttribute('class'))};"
+                WAVE_COLS_FN +
+                "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                "const top = __waveCols(el, 'top'), bottom = __waveCols(el, 'bottom');"
+                "return {heights: top.map(c => c.h).concat(bottom.map(c => c.h)),"
+                " ys: top.map(c => c.y).concat(bottom.map(c => c.y)),"
+                " halves: top.map(() => 'top').concat(bottom.map(() => 'bottom'))};"
             )
             hs = wgeo["heights"]
             assert len(set(hs)) > 50, f"D-461: bars must have varying heights (wave, not a filled area): {len(set(hs))} distinct"
             assert max(hs) <= 50.0001, f"D-485: bar height must stay within its 50-high half: {max(hs)}"
-            for y, h, c in zip(wgeo["ys"], hs, wgeo["cls"]):
-                if "waveform-bar-top" in c:
+            for y, h, half in zip(wgeo["ys"], hs, wgeo["halves"]):
+                if half == "top":
                     assert abs(y + h - 50) < 0.001, f"D-485: top bar must end at the midline (y+height=50): {y}+{h}"
                 else:
                     assert abs(y - 50) < 0.001, f"D-485: bottom bar must start at the midline (y=50): {y}"
@@ -1509,7 +1549,7 @@ def main() -> int:
             # D-485: without data nothing is rendered at all (no placeholder bar, no element)
             w2 = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
-                "return {present: !!el, rects: el ? el.querySelectorAll('rect').length : 0};"
+                "return {present: !!el};"
             )
             assert w2["present"] is False, f"D-485: t2 without data must render no waveform element: {w2}"
             # readability: the text column stays above the waveform background
@@ -1530,10 +1570,10 @@ def main() -> int:
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
                 time.sleep(0.25)
             sync = driver.execute_script(
+                WAVE_COLS_FN +
                 "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                "const svg = el.querySelector('svg');"
-                "const top = Array.from(svg.querySelectorAll('rect.waveform-bar-top')).map((r) => Number(r.getAttribute('x')));"
-                "const bottom = Array.from(svg.querySelectorAll('rect.waveform-bar-bottom')).map((r) => Number(r.getAttribute('x')));"
+                "const top = __waveCols(el, 'top').map((c) => c.x);"
+                "const bottom = __waveCols(el, 'bottom').map((c) => c.x);"
                 "return {top, bottom, cw: el.clientWidth, dpr: window.devicePixelRatio};"
             )
             top, bottom = sync["top"], sync["bottom"]
@@ -3380,11 +3420,13 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']"):
                     time.sleep(0.25)
                 return driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='" + testid + "']\");"
                     "const svg = el ? el.querySelector('svg') : null;"
-                    "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
-                    "return {cls: el ? el.className : null, n: rects.length, vb: svg ? svg.getAttribute('viewBox') : null,"
-                    " lastRight: rects.length ? Number(rects[rects.length-1].getAttribute('x')) + Number(rects[rects.length-1].getAttribute('width')) : null,"
+                    "const top = __waveCols(el, 'top'); const bottom = __waveCols(el, 'bottom');"
+                    "const last = top.length ? top[top.length-1] : null;"
+                    "return {cls: el ? el.className : null, n: top.length + bottom.length, vb: svg ? svg.getAttribute('viewBox') : null,"
+                    " lastRight: last ? last.x + last.w : null,"
                     " cw: el ? el.clientWidth : 0, dpr: el ? window.devicePixelRatio : 1,"
                     " title: el ? el.getAttribute('title') : null};"
                 )
@@ -3398,12 +3440,14 @@ def main() -> int:
                 assert w2["n"] == 2 * m2, f"D-526/D-504: 1800 raw blocks -> 2 x {m2} bars expected for t2: {w2}"
                 assert w2["vb"] == f"0 0 {W2} 100", f"D-526: device-pixel viewBox expected: {w2}"
                 # t1 is the current song with a growing recording -> only the 80 confirmed blocks
-                # (8 s) via the live override -> 2 bars per column over 80 blocks
+                # (8 s) via the live override; D-533: the grid is the TOTAL song length
+                # (200 s -> 2000 blocks), so the wave fills only the left 80/2000 of the card
                 w1 = _wave_stats(driver, daemon_url, "queue-item-1-waveform")
                 assert w1["cls"] and "waveform-active" in w1["cls"], f"D-472: growing recording must render the confirmed blocks: {w1}"
-                W1, _k1, m1, _ = _d526_layout(w1["cw"], w1["dpr"], 80)
-                assert w1["n"] == 2 * m1, f"D-526/D-504: growing renders the 80 confirmed blocks as 2 x {m1} bars: {w1}"
+                W1, _k1, _m1, cols1 = _d533_cols(w1["cw"], w1["dpr"], 2000, 80)
+                assert w1["n"] == 2 * len(cols1), f"D-526/D-533/D-504: growing renders the 80 confirmed blocks in the 2000-block grid as 2 x {len(cols1)} bars: {w1}"
                 assert w1["vb"] == f"0 0 {W1} 100", f"D-526: device-pixel viewBox expected: {w1}"
+                assert w1["lastRight"] == cols1[-1][0] + cols1[-1][1] and w1["lastRight"] < W1 - 1, f"D-533: growing wave must NOT span the full card width: {w1}"
 
             check("d473-daemon-complete-growing", c_d473_daemon_complete_and_growing)
 
@@ -3415,19 +3459,20 @@ def main() -> int:
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-1']").click()
                 time.sleep(1.2)
                 info = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
                     "const card = d.firstElementChild;"
                     "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
                     "const barsEl = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-bars']\") : null;"
                     "const svg = barsEl ? barsEl.querySelector('svg') : null;"
-                    "const bars = svg ? svg.querySelectorAll('rect.waveform-bar').length : 0;"
+                    "const bars = __waveCols(barsEl, 'top').length + __waveCols(barsEl, 'bottom').length;"
                     "const ph = d.querySelector(\"[data-testid='song-detail-playhead']\");"
                     "return {cls: card.className, w: card.getBoundingClientRect().width, bars, vb: svg ? svg.getAttribute('viewBox') : null, ph: !!ph, phLeft: ph ? ph.style.left : null,"
                     " cw: barsEl ? barsEl.clientWidth : 0, dpr: window.devicePixelRatio};"
                 )
                 assert "max-w-5xl" in info["cls"] and "w-96" not in info["cls"], f"D-494: dialog must be content-width (max-w-5xl): {info}"
-                _Wd, _kd, md, _ = _d526_layout(info["cw"], info["dpr"], 80)
-                assert info["bars"] == 2 * md, f"D-526/D-494/D-504: t1 growing 80 raw blocks -> 2 x {md} bars: {info}"
+                _Wd, _kd, _md, cols_d = _d533_cols(info["cw"], info["dpr"], 2000, 80)
+                assert info["bars"] == 2 * len(cols_d), f"D-526/D-533/D-494/D-504: t1 growing 80 raw blocks in the 2000-block grid -> 2 x {len(cols_d)} bars: {info}"
                 assert info["vb"] == f"0 0 {_Wd} 100", f"D-526/D-494/D-504: device-pixel viewBox: {info}"
                 assert info["ph"], f"D-494: current song must show the live playhead marker: {info}"
                 # t2 has no live relation; its dialog shows the stored complete wave
@@ -3436,11 +3481,12 @@ def main() -> int:
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
                 time.sleep(1.2)
                 info2 = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
                     "const wf = d.querySelector(\"[data-testid='song-detail-waveform']\");"
                     "const barsEl = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-bars']\") : null;"
                     "const svg = barsEl ? barsEl.querySelector('svg') : null;"
-                    "return {bars: svg ? svg.querySelectorAll('rect.waveform-bar').length : 0, ph: !!d.querySelector(\"[data-testid='song-detail-playhead']\"), cw: barsEl ? barsEl.clientWidth : 0, dpr: window.devicePixelRatio};"
+                    "return {bars: __waveCols(barsEl, 'top').length + __waveCols(barsEl, 'bottom').length, ph: !!d.querySelector(\"[data-testid='song-detail-playhead']\"), cw: barsEl ? barsEl.clientWidth : 0, dpr: window.devicePixelRatio};"
                 )
                 _W2, _k2, m2d, _ = _d526_layout(info2["cw"], info2["dpr"], 1800)
                 assert info2["bars"] == 2 * m2d, f"D-526/D-494/D-504: t2 complete 1800 raw blocks -> 2 x {m2d} bars: {info2}"
@@ -3455,11 +3501,12 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
                     time.sleep(0.25)
                 geo0 = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                    "return {n: el.querySelector('svg').querySelectorAll('rect.waveform-bar').length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
+                    "return {n: __waveCols(el, 'top').length + __waveCols(el, 'bottom').length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
                 )
-                _Wg, _kg, mg0, _ = _d526_layout(geo0["cw"], geo0["dpr"], 80)
-                assert geo0["n"] == 2 * mg0, f"D-526/D-504: first poll shows 80 raw blocks as 2 x {mg0} bars: {geo0}"
+                _Wg, _kg, _mg0, cols_g0 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 80)
+                assert geo0["n"] == 2 * len(cols_g0), f"D-526/D-533/D-504: first poll shows the 80 raw blocks in the 2000-block grid as 2 x {len(cols_g0)} bars: {geo0}"
                 # second poll: 5 more confirmed seconds (13 s = 130 blocks)
                 # and the playhead advanced to 13 s
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
@@ -3467,13 +3514,16 @@ def main() -> int:
                 deadline = time.time() + 9  # status poll is 2 s (D-483)
                 n1 = geo0["n"]
                 while time.time() < deadline:
-                    n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
-                    _W1, _k1, m130, _ = _d526_layout(geo0["cw"], geo0["dpr"], 130)
-                    if n1 == 2 * m130:
+                    n1 = driver.execute_script(
+                        WAVE_COLS_FN +
+                        "return __waveCols(document.querySelector(\"[data-testid='queue-item-1-waveform']\"), 'top').length * 2;"
+                    )
+                    _W1, _k1, _m130, cols_130 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 130)
+                    if n1 == 2 * len(cols_130):
                         break
                     time.sleep(0.5)
-                _W1, _k1, m130, _ = _d526_layout(geo0["cw"], geo0["dpr"], 130)
-                assert n1 == 2 * m130, f"D-526/D-504: growing waveform must grow to 2 x {m130} bars (130 blocks): {n1}"
+                _W1, _k1, _m130, cols_130 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 130)
+                assert n1 == 2 * len(cols_130), f"D-526/D-533/D-504: growing waveform must grow to 2 x {len(cols_130)} bars (130 blocks in the 2000-block grid): {n1}"
                 # playhead (progress fill) at 13 s of 200 s = 6.5% - D-488 eases the correction
                 # over ~1.5 s, so wait for the smoothed fill to converge; D-526: the wave now
                 # spans the full card width, so the last bar ends 1 device pixel before the
@@ -3482,14 +3532,15 @@ def main() -> int:
                 deadline = time.time() + 6
                 while time.time() < deadline:
                     geo = driver.execute_script(
+                        WAVE_COLS_FN +
                         "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
                         "const bar = li.querySelector(\"[data-testid='progress-bar']\");"
                         "const w = li.querySelector(\"[data-testid='queue-item-1-waveform'] svg\");"
-                        "const rects = Array.from(w.querySelectorAll('rect.waveform-bar'));"
-                        "const last = rects[rects.length-1];"
+                        "const top = __waveCols(li.querySelector(\"[data-testid='queue-item-1-waveform']\"), 'top');"
+                        "const last = top[top.length-1];"
                         "const vb = w.getAttribute('viewBox').split(' ').map(Number);"
                         "const fillPct = bar ? parseFloat(bar.style.width) : null;"
-                        "const lastRight = Number(last.getAttribute('x')) + Number(last.getAttribute('width'));"
+                        "const lastRight = last ? last.x + last.w : null;"
                         "return {fillPct, lastRight, vbW: vb[2]};"
                     )
                     if geo["fillPct"] is not None and abs(geo["fillPct"] - 6.5) < 1.5:
@@ -3497,7 +3548,11 @@ def main() -> int:
                     time.sleep(0.3)
                 assert geo["fillPct"] is not None, f"D-473: playhead fill must exist on the current row: {geo}"
                 assert abs(geo["fillPct"] - 6.5) < 1.5, f"D-473/D-488: playhead must converge to 6.5% (13 s of 200 s): {geo}"
-                assert geo["lastRight"] == geo["vbW"] - 1, f"D-526: last bar must end exactly 1 device pixel before the viewBox edge: {geo}"
+                # D-533: with the fixed 2000-block grid the 130-block wave ends at the column
+                # covering block 129 - strictly before the viewBox edge (no full-width spread)
+                _Wl, _kl, _ml, cols_l = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 130)
+                exp_last = cols_l[-1][0] + cols_l[-1][1]
+                assert geo["lastRight"] == exp_last and geo["lastRight"] < geo["vbW"] - 1, f"D-533/D-526: last bar must sit at the fixed grid position (right={exp_last}), not at the card edge: {geo}"
 
             check("d473-growing-two-polls-playhead", c_d473_growing_over_two_polls_and_playhead)
 
@@ -3511,11 +3566,12 @@ def main() -> int:
                 stats = None
                 while time.time() < deadline:
                     stats = driver.execute_script(
+                        WAVE_COLS_FN +
                         "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
                         "const svg = el ? el.querySelector('svg') : null;"
-                        "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
-                        "return {cls: el ? el.className : null, n: rects.length, vb: svg ? svg.getAttribute('viewBox') : null,"
-                        " firstX: rects.length ? Number(rects[0].getAttribute('x')) : null,"
+                        "const top = __waveCols(el, 'top'); const bottom = __waveCols(el, 'bottom');"
+                        "return {cls: el ? el.className : null, n: top.length + bottom.length, vb: svg ? svg.getAttribute('viewBox') : null,"
+                        " firstX: top.length ? top[0].x : null,"
                         " cw: el ? el.clientWidth : 0, dpr: el ? window.devicePixelRatio : 1};"
                     )
                     if stats and stats["n"] > 0:
@@ -3560,13 +3616,13 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
                     time.sleep(0.25)
                 res = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
-                    "const svg = el.querySelector('svg');"
-                    "const top = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
-                    "const bottom = Array.from(svg.querySelectorAll('rect.waveform-bar-bottom'));"
-                    "return {xsTop: top.map((r) => Number(r.getAttribute('x'))),"
-                    " xsBottom: bottom.map((r) => Number(r.getAttribute('x'))),"
-                    " hTop: top.map((r) => Number(r.getAttribute('height'))),"
+                    "const top = __waveCols(el, 'top');"
+                    "const bottom = __waveCols(el, 'bottom');"
+                    "return {xsTop: top.map((c) => c.x),"
+                    " xsBottom: bottom.map((c) => c.x),"
+                    " hTop: top.map((c) => c.h),"
                     " cw: el.clientWidth, dpr: window.devicePixelRatio};"
                 )
                 W, k, m, cols = _d526_layout(res["cw"], res["dpr"], 1800)
@@ -3590,21 +3646,22 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
                     time.sleep(0.25)
                 geo = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
                     "const svg = el.querySelector('svg');"
-                    "const rects = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
-                    "const r0 = rects[0];"
+                    "const cols = __waveCols(el, 'top');"
+                    "const r0 = cols[0];"
                     "const gaps = [];"
-                    "for (let i = 1; i < rects.length; i++) {"
-                    "  const a = rects[i-1], b = rects[i];"
-                    "  gaps.push(Number(b.getAttribute('x')) - (Number(a.getAttribute('x')) + Number(a.getAttribute('width'))));"
+                    "for (let i = 1; i < cols.length; i++) {"
+                    "  gaps.push(cols[i].x - (cols[i-1].x + cols[i-1].w));"
                     "}"
                     "const op = parseFloat(getComputedStyle(el).opacity);"
                     "const z = getComputedStyle(el).zIndex;"
-                    "const sr = rects.length ? rects[0].getAttribute('shape-rendering') : null;"
-                    "return {x0: Number(r0.getAttribute('x')), w0: Number(r0.getAttribute('width')),"
-                    " gapMin: Math.min(...gaps), gapMax: Math.max(...gaps), gapVar: gaps.length > 1 ? Math.max(...gaps) - Math.min(...gaps) : 0,"
-                    " vb: svg.getAttribute('viewBox'), opacity: op, z: z, n: rects.length, sr: sr,"
+                    "const barEl = svg.querySelector('.waveform-bar-top');"
+                    "const sr = barEl ? barEl.getAttribute('shape-rendering') : null;"
+                    "return {x0: r0 ? r0.x : null, w0: r0 ? r0.w : null,"
+                    " gapMin: gaps.length ? Math.min(...gaps) : null, gapMax: gaps.length ? Math.max(...gaps) : null, gapVar: gaps.length > 1 ? Math.max(...gaps) - Math.min(...gaps) : 0,"
+                    " vb: svg.getAttribute('viewBox'), opacity: op, z: z, n: cols.length, sr: sr,"
                     " cw: el.clientWidth, dpr: window.devicePixelRatio};"
                 )
                 W, k, m, cols = _d526_layout(geo["cw"], geo["dpr"], 1800)
@@ -3634,23 +3691,21 @@ def main() -> int:
                         time.sleep(0.25)
                     time.sleep(1.0)
                 deadline = time.time() + 15
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform'] svg rect.waveform-bar-top"):
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform'] svg .waveform-bar-top"):
                     time.sleep(0.25)
                 geo = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
                     "const svg = el.querySelector('svg');"
-                    "const rects = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
+                    "const cols = __waveCols(el, 'top');"
                     "const gaps = [];"
-                    "for (let i = 1; i < rects.length; i++) {"
-                    "  gaps.push(Number(rects[i].getAttribute('x')) - (Number(rects[i-1].getAttribute('x')) + Number(rects[i-1].getAttribute('width'))));"
+                    "for (let i = 1; i < cols.length; i++) {"
+                    "  gaps.push(cols[i].x - (cols[i-1].x + cols[i-1].w));"
                     "}"
-                    "const screenGaps = [];"
-                    "for (let i = 1; i < rects.length; i++) {"
-                    "  const a = rects[i-1].getBoundingClientRect(), b = rects[i].getBoundingClientRect();"
-                    "  screenGaps.push(b.left - a.right);"
-                    "}"
-                    "return {gaps, screenGaps, vb: svg.getAttribute('viewBox'), n: rects.length,"
-                    " cw: el.clientWidth, dpr: window.devicePixelRatio};"
+                    "const cw = el.clientWidth; const W = svg.getAttribute('viewBox').split(' ').map(Number)[2];"
+                    "const screenGaps = cols.slice(1).map((c, i) => (c.x - (cols[i].x + cols[i].w)) * cw / W);"
+                    "return {gaps, screenGaps, vb: svg.getAttribute('viewBox'), n: cols.length,"
+                    " cw: cw, dpr: window.devicePixelRatio};"
                 )
                 W, k, m, cols = _d526_layout(geo["cw"], geo["dpr"], 300)
                 assert W / 300 >= 2, f"D-526 case A needs p >= 2 (W={W}, n=300): {geo}"
@@ -3669,17 +3724,17 @@ def main() -> int:
                 # each column's value is the MAXIMUM over its covered blocks
                 driver.get(daemon_url)
                 deadline = time.time() + 15
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform'] svg rect.waveform-bar-top"):
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform'] svg .waveform-bar-top"):
                     time.sleep(0.25)
                 raw = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t2", timeout=5).json()["waveforms"]["t2"]
                 blocks = [v if isinstance(v, list) else [v, v] for v in raw]
                 norm = _d526_normalize(blocks)
                 res = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
-                    "const svg = el.querySelector('svg');"
-                    "const top = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
-                    "return {n: top.length, h: top.map((r) => Number(r.getAttribute('height'))),"
-                    " x: top.map((r) => Number(r.getAttribute('x'))),"
+                    "const top = __waveCols(el, 'top');"
+                    "return {n: top.length, h: top.map((c) => c.h),"
+                    " x: top.map((c) => c.x),"
                     " cw: el.clientWidth, dpr: window.devicePixelRatio};"
                 )
                 W, k, m, cols = _d526_layout(res["cw"], res["dpr"], 1800)
@@ -3740,10 +3795,10 @@ def main() -> int:
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
                         time.sleep(0.25)
                     res = driver.execute_script(
+                        WAVE_COLS_FN +
                         "const el = document.querySelector(\"[data-testid='queue-item-3-waveform']\");"
-                        "const svg = el.querySelector('svg');"
-                        "const top = Array.from(svg.querySelectorAll('rect.waveform-bar-top'));"
-                        "return {xs: top.map((r) => Number(r.getAttribute('x'))), n: top.length,"
+                        "const top = __waveCols(el, 'top');"
+                        "return {xs: top.map((c) => c.x), n: top.length,"
                         " cw: el.clientWidth, dpr: window.devicePixelRatio};"
                     )
                     W, k, m, cols = _d526_layout(res["cw"], res["dpr"], 300)
@@ -3755,6 +3810,73 @@ def main() -> int:
                     set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)  # restore
 
             check("d527-seeded-null-gaps-exact", c_d527_seeded_null_gaps_rendered_exactly)
+
+            def c_d533_fixed_grid_left_to_right_positions():
+                # D-533 (Fehler 5): the grid is the TOTAL song length (t1: 200 s -> 2000
+                # blocks); block i has a fixed position [i, 2000) at constant card width -
+                # the wave builds strictly left to right, positions do NOT shift when the
+                # recording grows, and a partial wave never spans the full card width
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                    time.sleep(0.25)
+                g0 = driver.execute_script(
+                    WAVE_COLS_FN +
+                    "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                    "const top = __waveCols(el, 'top');"
+                    "return {xs: top.map((c) => c.x), n: top.length, cw: el.clientWidth, dpr: window.devicePixelRatio, vb: el.querySelector('svg').getAttribute('viewBox')};"
+                )
+                W0, _k0, _m0, cols80 = _d533_cols(g0["cw"], g0["dpr"], 2000, 80)
+                assert g0["n"] == len(cols80), f"D-533: 80 blocks in the 2000-block grid -> {len(cols80)} columns: {g0['n']}"
+                assert g0["xs"] == [c[0] for c in cols80], f"D-533: column x positions must match the fixed grid: {g0['xs'][:5]} vs {[c[0] for c in cols80[:5]]}"
+                assert g0["xs"][0] == 0, f"D-533: first bar must start at device pixel 0: {g0}"
+                last0 = cols80[-1][0] + cols80[-1][1]
+                assert last0 < W0 - 1, f"D-533: partial wave (80/2000 blocks) must NOT span the full card width: lastRight={last0}, W={W0}"
+                # grow to 130 blocks -> positions of the existing bars must not shift
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"position_ms": 13000})
+                deadline = time.time() + 9
+                g1 = None
+                while time.time() < deadline:
+                    g1 = driver.execute_script(
+                        WAVE_COLS_FN +
+                        "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                        "const top = __waveCols(el, 'top');"
+                        "return {xs: top.map((c) => c.x), n: top.length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
+                    )
+                    _W1, _k1, _m1, cols130 = _d533_cols(g1["cw"], g1["dpr"], 2000, 130)
+                    if g1["n"] == len(cols130):
+                        break
+                    time.sleep(0.5)
+                _W1, _k1, _m1, cols130 = _d533_cols(g1["cw"], g1["dpr"], 2000, 130)
+                assert g1["n"] == len(cols130), f"D-533: grown to 130 blocks -> {len(cols130)} columns: {g1['n']}"
+                assert g1["xs"][: len(cols80)] == g0["xs"], f"D-533: existing bar positions must NOT shift on growth: {g0['xs'][:5]} -> {g1['xs'][:5]}"
+                assert g1["xs"] == [c[0] for c in cols130], f"D-533: grown columns must match the fixed grid: {g1['xs'][:5]} vs {[c[0] for c in cols130[:5]]}"
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000, bpm=120.0)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d533-fixed-grid-left-to-right", c_d533_fixed_grid_left_to_right_positions)
+
+            def c_d533_static_path_live_rects_render_paths():
+                # D-533 (Fehler 7): static cards (no active recording) render exactly ONE path
+                # per channel half and no rects; the actively recording current card is the
+                # only one with individual rects (waveform-bar-in keyframes per new bar)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform'] svg .waveform-bar-top"):
+                    time.sleep(0.25)
+                kinds = driver.execute_script(
+                    "function cnt(sel){const el = document.querySelector(sel); if (!el) return null; const svg = el.querySelector('svg'); return svg ? {rects: svg.querySelectorAll('rect.waveform-bar').length, paths: svg.querySelectorAll('path.waveform-bar').length} : null;}"
+                    "return {static_t2: cnt(\"[data-testid='queue-item-2-waveform']\"), live_t1: cnt(\"[data-testid='queue-item-1-waveform']\")};"
+                )
+                assert kinds["static_t2"] and kinds["static_t2"]["rects"] == 0 and kinds["static_t2"]["paths"] == 2, f"D-533: static card must render exactly 2 paths, no rects: {kinds}"
+                assert kinds["live_t1"] and kinds["live_t1"]["rects"] > 0 and kinds["live_t1"]["paths"] == 0, f"D-533: live recording card must render individual rects, no paths: {kinds}"
+
+            check("d533-static-path-live-rects", c_d533_static_path_live_rects_render_paths)
 
             def c_d506_status_poll_5s_with_sse():
                 # D-506: daemon mode with a growing recording (t1) -> live data arrives via
@@ -3781,12 +3903,13 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
                     time.sleep(0.25)
                 geo0 = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                    "return {n: el.querySelector('svg').querySelectorAll('rect.waveform-bar').length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
+                    "return {n: __waveCols(el, 'top').length + __waveCols(el, 'bottom').length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
                 )
-                _W0, _k0, m80, _ = _d526_layout(geo0["cw"], geo0["dpr"], 80)
+                _W0, _k0, _m80, cols80 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 80)
                 n0 = geo0["n"]
-                assert n0 == 2 * m80, f"D-526/D-506: initial 80 blocks -> 2 x {m80} bars: {n0}"
+                assert n0 == 2 * len(cols80), f"D-526/D-533/D-506: initial 80 blocks in the 2000-block grid -> 2 x {len(cols80)} bars: {n0}"
                 calls0 = driver.execute_script("return window.__statusCalls")
                 # force a song change in the stored report so the heartbeat opens a
                 # recording session for t1 (sessions open on song change + playing)
@@ -3805,15 +3928,18 @@ def main() -> int:
                     timeout=5,
                 )
                 deadline = time.time() + 4  # well below the 5 s status poll
-                _W1, _k1, m130, _ = _d526_layout(geo0["cw"], geo0["dpr"], 130)
+                _W1, _k1, _m130, cols130 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 130)
                 n1 = n0
                 while time.time() < deadline:
-                    n1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform'] svg\").querySelectorAll('rect.waveform-bar').length;")
-                    if n1 == 2 * m130:
+                    n1 = driver.execute_script(
+                        WAVE_COLS_FN +
+                        "return __waveCols(document.querySelector(\"[data-testid='queue-item-1-waveform']\"), 'top').length * 2;"
+                    )
+                    if n1 == 2 * len(cols130):
                         break
                     time.sleep(0.25)
                 calls1 = driver.execute_script("return window.__statusCalls")
-                assert n1 == 2 * m130, f"D-526/D-506: SSE blocks delta must grow the wave to 2 x {m130} bars (130 blocks): {n1}"
+                assert n1 == 2 * len(cols130), f"D-526/D-533/D-506: SSE blocks delta must grow the wave to 2 x {len(cols130)} bars (130 blocks in the 2000-block grid): {n1}"
                 assert calls1 - calls0 <= 1, f"D-506: growth must come from SSE, not the 5 s poll: {calls0} -> {calls1}"
                 # restore the d493 seed state (t1 growing with 130 blocks at 8 s)
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
@@ -3858,26 +3984,27 @@ def main() -> int:
 
                     def bar_count():
                         return driver.execute_script(
+                            WAVE_COLS_FN +
                             "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                            "return el ? el.querySelector('svg').querySelectorAll('rect.waveform-bar').length : 0;"
+                            "return el ? __waveCols(el, 'top').length * 2 : 0;"
                         )
 
-                    _W, _k, m80, _ = _d526_layout(geo0["cw"], geo0["dpr"], 80)
+                    _W, _k, _m80, cols80 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 80)
                     seen = [bar_count()]
-                    assert seen[0] == 2 * m80, f"D-526/D-522 seed: 80 blocks -> 2 x {m80} bars: {seen}"
+                    assert seen[0] == 2 * len(cols80), f"D-526/D-533/D-522 seed: 80 blocks in the 2000-block grid -> 2 x {len(cols80)} bars: {seen}"
                     for upto in (110, 150):
                         set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(upto)}, "growing", 200000)
-                        _Wu, _ku, mu, _ = _d526_layout(geo0["cw"], geo0["dpr"], upto)
+                        _Wu, _ku, _mu, cols_u = _d533_cols(geo0["cw"], geo0["dpr"], 2000, upto)
                         deadline = time.time() + 9  # status poll is 5 s with SSE active
                         while time.time() < deadline:
                             n = bar_count()
                             seen.append(n)
-                            if n >= 2 * mu:
+                            if n >= 2 * len(cols_u):
                                 break
                             time.sleep(0.5)
                     assert all(seen[i + 1] >= seen[i] for i in range(len(seen) - 1)), f"D-522: bar count must be non-falling over snapshots: {seen}"
-                    _Wf, _kf, m150, _ = _d526_layout(geo0["cw"], geo0["dpr"], 150)
-                    assert seen[-1] == 2 * m150, f"D-526/D-522: final 150 blocks -> 2 x {m150} bars expected: {seen}"
+                    _Wf, _kf, _m150, cols150 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 150)
+                    assert seen[-1] == 2 * len(cols150), f"D-526/D-533/D-522: final 150 blocks in the 2000-block grid -> 2 x {len(cols150)} bars expected: {seen}"
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000, bpm=120.0)
                     set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
@@ -3893,12 +4020,18 @@ def main() -> int:
                 try:
                     driver.get(daemon_url)
                     time.sleep(1.5)
+                    geo0 = driver.execute_script(
+                        "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
+                        "return {cw: el ? el.clientWidth : 0, dpr: window.devicePixelRatio};"
+                    )
                     # the old invalidated wave is served from the map while t1 is not current (D-487)
                     n_old = driver.execute_script(
+                        WAVE_COLS_FN +
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                        "return el ? el.querySelector('svg').querySelectorAll('rect.waveform-bar').length : 0;"
+                        "return el ? __waveCols(el, 'top').length * 2 : 0;"
                     )
-                    assert n_old >= 160, f"D-522 seed: old invalidated wave must be visible (>= 80 blocks x 2 = 160 bars): {n_old}"
+                    _Wo, _ko, _mo, cols_old = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 80)
+                    assert n_old == 2 * len(cols_old), f"D-522/D-533 seed: old invalidated wave (80 blocks in the 2000-block grid) must be visible as 2 x {len(cols_old)} bars: {n_old}"
                     # new recording of t1 begins: song change to Testlied + 12 new blocks (0..11)
                     httpx.post(
                         f"{daemon_url}/api/device/heartbeat",
@@ -3916,19 +4049,21 @@ def main() -> int:
                     deadline = time.time() + 12  # status poll 5 s with SSE -> second poll <= ~10 s
                     ok = False
                     last = None
+                    _Wn, _kn, _mn, cols_new = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 12)
                     while time.time() < deadline:
                         last = driver.execute_script(
+                            WAVE_COLS_FN +
                             "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                            "const svg = el ? el.querySelector('svg') : null;"
-                            "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
-                            "return {n: rects.length, firstX: rects.length ? Number(rects[0].getAttribute('x')) : null};"
+                            "const top = __waveCols(el, 'top');"
+                            "return {n: top.length * 2, firstX: top.length ? top[0].x : null};"
                         )
-                        # D-526: 12 new blocks -> 12 columns (p >= 2) -> 24 bars, first column at device pixel 0
-                        if last["n"] == 24 and last["firstX"] == 0:
+                        # D-533/D-526: 12 new blocks in the 2000-block grid -> 2 x len(cols_new)
+                        # bars, first column at device pixel 0 (fixed left-to-right build-up)
+                        if last["n"] == 2 * len(cols_new) and last["firstX"] == 0:
                             ok = True
                             break
                         time.sleep(0.5)
-                    assert ok, f"D-526/D-522: after recording start the card must show only the 12 new blocks (24 bars, firstX=0): {last}"
+                    assert ok, f"D-533/D-526/D-522: after recording start the card must show only the 12 new blocks (2 x {len(cols_new)} bars, firstX=0): {last}"
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000, bpm=120.0)
                     set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
@@ -4501,12 +4636,13 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
                     time.sleep(0.25)
                 geo0 = driver.execute_script(
+                    WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                    "return {n: el.querySelector('svg').querySelectorAll('rect.waveform-bar').length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
+                    "return {n: __waveCols(el, 'top').length + __waveCols(el, 'bottom').length, cw: el.clientWidth, dpr: window.devicePixelRatio};"
                 )
-                _W0, _k0, m130c, _ = _d526_layout(geo0["cw"], geo0["dpr"], 130)
+                _W0, _k0, _m130c, cols130c = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 130)
                 n0 = geo0["n"]
-                assert n0 == 2 * m130c, f"D-526/D-486/D-504: t1 live-growing first: 130 raw blocks -> 2 x {m130c} bars: {n0}"
+                assert n0 == 2 * len(cols130c), f"D-526/D-533/D-486/D-504: t1 live-growing first: 130 raw blocks in the 2000-block grid -> 2 x {len(cols130c)} bars: {n0}"
                 # track change to t2 + t1 finalized as partial (same 130 blocks = 13 s)
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "partial", 200000)
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
@@ -4529,17 +4665,16 @@ def main() -> int:
                 stats = None
                 while time.time() < deadline:
                     stats = driver.execute_script(
+                        WAVE_COLS_FN +
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
-                        "const svg = el ? el.querySelector('svg') : null;"
-                        "const rects = svg ? Array.from(svg.querySelectorAll('rect.waveform-bar')) : [];"
-                        "return {present: !!el, n: rects.length};"
+                        "return {present: !!el, n: el ? __waveCols(el, 'top').length * 2 : 0};"
                     )
-                    if stats and stats["present"] and stats["n"] == 2 * m130c:
+                    if stats and stats["present"] and stats["n"] == 2 * len(cols130c):
                         break
                     time.sleep(0.5)
-                assert stats and stats["present"] and stats["n"] == 2 * m130c, (
-                    f"D-526/D-486: after the song change t1's card must show the finalized recording "
-                    f"(130 raw blocks -> 2 x {m130c} bars) without a reload: {stats}"
+                assert stats and stats["present"] and stats["n"] == 2 * len(cols130c), (
+                    f"D-526/D-533/D-486: after the song change t1's card must show the finalized recording "
+                    f"(130 raw blocks in the 2000-block grid -> 2 x {len(cols130c)} bars) without a reload: {stats}"
                 )
 
             check("d486-song-change-waveform-no-reload", c_d486_waveform_after_song_change_without_reload)

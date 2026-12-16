@@ -2,7 +2,7 @@
 // and by "Meine Songs" (UserView) - identical look: position, 48x48 cover, three
 // text lines (title / artist / duration \u00b7 optional trailing; D-463: no add timestamp),
 // current-song highlight with progress fill and the 300 ms queue-wipe-in/out animation.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
 import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
@@ -26,12 +26,16 @@ export const WAVEFORM_SVG_NODE_BUDGET = 50_000;
 // Newly appearing bars grow in via the waveform-bar-in keyframe, bars with an
 // unchanged value do not re-animate (stable keys), and the height/y transition
 // smooths growing bars between status polls.
-export function WaveformBackground({
+export const WaveformBackground = memo(function WaveformBackground({
   buckets,
   testId,
+  totalBlocks,
+  live = false,
 }: {
   buckets?: ([number, number] | null)[] | null;
   testId: string;
+  totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) - fixed bar positions
+  live?: boolean; // D-533: only the actively recording card renders individual rects (bar-in keyframes)
 }) {
   const values = buckets && buckets.length ? buckets : null;
   const hasValues = values !== null;
@@ -68,17 +72,17 @@ export function WaveformBackground({
     };
   }, [hasValues]);
   const layout = useMemo(
-    () => (values && size.cssWidth > 0 ? computeWaveformLayout(size.cssWidth, size.dpr, values) : null),
-    [values, size],
+    () => (values && size.cssWidth > 0 ? computeWaveformLayout(size.cssWidth, size.dpr, values, totalBlocks) : null),
+    [values, size, totalBlocks],
   );
-  if (!values) return null; // D-485: no data -> no placeholder, render nothing
   // D-461/D-485: values are 0..255, each half is 50 high - map to 0..50
   // (h = max(0.5, v*50/255)); top half anchored at the midline growing up
   // (y = 50 - h), bottom half anchored at the midline growing down (y = 50)
   const cols = layout ? layout.columns : [];
-  // D-504: beyond the node budget render one path per channel half instead of 2 rects
-  // per column - same device-pixel geometry from the same layout (D-526)
-  if (values.length * 2 > WAVEFORM_SVG_NODE_BUDGET) {
+  // D-533 (render performance): one path string per channel half, computed once per
+  // layout (memoized) - static cards render exactly these two paths, the live recording
+  // card renders individual rects so each new bar can run the waveform-bar-in keyframe
+  const pathDs = useMemo(() => {
     let topD = "";
     let bottomD = "";
     for (const col of cols) {
@@ -91,6 +95,13 @@ export function WaveformBackground({
       topD += `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`;
       bottomD += `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`;
     }
+    return { topD, bottomD };
+  }, [cols]);
+  if (!values) return null; // D-485: no data -> no placeholder, render nothing
+  // D-533: static cards (no active recording) always render the memoized path pair;
+  // the live card renders rects, falling back to the same path geometry beyond the node
+  // budget (D-504/D-526: identical device-pixel geometry in both render paths)
+  if (!live || values.length * 2 > WAVEFORM_SVG_NODE_BUDGET) {
     return (
       <span
         ref={spanRef}
@@ -102,8 +113,8 @@ export function WaveformBackground({
       >
         {layout && (
         <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
-          <path className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" d={topD} fill="currentColor" />
-          <path className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" d={bottomD} fill="currentColor" />
+          <path className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" d={pathDs.topD} fill="currentColor" />
+          <path className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" d={pathDs.bottomD} fill="currentColor" />
         </svg>
         )}
       </span>
@@ -136,7 +147,7 @@ export function WaveformBackground({
       )}
     </span>
   );
-}
+});
 
 export interface QueueSongItem {
   position: number;
@@ -204,7 +215,7 @@ export function useQueueWipe<T extends { position: number; song_id?: number | nu
   return { currentPos, exitingBar };
 }
 
-export function QueueSongCard({
+export const QueueSongCard = memo(function QueueSongCard({
   item,
   isCurrent,
   progressMs,
@@ -214,6 +225,8 @@ export function QueueSongCard({
   testIds,
   onCoverClick,
   waveform,
+  waveformTotalBlocks,
+  waveformLive = false,
   showWaveform = true,
   waveformBpm,
   waveformKey,
@@ -227,6 +240,8 @@ export function QueueSongCard({
   testIds: QueueSongTestIds;
   onCoverClick?: (item: QueueSongItem) => void; // D-446: cover opens the song detail dialog (public home only)
   waveform?: ([number, number] | null)[] | null; // D-453/D-504: stereo values per 100 ms block for the background waveform (null -> nothing rendered)
+  waveformTotalBlocks?: number; // D-533: total grid ceil(durationMs/100) - fixed bar positions from the left
+  waveformLive?: boolean; // D-533: true only for the actively recording current card (rect render path)
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
   waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
   waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
@@ -245,7 +260,7 @@ export function QueueSongCard({
           D-470: in mode "off" nothing waveform-related is rendered at all; D-485:
           without data the component renders nothing (no placeholder) */}
       {showWaveform && (
-        <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} />
+        <WaveformBackground buckets={waveform} testId={`${testIds.row}-waveform`} totalBlocks={waveformTotalBlocks} live={waveformLive} />
       )}
       {/* D-515: Camelot key badge (own color per tonality) BEFORE the BPM badge, desktop only */}
       {showWaveform && waveformKey != null && (
@@ -330,4 +345,4 @@ export function QueueSongCard({
       {actions && <span className="relative z-10 shrink-0">{actions}</span>}
     </li>
   );
-}
+});

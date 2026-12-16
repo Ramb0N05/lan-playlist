@@ -1,6 +1,7 @@
 // ANF-050..053: public start page - status, queue, stats, charts, login button, attributions.
 // Status polls every 2 s (D-483); the progress display interpolates locally with a 1 s tick (no network).
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
 import type { PublicStats, PublicStatus } from "../api/types";
@@ -212,6 +213,54 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     if (ok) setTimeout(() => setCopied(false), 2000);
   };
 
+  // D-533 (render performance): per-track waveform values are derived ONCE per status/
+  // waveforms data change (not per rAF progress frame), so the memoized cards below receive
+  // referentially stable props and only the current card re-renders on progress frames
+  const wfByTrack = useMemo(() => {
+    const m = new Map<string, ReturnType<typeof cardWaveform>>();
+    for (const q of s?.queue ?? []) {
+      if (q.spotify_track_id) m.set(q.spotify_track_id, cardWaveform(waveformMode, q.spotify_track_id, q.duration_ms, waveforms.data?.waveforms, s?.current ?? null));
+    }
+    return m;
+  }, [waveformMode, waveforms.data, s?.current, s?.queue]);
+  // the currently recording card is the only "live" one (individual rects, bar-in keyframes)
+  const liveTrackId = s?.current?.waveform_recording_status === "growing" ? s.current.spotify_track_id : null;
+  // stable testIds per queue position (memoized -> memo() on the card sees stable props)
+  const testIdsByPos = useMemo(() => {
+    const m = new Map<number, { row: string; cover: string; progress: string; bar: string }>();
+    for (const q of s?.queue ?? []) {
+      m.set(q.position, { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" });
+    }
+    return m;
+  }, [s?.queue]);
+  // stable trailing node per queue position (badge logic unchanged)
+  const trailingByPos = useMemo(() => {
+    const m = new Map<number, ReactNode>();
+    for (const q of s?.queue ?? []) {
+      m.set(
+        q.position,
+        q.privileged ? (
+          <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
+            Privileged
+          </span>
+        ) : (
+          q.added_by && (
+            <>
+              {q.added_by}
+              {q.added_by_role && q.added_by_role !== s?.default_role && (
+                <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
+                  {q.added_by_role_display_name ?? q.added_by_role}
+                </span>
+              )}
+            </>
+          )
+        ),
+      );
+    }
+    return m;
+  }, [s?.queue, s?.default_role]);
+  const openDetailCb = useCallback((q: Parameters<typeof openDetail>[0]) => openDetail(q), [s?.default_role]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // D-447: the queue entry with the latest added_at (empty queue -> no line)
   const lastAdded = s?.queue?.length ? s.queue.reduce((a, b) => ((b.added_at ?? "") >= (a.added_at ?? "") ? b : a)) : null;
   // D-456: next-up song - no current song -> smallest queue position; current song with
@@ -350,8 +399,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
             s.queue.map((q) => {
               // MOD-385: highlight via the internal song id; null current song_id -> no match
               const isCurrent = !!s.current && s.current.song_id !== null && s.current.song_id === q.song_id;
-              // D-470/D-473: waveform per configured source mode (null in mode "off")
-              const wf = cardWaveform(waveformMode, q.spotify_track_id, q.duration_ms, waveforms.data?.waveforms, s?.current ?? null);
+              // D-533: waveform from the memoized per-track map (stable reference between frames)
+              const wf = q.spotify_track_id ? wfByTrack.get(q.spotify_track_id) : undefined;
               // D-499: BPM badge (daemon mode) - live value for the current song from the
               // status poll, stored total BPM for finished recordings via the bpms map
               const wfBpm =
@@ -371,35 +420,15 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   isCurrent={isCurrent}
                   progressMs={isCurrent && s.current ? progressMs : 0}
                   wipeOutWidthPct={exitingBar && exitingBar.position === q.position ? exitingBar.widthPct : null}
-                  onCoverClick={openDetail}
+                  onCoverClick={openDetailCb}
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
+                  waveformTotalBlocks={wf?.totalBlocks}
+                  waveformLive={isCurrent && liveTrackId === q.spotify_track_id}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
-                  trailing={
-                    q.privileged ? (
-                      <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`privileged-badge-${q.position}`}>
-                        Privileged
-                      </span>
-                    ) : (
-                      q.added_by && (
-                        <>
-                          {q.added_by}
-                          {q.added_by_role && q.added_by_role !== s.default_role && (
-                            <span className="ml-1 whitespace-nowrap rounded bg-indigo-800 px-1 text-xs" data-testid={`role-badge-${q.position}`}>
-                              {q.added_by_role_display_name ?? q.added_by_role}
-                            </span>
-                          )}
-                        </>
-                      )
-                    )
-                  }
-                  testIds={{
-                    row: `queue-item-${q.position}`,
-                    cover: `cover-${q.position}`,
-                    progress: `queue-progress-${q.position}`,
-                    bar: "progress-bar",
-                  }}
+                  trailing={trailingByPos.get(q.position)}
+                  testIds={testIdsByPos.get(q.position) ?? { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" }}
                 />
               );
             })

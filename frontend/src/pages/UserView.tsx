@@ -1,5 +1,6 @@
 // ANF-060..062: user view - budget, reset time, own songs, search/link submit, password change.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
@@ -11,7 +12,7 @@ import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attrib
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
 import { THEMES, THEME_LABELS, applyTheme, type Theme } from "../lib/theme";
-import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
+import { QueueSongCard, useQueueWipe, type QueueSongItem } from "../components/QueueSongCard";
 import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialog";
 import { Button, Card, Input, formatDuration, formatSec } from "../components/ui";
 
@@ -152,6 +153,39 @@ export function UserView() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["me"] }),
     onError: (e: any) => setMessage(e.message),
   });
+  // D-533 (render performance): per-track waveform values + stable testIds/actions are
+  // derived once per data change, so the memoized cards only re-render when their own
+  // props change (progress frames touch only the current card)
+  const wfByTrack = useMemo(() => {
+    const m = new Map<string, ReturnType<typeof cardWaveform>>();
+    for (const song of overview.data?.songs ?? []) {
+      if (song.spotify_track_id) m.set(song.spotify_track_id, cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, status.data?.current ?? null));
+    }
+    return m;
+  }, [waveformMode, waveforms.data, status.data?.current, overview.data?.songs]);
+  const liveTrackId = status.data?.current?.waveform_recording_status === "growing" ? status.data.current.spotify_track_id : null;
+  const testIdsById = useMemo(() => {
+    const m = new Map<number, { row: string; cover: string; progress: string; bar: string }>();
+    for (const song of overview.data?.songs ?? []) {
+      m.set(song.id, { row: `my-song-item-${song.id}`, cover: `my-song-cover-${song.id}`, progress: `my-song-progress-${song.id}`, bar: "my-song-progress-bar" });
+    }
+    return m;
+  }, [overview.data?.songs]);
+  const actionsById = useMemo(() => {
+    const m = new Map<number, ReactNode>();
+    for (const song of overview.data?.songs ?? []) {
+      m.set(
+        song.id,
+        song.removable ? (
+          <Button variant="danger" onClick={() => removeSong.mutate(song.id)} testId={`remove-${song.id}`}>
+            Entfernen
+          </Button>
+        ) : undefined,
+      );
+    }
+    return m;
+  }, [overview.data?.songs, removeSong]);
+  const openDetailCb = useCallback((item: QueueSongItem) => openDetail(item as NonNullable<MeOverview["songs"]>[number]), []);
   const selectTheme = (t: Theme) => {
     setTheme(t);
     applyTheme(t); // immediate effect without reload
@@ -253,8 +287,8 @@ export function UserView() {
           {o?.songs?.length ? (
             o.songs.map((s) => {
               const isCurrent = !!status.data?.current && status.data.current.song_id !== null && status.data.current.song_id === s.id;
-              // D-470/D-473: waveform per configured source mode (null in mode "off")
-              const wf = cardWaveform(waveformMode, s.spotify_track_id, s.duration_ms, waveforms.data?.waveforms, status.data?.current ?? null);
+              // D-533: waveform from the memoized per-track map (stable reference between frames)
+              const wf = s.spotify_track_id ? wfByTrack.get(s.spotify_track_id) : undefined;
               // D-499: BPM badge (daemon mode) - live value for the current song, else the stored BPM
               const wfBpm =
                 waveformMode === "daemon" && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
@@ -275,22 +309,13 @@ export function UserView() {
                   wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
+                  waveformTotalBlocks={wf?.totalBlocks}
+                  waveformLive={isCurrent && liveTrackId === s.spotify_track_id}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
-                  onCoverClick={() => openDetail(s)}
-                  actions={
-                    s.removable ? (
-                      <Button variant="danger" onClick={() => removeSong.mutate(s.id)} testId={`remove-${s.id}`}>
-                        Entfernen
-                      </Button>
-                    ) : undefined
-                  }
-                  testIds={{
-                    row: `my-song-item-${s.id}`,
-                    cover: `my-song-cover-${s.id}`,
-                    progress: `my-song-progress-${s.id}`,
-                    bar: "my-song-progress-bar",
-                  }}
+                  onCoverClick={openDetailCb}
+                  actions={actionsById.get(s.id)}
+                  testIds={testIdsById.get(s.id) ?? { row: `my-song-item-${s.id}`, cover: `my-song-cover-${s.id}`, progress: `my-song-progress-${s.id}`, bar: "my-song-progress-bar" }}
                 />
               );
             })

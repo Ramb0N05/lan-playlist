@@ -132,7 +132,12 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
               position marker sits on the wave (no text) */}
           {waveformMode !== "off" && wf?.values && (
             <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
-              <WaveformBackground buckets={wf.values} testId="song-detail-waveform-bars" />
+              <WaveformBackground
+                buckets={wf.values}
+                testId="song-detail-waveform-bars"
+                totalBlocks={wf.totalBlocks}
+                live={isCurrent && statusData?.current?.waveform_recording_status === "growing"}
+              />
               {/* D-515: Camelot key badge BEFORE the BPM badge in the waveform area, on all
                   viewports; own color per tonality, classic notation in the title */}
               {key != null && (
