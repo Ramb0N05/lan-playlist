@@ -93,6 +93,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformComplete = false,
   waveformEnergy = null,
   waveformPulse = false,
+  waveformFlags = null,
 }: {
   item: QueueSongItem;
   isCurrent: boolean;
@@ -111,6 +112,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformComplete?: boolean; // D-536: daemon mode - complete marker (coverage == 1.0); a running recording never shows it
   waveformEnergy?: number | null; // D-549: daemon mode - energy score 0..100 (null -> no badge)
   waveformPulse?: boolean; // D-544: badges of the current song pulse while initial/full_revalidation recording
+  waveformFlags?: Record<string, string[]> | null; // D-572: daemon mode - per-block feature flags (null -> no flag data)
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -140,6 +142,7 @@ export const QueueSongCard = memo(function QueueSongCard({
           keyTestId={`${testIds.row}-waveform-key`}
           bpmTestId={`${testIds.row}-waveform-bpm`}
           energyTestId={`${testIds.row}-waveform-energy`}
+          featureFlags={waveformFlags}
         />
       )}
       {/* D-536: complete marker in the badge style of the key/BPM badges, top right;

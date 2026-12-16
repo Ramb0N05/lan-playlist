@@ -19,6 +19,14 @@
 // status polls.
 import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { computeWaveformLayout } from "../lib/waveformLayout";
+import {
+  buildFeatureGroups,
+  computeGroupIconGeometries,
+  tintColor,
+  tintForBlock,
+  type FeatureGroup,
+} from "../lib/featureFlags";
+import { FeatureIcon } from "./FeatureIcon";
 import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
 
 // D-504: SVG node budget per visible page - beyond 50,000 waveform bar nodes the bars
@@ -47,6 +55,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   keyTestId,
   bpmTestId,
   energyTestId,
+  featureFlags,
 }: {
   values: ([number, number] | null)[] | null | undefined;
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) - fixed bar positions
@@ -60,12 +69,14 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   keyTestId: string;
   bpmTestId: string;
   energyTestId: string; // D-549
+  featureFlags?: Record<string, string[]> | null; // D-572: per-block song-feature flags (null = no flag data)
 }) {
   const hasValues = values != null && values.length > 0;
   const spanRef = useRef<HTMLSpanElement>(null);
   // D-526: measured container size in CSS pixels + the current devicePixelRatio;
   // ResizeObserver per instance + matchMedia for dpr changes, recompute on rAF
-  const [size, setSize] = useState<{ cssWidth: number; dpr: number }>({ cssWidth: 0, dpr: 1 });
+  // D-572: cssHeight is measured too - the feature icons size against the block-area height in device px
+  const [size, setSize] = useState<{ cssWidth: number; cssHeight: number; dpr: number }>({ cssWidth: 0, cssHeight: 0, dpr: 1 });
   useLayoutEffect(() => {
     if (!hasValues) return undefined;
     const el = spanRef.current;
@@ -73,8 +84,9 @@ export const WaveformDisplay = memo(function WaveformDisplay({
     let raf = 0;
     const update = () => {
       const cssWidth = el.clientWidth;
+      const cssHeight = el.clientHeight;
       const dpr = window.devicePixelRatio || 1;
-      setSize((prev) => (prev.cssWidth === cssWidth && prev.dpr === dpr ? prev : { cssWidth, dpr }));
+      setSize((prev) => (prev.cssWidth === cssWidth && prev.cssHeight === cssHeight && prev.dpr === dpr ? prev : { cssWidth, cssHeight, dpr }));
     };
     update(); // synchronous first measurement (before paint)
     const ro = new ResizeObserver(() => {
@@ -102,12 +114,41 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   // (h = max(0.5, v*50/255)); top half anchored at the midline growing up
   // (y = 50 - h), bottom half anchored at the midline growing down (y = 50)
   const cols = layout ? layout.columns : [];
+  // D-572: feature groups from the per-block flags (null = no flag data -> no groups);
+  // icon geometry in viewBox units, side = min(group width px, block-area height px - 3),
+  // centered on the midline y = 50, rendered only at >= GROUP_ICON_MIN_PX total width
+  const featureGroups: FeatureGroup[] = useMemo(() => buildFeatureGroups(featureFlags), [featureFlags]);
+  const iconGeos = useMemo(() => {
+    if (!layout || featureGroups.length === 0 || size.cssHeight <= 0) return [];
+    return computeGroupIconGeometries(featureGroups, cols, size.cssHeight * size.dpr);
+  }, [featureGroups, cols, layout, size]);
+  // D-572: per-column winner flag (a column is tinted when any covered block lies in a group span)
+  const colTint = useMemo(() => {
+    if (featureGroups.length === 0) return new Map<number, string>();
+    const m = new Map<number, string>();
+    for (const col of cols) {
+      for (let b = col.blockStart; b < col.blockEnd; b++) {
+        const w = tintForBlock(featureGroups, b);
+        if (w) {
+          m.set(col.x, tintColor(w));
+          break;
+        }
+      }
+    }
+    return m;
+  }, [featureGroups, cols]);
   // D-533 (render performance): one path string per channel half, computed once per
   // layout (memoized) - static cards render exactly these two paths, the live recording
-  // card renders individual rects so each new bar can run the waveform-bar-in keyframe
+  // card renders individual rects so each new bar can run the waveform-bar-in keyframe.
+  // D-572: in path mode the bars are split into tint runs (fill = color-mix of the winner
+  // color into the original currentColor), so tinted and untinted segments coexist
   const pathDs = useMemo(() => {
-    let topD = "";
-    let bottomD = "";
+    const segs: { top: { d: string; fill: string | null }[]; bottom: { d: string; fill: string | null }[] } = { top: [], bottom: [] };
+    const push = (arr: { d: string; fill: string | null }[], d: string, fill: string | null) => {
+      const last = arr[arr.length - 1];
+      if (last && last.fill === fill) last.d += d;
+      else arr.push({ d, fill });
+    };
     for (const col of cols) {
       const v = col.value;
       if (v === null) continue; // D-481: no column rendered
@@ -115,11 +156,12 @@ export const WaveformDisplay = memo(function WaveformDisplay({
       const hr = Math.max(0.5, (v[1] * 50) / 255);
       const x0 = col.x;
       const x1 = col.x + col.width; // bar spans [x0, x1)
-      topD += `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`;
-      bottomD += `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`;
+      const fill = colTint.get(col.x) ?? null;
+      push(segs.top, `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`, fill);
+      push(segs.bottom, `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`, fill);
     }
-    return { topD, bottomD };
-  }, [cols]);
+    return segs;
+  }, [cols, colTint]);
   const visCls = badgesDesktopOnly ? "hidden md:block" : "";
   const energyVisible = energy != null;
   const showBadges = tonality != null || bpm != null || energyVisible;
@@ -135,6 +177,8 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           layout={layout}
           cols={cols}
           pathDs={pathDs}
+          colTint={colTint}
+          iconGeos={iconGeos}
           nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
         />
       )}
@@ -192,6 +236,8 @@ function WaveformBars({
   layout,
   cols,
   pathDs,
+  colTint,
+  iconGeos,
   nodeBudget,
 }: {
   spanRef: RefObject<HTMLSpanElement | null>;
@@ -200,9 +246,27 @@ function WaveformBars({
   values: ([number, number] | null)[];
   layout: ReturnType<typeof computeWaveformLayout> | null;
   cols: ReturnType<typeof computeWaveformLayout>["columns"];
-  pathDs: { topD: string; bottomD: string };
+  pathDs: { top: { d: string; fill: string | null }[]; bottom: { d: string; fill: string | null }[] };
+  colTint: Map<number, string>; // D-572: column x -> tint fill (winner color mixed into currentColor)
+  iconGeos: ReturnType<typeof computeGroupIconGeometries>; // D-572: feature-group icons (above bars, below text)
   nodeBudget: boolean;
 }) {
+  // D-572: feature icons render in BOTH render paths, directly on the bars (after them in
+  // document order) and always behind text/covers (the whole bars span is z-0, badges z-10)
+  const icons = (
+    <>
+      {iconGeos.map((geo) => (
+        <FeatureIcon
+          key={`${geo.group.start}-${geo.group.end}`}
+          flag={geo.group.winner}
+          x={geo.x}
+          y={geo.y}
+          size={geo.size}
+          testId={`${testId}-flag-${geo.group.winner}`}
+        />
+      ))}
+    </>
+  );
   // D-533: static cards (no active recording) always render the memoized path pair;
   // the live card renders rects, falling back to the same path geometry beyond the node
   // budget (D-504/D-526: identical device-pixel geometry in both render paths)
@@ -218,8 +282,13 @@ function WaveformBars({
       >
         {layout && (
         <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
-          <path className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" d={pathDs.topD} fill="currentColor" />
-          <path className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" d={pathDs.bottomD} fill="currentColor" />
+          {pathDs.top.map((s, i) => (
+            <path key={`t${i}`} className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" d={s.d} fill={s.fill ?? "currentColor"} />
+          ))}
+          {pathDs.bottom.map((s, i) => (
+            <path key={`b${i}`} className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" d={s.d} fill={s.fill ?? "currentColor"} />
+          ))}
+          {icons}
         </svg>
         )}
       </span>
@@ -240,14 +309,16 @@ function WaveformBars({
           if (v === null) return null; // D-481: no bar for an all-null column
           const hl = Math.max(0.5, (v[0] * 50) / 255);
           const hr = Math.max(0.5, (v[1] * 50) / 255);
+          const fill = colTint.get(col.x) ?? "currentColor"; // D-572: tint mixes into the original bar color
           return (
             <g key={col.x}>
               {/* D-526: bar spans [col.x, col.x + col.width) in device pixels */}
-              <rect className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill="currentColor" />
-              <rect className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill="currentColor" />
+              <rect className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill={fill} />
+              <rect className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill={fill} />
             </g>
           );
         })}
+        {icons}
       </svg>
       )}
     </span>

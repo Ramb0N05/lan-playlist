@@ -31,6 +31,7 @@ export interface PublicStatus {
     waveform_energy?: number | null; // D-549: daemon mode, live energy score of the current song (0..100, null without data)
     waveform_key?: { key: number; mode: number } | null; // D-515: daemon mode, tonality of the current song
     waveform_record_mode?: "initial" | "full_revalidation" | "partial_refetch" | null; // D-544: daemon mode, recording mode of the current song (null outside daemon mode / without recording need)
+    waveform_flags?: Record<string, string[]> | null; // D-572: daemon mode, live per-block feature flags of the current song (null = no flag data)
     latency_ms?: number | null; // D-521: measured transport delay of the last heartbeat beat
   } | null;
   queue: {

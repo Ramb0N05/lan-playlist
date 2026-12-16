@@ -1,0 +1,130 @@
+// D-572 (F5): unit check of the feature-group logic (frontend/src/lib/featureFlags.ts) - run
+// with plain Node (type stripping), wired into ui_dom_check.py so it runs in the ui-tests CI job.
+// Covers the boundary cases: majority exactly 50% -> no majority (priority decides), merge gap
+// exactly as long as the shorter group -> NO merge (strictly smaller), gap < shorter -> merge
+// (transitive), icon only at >= 24 device px total width, icon side = min(group width, block-area
+// height - 3) centered on y = 50, multi-flag blocks count for each flag, null flags -> no groups.
+import {
+  buildFeatureGroups,
+  groupWinner,
+  computeGroupIconGeometries,
+  tintForBlock,
+  tintColor,
+  FEATURE_COLORS,
+  FEATURE_TINT_MIX_PCT,
+  GROUP_ICON_MIN_PX,
+  GROUP_ICON_HEIGHT_MARGIN_PX,
+} from "../src/lib/featureFlags.ts";
+
+let failures = 0;
+const assert = (cond, msg) => {
+  if (!cond) {
+    failures++;
+    console.error("FAIL:", msg);
+  }
+};
+const eq = (a, b, msg) => assert(JSON.stringify(a) === JSON.stringify(b), `${msg} (got ${JSON.stringify(a)}, want ${JSON.stringify(b)})`);
+
+// 1) null / empty flags -> no groups
+assert(buildFeatureGroups(null).length === 0, "null flags -> no groups");
+assert(buildFeatureGroups({}).length === 0, "empty flags -> no groups");
+assert(buildFeatureGroups({ "5": [] }).length === 0, "flag block with empty list is not a group");
+
+// 2) maximal runs: adjacent flag blocks form one group, a gap splits groups
+{
+  const flags = { 0: ["zaag"], 1: ["zaag"], 2: ["zaag"], 5: ["metal_wall"], 6: ["metal_wall"] };
+  const groups = buildFeatureGroups(flags);
+  eq(groups.map((g) => [g.start, g.end, g.winner]), [[0, 2, "zaag"], [5, 6, "metal_wall"]], "two runs");
+}
+
+// 3) winner: strict majority > 50% wins; exactly 50% is NO majority -> max count + priority
+{
+  // 4 blocks, zaag on 2 (exactly 50%) and triplet_kick on 2 (exactly 50%) -> no majority; tie 2:2 -> priority ZAAG
+  const blockFlags = new Map([[0, new Set(["zaag"])], [1, new Set(["zaag"])], [2, new Set(["triplet_kick"])], [3, new Set(["triplet_kick"])]]);
+  eq(groupWinner(blockFlags, 0, 3), "zaag", "50% zaag + 50% triplet -> priority ZAAG");
+  // 5 blocks, zaag on 3 (>50%) -> zaag even though triplet on 2
+  const bf2 = new Map([[0, new Set(["zaag"])], [1, new Set(["zaag"])], [2, new Set(["zaag"])], [3, new Set(["triplet_kick"])], [4, new Set(["triplet_kick"])]]);
+  eq(groupWinner(bf2, 0, 4), "zaag", "3/5 zaag > 50% wins");
+  // no majority, max count decides: metal_wall on 3, zaag on 2 of 6 -> metal_wall (3 > 2, no priority needed)
+  const bf3 = new Map([[0, new Set(["metal_wall"])], [1, new Set(["metal_wall"])], [2, new Set(["metal_wall"])], [3, new Set(["zaag"])], [4, new Set(["zaag"])], [5, new Set()]]);
+  eq(groupWinner(bf3, 0, 5), "metal_wall", "max count wins without majority");
+  // multi-flag block counts for EACH flag: 2 blocks, one with [zaag, triplet_kick] one with [triplet_kick]
+  // -> triplet 2/2 = 100% > 50% wins; zaag 1/2 = 50% no majority
+  const bf4 = new Map([[0, new Set(["zaag", "triplet_kick"])], [1, new Set(["triplet_kick"])]]);
+  eq(groupWinner(bf4, 0, 1), "triplet_kick", "multi-flag block counts for each flag");
+}
+
+// 4) merging: gap < min(lenA, lenB) merges (transitive), gap == min(lenA, lenB) does NOT (strictly smaller)
+{
+  // A: blocks 0..3 (len 4), gap 3 blocks (4,5,6), B: blocks 7..10 (len 4) -> gap 3 < 4 -> merge, span 0..10
+  const flags = {};
+  for (const b of [0, 1, 2, 3, 7, 8, 9, 10]) flags[b] = ["zaag"];
+  const groups = buildFeatureGroups(flags);
+  eq(groups.length, 1, "gap 3 < len 4 merges");
+  eq([groups[0].start, groups[0].end], [0, 10], "merged span includes the gap");
+  // gap exactly as long as the shorter group: A len 4 (0..3), gap 4 (4..7), B len 4 (8..11) -> 4 < 4 false -> NO merge
+  const flags2 = {};
+  for (const b of [0, 1, 2, 3, 8, 9, 10, 11]) flags2[b] = ["zaag"];
+  eq(buildFeatureGroups(flags2).length, 2, "gap == shorter length -> no merge (strictly smaller)");
+  // transitive: A len 6 (0..5), gap 2, B len 2 (8..9), gap 1, C len 2 (11..12): A+B merge (2<2? no -> 2 < min(6,2)=2 false!) 
+  // use: A len 6 (0..5), gap 1 (6), B len 2 (7..8) -> 1 < 2 merge -> span 0..8 (len 9); then gap 1 (9), C len 2 (10..11) -> 1 < min(9,2)=2 -> merge
+  const flags3 = {};
+  for (const b of [0, 1, 2, 3, 4, 5, 7, 8, 10, 11]) flags3[b] = ["zaag"];
+  const g3 = buildFeatureGroups(flags3);
+  eq(g3.length, 1, "transitive merge");
+  eq([g3[0].start, g3[0].end], [0, 11], "transitive merged span");
+}
+
+// 5) tint: blocks of a (merged) group incl. gap blocks are tinted with the winner color; others not
+{
+  const flags = {};
+  for (const b of [0, 1, 2, 3, 7, 8, 9, 10]) flags[b] = ["zaag"];
+  const groups = buildFeatureGroups(flags); // one merged group 0..10, winner zaag
+  assert(tintForBlock(groups, 5) === "zaag", "gap block inside merged group is tinted");
+  assert(tintForBlock(groups, 11) === null, "block outside any group not tinted");
+  eq(tintColor("zaag"), `color-mix(in srgb, ${FEATURE_COLORS.zaag} ${FEATURE_TINT_MIX_PCT}%, currentColor)`, "tint mixes winner color into currentColor");
+}
+
+// 6) icon geometry: min 24 px total width, square side = min(widthPx, heightPx - 3), centered on y = 50
+{
+  // columns: 100 device px wide card, 10 columns of 10 px covering blocks 0..9
+  const columns = Array.from({ length: 10 }, (_, c) => ({ x: c * 10, width: 10, blockStart: c, blockEnd: c + 1 }));
+  const flags = {};
+  for (const b of [0, 1]) flags[b] = ["zaag"]; // group span blocks 0..1 -> width 20 px < 24 -> no icon
+  let geos = computeGroupIconGeometries(buildFeatureGroups(flags), columns, 72);
+  eq(geos.length, 0, "width 20 px < 24 px -> no icon");
+  for (const b of [0, 1, 2]) flags[b] = ["zaag"]; // width 30 px >= 24 -> icon
+  geos = computeGroupIconGeometries(buildFeatureGroups(flags), columns, 72);
+  eq(geos.length, 1, "width 30 px >= 24 px -> icon");
+  const g = geos[0];
+  eq(g.widthPx, 30, "group width in device px");
+  // side = min(30, 72 - 3) = 30 px -> viewBox units: 30 * 100 / 72
+  const sizeVb = (30 * 100) / 72;
+  assert(Math.abs(g.size - sizeVb) < 1e-9, "icon side = min(group width, height - 3)");
+  assert(Math.abs(g.y + g.size / 2 - 50) < 1e-9, "icon center exactly on y = 50");
+  assert(Math.abs(g.x + g.size / 2 - 15) < 1e-9, "icon horizontally centered in the group (center x = 15)");
+  // exactly 24 px -> icon; height-limited: wide group, small height -> side = height - 3
+  const flags24 = {};
+  for (const b of [0, 1, 2]) flags24[b] = ["metal_wall"]; // 30 px... use 24 px: blocks 0..1 + col width 12
+  const cols24 = Array.from({ length: 10 }, (_, c) => ({ x: c * 12, width: 12, blockStart: c, blockEnd: c + 1 }));
+  const f24 = { 0: ["zaag"], 1: ["zaag"] }; // width 24 px exactly
+  geos = computeGroupIconGeometries(buildFeatureGroups(f24), cols24, 72);
+  eq(geos.length, 1, "exactly 24 px -> icon rendered");
+  const f23 = { 0: ["zaag"], 1: ["zaag"] };
+  const cols23 = Array.from({ length: 10 }, (_, c) => ({ x: c * 11, width: 11, blockStart: c, blockEnd: c + 1 })); // 22 px
+  eq(computeGroupIconGeometries(buildFeatureGroups(f23), cols23, 72).length, 0, "22 px < 24 px -> no icon");
+  // height-limited: group 80 px wide, block area 40 px high -> side = 37 px -> viewBox 92.5
+  const colsWide = Array.from({ length: 10 }, (_, c) => ({ x: c * 8, width: 8, blockStart: c, blockEnd: c + 1 }));
+  const fWide = {};
+  for (let b = 0; b < 10; b++) fWide[b] = ["reverse_bass"]; // 80 px
+  geos = computeGroupIconGeometries(buildFeatureGroups(fWide), colsWide, 40);
+  eq(geos.length, 1, "wide group icon");
+  assert(Math.abs(geos[0].size - ((40 - GROUP_ICON_HEIGHT_MARGIN_PX) * 100) / 40) < 1e-9, "icon side = block height - 3 when width is larger");
+  assert(Math.abs(geos[0].y - (50 - geos[0].size / 2)) < 1e-9, "icon top = 50 - size/2");
+}
+
+if (failures > 0) {
+  console.error(`${failures} feature_flags_unit_check assertion(s) failed`);
+  process.exit(1);
+}
+console.log("feature_flags_unit_check: all assertions passed");

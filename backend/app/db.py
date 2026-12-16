@@ -149,6 +149,9 @@ def _migrate(engine) -> None:
         for col in ("median_dbfs", "dynamics_db", "silence_share", "energy_score", "intro_peak_db"):
             if col not in twr_cols:
                 conn.execute(text(f"ALTER TABLE track_waveform_recording ADD COLUMN {col} REAL"))
+        # D-570: per-block song-feature flags JSON; NULL = no flag data (altrow marker)
+        if "feature_flags" not in twr_cols:
+            conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN feature_flags TEXT"))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

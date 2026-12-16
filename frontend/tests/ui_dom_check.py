@@ -435,6 +435,16 @@ def main() -> int:
     if _ph.returncode != 0:
         print(_ph.stderr.strip())
         raise SystemExit("playhead_unit_check failed")
+    # D-572: feature-group unit check (majority exactly 50% -> priority, merge gap == shorter
+    # length -> no merge, transitive merge, icon >= 24 px / height-3 / centered on y=50)
+    _ff = subprocess.run(
+        ["node", str(Path(__file__).parent / "feature_flags_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_ff.stdout.strip())
+    if _ff.returncode != 0:
+        print(_ff.stderr.strip())
+        raise SystemExit("feature_flags_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})
@@ -487,6 +497,19 @@ def main() -> int:
 
         def text_of(testid: str) -> str:
             return has(testid).text
+
+        def wait_js(script: str, timeout: float = 12.0):
+            # poll a JS expression until it returns a truthy value - used where the read
+            # depends on an async query (e.g. the waveforms keys/energies maps that feed the
+            # dialog badges); a single immediate read flakes under CI load
+            deadline = time.time() + timeout
+            while True:
+                val = driver.execute_script(script)
+                if val:
+                    return val
+                if time.time() >= deadline:
+                    return val
+                time.sleep(0.2)
 
         # --- public home (ANF-050..053) ---
         driver.get(BACKEND_URL)  # pristine state, full reload required
@@ -1144,13 +1167,29 @@ def main() -> int:
             set_daemon_playback(True, 1000)
             set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
             driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
-            has("current-song")  # wait for current-song instead of fixed sleep
-            if to_monitoring:
-                has("nav-admin").click()
-                time.sleep(0.8)
-                set_daemon_playback(True, 1000)  # keep the daemon report fresh for the monitoring fetch
-                has("tab-monitoring").click()
-                time.sleep(1.2)
+            # the SPA restores the last view from localStorage (App.tsx VIEW_KEY), so the reload
+            # may land directly on the restored admin monitoring page where no current-song
+            # element exists - accept both landing pages
+            deadline = time.time() + 45.0
+            while time.time() < deadline:
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-song']"):
+                    break
+                if to_monitoring and driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin']"):
+                    break
+                time.sleep(0.2)
+            if driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-song']"):
+                if to_monitoring:
+                    has("nav-admin").click()
+                    time.sleep(0.8)
+                    set_daemon_playback(True, 1000)  # keep the daemon report fresh for the monitoring fetch
+                    has("tab-monitoring").click()
+                    time.sleep(1.2)
+            else:
+                # landed on the restored monitoring page directly (or backend stall): make sure
+                # we really are on monitoring; otherwise one full reload to the public page
+                if not (to_monitoring and driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin']")):
+                    driver.get(BACKEND_URL)
+                    has("current-song", timeout=45.0)
 
         def assert_hint_for(val) -> None:
             if val in BADGE_TEXTS:
@@ -1187,10 +1226,23 @@ def main() -> int:
                 "return {chartX: cr.x, chartW: cr.width, chartH: cr.height, ticks};"
             )
 
+        def _chart_ticks_loaded(timeout: float = 12.0):
+            # the chart element renders before the /api/public/stats/charts fetch resolves;
+            # poll until at least one tick label exists (an immediate read flakes under CI load)
+            deadline = time.time() + timeout
+            while True:
+                data = _chart_ticks()
+                if data and data["ticks"]:
+                    return data
+                if time.time() >= deadline:
+                    return data
+                time.sleep(0.25)
+
         def c_chart_plays_readable():
             # B6: horizontal layout; every song title renders as a full, in-bounds tick label
-            data = _chart_ticks()
+            data = _chart_ticks_loaded()  # wait until the stats fetch resolved (ticks non-empty)
             assert data, "chart-public-plays not rendered"
+            assert data["ticks"], "plays chart has no tick labels (stats fetch not resolved)"
             tick_texts = [t["txt"] for t in data["ticks"]]
             # B1: category labels are "#{position} {title}"
             assert "#1 Testlied" in tick_texts and "#2 Adminsong" in tick_texts, f"plays chart tick labels: {tick_texts}"
@@ -1266,9 +1318,10 @@ def main() -> int:
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"):
                 time.sleep(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"), "chart-public-plays not found"
-            time.sleep(0.6)
             # desktop 1280px: two columns side by side, renamed headings
-            geo = driver.execute_script(
+            # poll until the stats fetch resolved (at least one plays tick label) - an
+            # immediate read flakes under CI load
+            geo_script = (
                 "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
                 "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
                 "const pr = p.getBoundingClientRect(); const qr = q.getBoundingClientRect();"
@@ -1278,6 +1331,14 @@ def main() -> int:
                 "return {pTop: pr.top, qTop: qr.top, pLeft: pr.left, qLeft: qr.left, pW: pr.width, qW: qr.width,"
                 " ph, qh, pTicks, qTicks};"
             )
+            geo = None
+            deadline = time.time() + 12
+            while time.time() < deadline:
+                geo = driver.execute_script(geo_script)
+                if geo and geo.get("pTicks"):
+                    break
+                time.sleep(0.25)
+            assert geo and geo.get("pTicks"), "plays chart ticks not loaded (stats fetch unresolved)"
             assert geo["ph"] == "Plays je Song" and geo["qh"] == "Partial-Plays je Song", f"D-445 headings: {geo['ph']!r} / {geo['qh']!r}"
             assert abs(geo["pTop"] - geo["qTop"]) < 3 and geo["qLeft"] > geo["pLeft"] + 50, f"D-445: side by side at 1280px: {geo}"
             # D-464: from md the plays plot area is 15% wider than the partial plot area
@@ -2395,8 +2456,16 @@ def main() -> int:
         def c_queue_hint_only_concrete_states_monitoring():
             # MOD-378: same rendering rules on the monitoring page (same shared component)
             for val in ("ok", None, "garbage-state", "foreign_playlist", "manual_queue", "unknown"):
-                reload_with_queue_override(val, to_monitoring=True)
-                assert_hint_for(val)
+                try:
+                    reload_with_queue_override(val, to_monitoring=True)
+                    assert_hint_for(val)
+                except Exception:
+                    # debug: where was the browser when current-song was missing?
+                    has_cs = bool(driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-song']"))
+                    body = " ".join(driver.execute_script("return document.body ? document.body.innerText : ''").split())[:400]
+                    print(f"DEBUG monitoring val={val!r} url={driver.current_url} has_current_song={has_cs}")
+                    print("DEBUG body:", body)
+                    raise
 
         check("queue-state-hint-only-concrete-monitoring", c_queue_hint_only_concrete_states_monitoring)
         # reset override + fresh playback state so the following checks see a current track
@@ -4461,7 +4530,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 time.sleep(2.0)
                 _close_dialog_if_open()
-                badge = driver.execute_script(
+                badge = wait_js(
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
                 )
@@ -4473,7 +4542,7 @@ def main() -> int:
                 # D-512 (aendert D-499): the dialog BPM lives in the waveform area (testid
                 # song-detail-waveform-bpm), not in a separate "BPM: ..." line anymore
                 assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-bpm']"), "D-512: the separate BPM line must be gone"
-                bpm_badge = driver.execute_script(
+                bpm_badge = wait_js(
                     "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
                     "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-bpm']\") : null;"
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
@@ -4513,7 +4582,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     time.sleep(2.0)
                     _close_dialog_if_open()
-                    badge = driver.execute_script(
+                    badge = wait_js(
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
                         "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display, color: getComputedStyle(el).color} : null;"
                     )
@@ -4530,7 +4599,7 @@ def main() -> int:
                     # dialog: key badge in the waveform area before the BPM badge
                     driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
                     has("song-detail-dialog")  # wait for song-detail-dialog instead of fixed sleep
-                    dbadge = driver.execute_script(
+                    dbadge = wait_js(
                         "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
                         "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-key']\") : null;"
                         "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display} : null;"
@@ -4585,7 +4654,7 @@ def main() -> int:
                     time.sleep(2.0)
 
                     def badge(tid):
-                        return driver.execute_script(
+                        return wait_js(
                             f"const el = document.querySelector(\"[data-testid='queue-item-{tid}-waveform-key']\");"
                             "return el ? el.textContent : null;"
                         )
@@ -4596,7 +4665,7 @@ def main() -> int:
                     # dialog of t3 shows 11A as well (all viewports)
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-3']").click()
                     has("song-detail-dialog")  # wait for song-detail-dialog instead of fixed sleep
-                    dbadge = driver.execute_script(
+                    dbadge = wait_js(
                         "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
                         "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-key']\") : null;"
                         "return el ? el.textContent : null;"

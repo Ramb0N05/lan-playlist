@@ -23,9 +23,11 @@ uptempo/frenchcore reach 200-230+) - the fundamental period is the highest-BPM c
 autocorrelation reaches FUNDAMENTAL_STRENGTH_SHARE (0.7 since D-564, was 90% in D-528b) of the
 strongest candidate (Ellis-style; selection by strength, not by proximity to 120 BPM).
 
-Incremental accumulation (D-524): no song-length PCM is kept - only a FIXED 2 s PCM ring
-(constant memory) plus per block the chroma vector and the newly emitted onset frames, so the
-analysis memory is independent of the song length in PCM terms. The capture read stays the
+Incremental accumulation (D-524): no song-length PCM is kept - only a FIXED RING_SEC PCM ring
+(constant memory, D-568: 10 s ~ 3.5 MB float64 mono at 44.1 kHz) plus per block the chroma
+vector and the newly emitted onset frames, so the analysis memory is independent of the song
+length in PCM terms. The per-block onset cost stays O(block), not proportional to RING_SEC
+(D-568: incremental frame computation from a small context tail). The capture read stays the
 only audio source (no second stream is opened). Live estimates refresh every ANALYSIS_INTERVAL_SEC
 of audio from the rolling window; at a track change/stop the FINAL values are recomputed from the
 full-song accumulation (SongAccumulator.final_estimate) and transported with the beat that
@@ -55,7 +57,11 @@ CHROMA_BINS = 12
 
 # D-528: fixed PCM ring for a continuous onset envelope across the 100 ms block boundaries
 # (constant memory, independent of song length; only evaluated values ever leave the daemon)
-RING_SEC = 2.0
+# D-568 (aendert D-528): RING_SEC 2.0 -> 10.0 - the ring is now also the feature-detection
+# window (D-569). ~3.5 MB float64 mono at 44.1 kHz, still constant. The per-block onset
+# cost does NOT grow with the ring: _onset_ring computes only the new frames from a small
+# hop-aligned context tail (incremental, D-568), never the whole 10 s window per block.
+RING_SEC = 10.0
 # D-528b: a metrical candidate counts as fundamental when its autocorrelation strength
 # reaches this share of the strongest candidate's strength. D-564 (aendert D-528b):
 # lowered 0.9 -> 0.7 - for click-like uptempo envelopes the autocorrelation at the
@@ -86,6 +92,44 @@ KEY_PROFILE_SETS = (
 
 BPM_MIN = 60.0
 BPM_MAX = 240.0  # D-564 (R5, aendert D-528): uptempo/frenchcore reach 200-230+, so the range now spans 60..240
+
+# --- D-569: per-block song-feature flags (evaluated values only - song-feature
+# recognition, NOT genre classification and NOT song identification; only the flag names
+# ever leave the daemon). Detection runs on the RING_SEC PCM window, throttled to every
+# FEATURE_STRIDE_BLOCKS-th fed block; the resulting flag set is assigned to the block at
+# the WINDOW CENTER (center = block_idx - ring_blocks // 2), so a feature measured over
+# the window lands on the block the window is centered on. FEATURE_STRIDE_BLOCKS scales
+# with RING_SEC (RING_SEC / 2), so the amortized per-block detection cost stays at the
+# order of one 2 s window transform per block, independent of RING_SEC.
+FEATURE_FLAG_ZAAG = "zaag"
+FEATURE_FLAG_TRIPLET_KICK = "triplet_kick"
+FEATURE_FLAG_REVERSE_BASS = "reverse_bass"
+FEATURE_FLAG_METAL_WALL = "metal_wall"
+FEATURE_FLAGS = (FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL)
+FEATURE_STRIDE_BLOCKS = max(1, int(round(RING_SEC / 2.0)))  # D-569: 5 at RING_SEC = 10
+FEATURE_MIN_WINDOW_SEC = 2.0  # D-569: below this window length no feature detection runs
+
+ZAAG_BAND_HZ = (1000.0, 4000.0)  # D-569: zaag distortion-density band (~1-4 kHz)
+BASS_BAND_HZ = (20.0, 160.0)  # D-569: bass/offbeat-bass band
+WALL_BAND_HZ = (500.0, 5000.0)  # D-569: distorted guitar wall band
+ZAAG_FLATNESS_MIN = 0.05  # D-569: spectral flatness of the zaag band (dense harmonic stack)
+ZAAG_STATIONARITY_MIN = 0.70  # D-569: mean corr of consecutive zaag-band spectra (stationary)
+ZAAG_AM_LOCK_MIN = 0.50  # D-569: band-energy autocorr at the beat lag (AM locked to 60/bpm)
+ZAAG_PULSE_MIN = 0.30  # D-569: onset autocorr at the beat lag - a real beat pulse must exist
+ZAAG_SUSTAIN_MIN = 0.25  # D-569: mean/peak of the zaag-band envelope (sustained, not impulses)
+ZAAG_FM_WOBBLE_MIN = 8.0  # D-569: std (bins) of the dominant zaag-band bin - microwave wobble
+TRIPLET_BPM_MIN = 120.0  # D-569: triplet scan range (tekk rates)
+TRIPLET_BPM_MAX = 190.0
+TRIPLET_AC_MIN = 0.40  # D-569: autocorr strength at the fundamental lag
+TRIPLET_RATIO_MIN = 0.50  # D-569: ac(L/3) / ac(L) - 3er-Gruppen on the beat period
+REVERSE_BASS_OFFBEAT_MIN = 1.10  # D-569: offbeat bass energy / mean bass energy
+REVERSE_BASS_SHARE_MIN = 0.05  # D-569: bass-band share of the total energy (a real bass line)
+REVERSE_BASS_BPM_MIN = 140.0  # D-569: characteristic range 150-160 BPM
+REVERSE_BASS_BPM_MAX = 170.0
+REVERSE_BASS_PULSE_MIN = 0.30  # D-569: a kick pulse must exist at all
+WALL_ENERGY_SHARE_MIN = 0.50  # D-569: wall-band share of the total spectral energy
+WALL_FLATNESS_MIN = 0.30  # D-569: noise-like (distorted) wall spectrum
+WALL_NO_PULSE_MAX = 0.30  # D-569: onset autocorr at the beat lag below this = no kick-locked AM
 
 
 def _mono(samples, channels: int = 2) -> np.ndarray:
@@ -232,6 +276,125 @@ def _rms_ok(sum_sq: float, n: int) -> bool:
     return n > 0 and math.sqrt(sum_sq / n) >= SILENCE_RMS
 
 
+def _spectral_flatness(power: np.ndarray) -> np.ndarray:
+    """Per-frame spectral flatness (geometric/arithmetic mean of the power spectrum)."""
+    p = np.asarray(power, dtype=np.float64) + 1e-12
+    return np.exp(np.mean(np.log(p), axis=0)) / np.mean(p, axis=0)
+
+
+def _consec_corr(power: np.ndarray) -> float:
+    """Mean Pearson correlation of consecutive frame spectra (spectral stationarity)."""
+    X = np.asarray(power, dtype=np.float64)
+    X = X - X.mean(axis=1, keepdims=True)
+    num = (X[:, :-1] * X[:, 1:]).sum(axis=0)
+    den = np.sqrt((X[:, :-1] ** 2).sum(axis=0) * (X[:, 1:] ** 2).sum(axis=0)) + 1e-12
+    return float(np.mean(num / den))
+
+
+def _env_autocorr_at(env: np.ndarray, lag_frames: float) -> float:
+    """Normalized autocorrelation of the envelope at a fractional lag (linear interp)."""
+    e = np.asarray(env, dtype=np.float64)
+    e = e - e.mean()
+    den = float((e * e).sum())
+    if den <= 0.0 or e.size < 2:
+        return 0.0
+    i = int(math.floor(lag_frames))
+    f = lag_frames - i
+    if i < 1 or i + 1 >= e.size:
+        return 0.0
+    a1 = float((e[:-i] * e[i:]).sum() / den)
+    a2 = float((e[: -(i + 1)] * e[i + 1 :]).sum() / den)
+    return a1 * (1.0 - f) + a2 * f
+
+
+def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | None = None) -> list[str]:
+    """D-569: song-feature flags of one RING_SEC PCM window - {zaag, triplet_kick,
+    reverse_bass, metal_wall}, several flags per window allowed. This is song-FEATURE
+    recognition on the recorded audio, not genre classification and not song
+    identification; only the flag names are ever transported. Measured on the window:
+    - zaag (incl. microwave): dense harmonic stack / high spectral flatness in 1-4 kHz,
+      spectral stationarity over the window, AM locked to the beat period (60/bpm) and a
+      sustained (non-impulsive) band envelope; the microwave variant shows FM wobble of
+      the dominant 1-4 kHz bin instead of a flat spectrum.
+    - triplet_kick: the onset envelope's autocorrelation at a THIRD of the fundamental
+      beat lag reaches TRIPLET_RATIO_MIN of the lag strength (3er-Gruppen).
+    - reverse_bass: bass-band energy concentrated OFF the beat (offbeat bass) at
+      140-170 BPM with a real kick pulse.
+    - metal_wall: sustained noise-like (distorted) wall spectrum WITHOUT a kick-locked
+      beat pulse (onset autocorr at the beat lag below WALL_NO_PULSE_MAX).
+    """
+    flags: list[str] = []
+    pcm = np.asarray(pcm_window, dtype=np.float64)
+    env = np.asarray(onset_env, dtype=np.float64)
+    if pcm.size < N_FFT or env.size < 8:
+        return flags
+    sr = int(sample_rate)
+    fs = sr / HOP_LENGTH  # envelope frames per second
+    if bpm is None:
+        bpm = estimate_bpm_onset(env, sr)
+    power = np.abs(librosa.stft(pcm, n_fft=N_FFT, hop_length=HOP_LENGTH)) ** 2
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=N_FFT)
+
+    def band(lo: float, hi: float) -> np.ndarray:
+        m = (freqs >= lo) & (freqs <= hi)
+        return power[m]
+
+    zaag_band = band(*ZAAG_BAND_HZ)
+    bass_band = band(*BASS_BAND_HZ)
+    wall_band = band(*WALL_BAND_HZ)
+    if zaag_band.size == 0 or wall_band.size == 0:
+        return flags
+    pulse = _env_autocorr_at(env, 60.0 / bpm * fs) if bpm else 0.0
+    # --- zaag ---
+    z_flat = float(np.mean(_spectral_flatness(zaag_band)))
+    z_stat = _consec_corr(zaag_band)
+    z_env = zaag_band.sum(axis=0)
+    z_sustain = float(z_env.mean() / (z_env.max() + 1e-12))
+    z_am = _env_autocorr_at(z_env, 60.0 / bpm * fs) if bpm else 0.0
+    z_wob = float(np.std(np.argmax(zaag_band, axis=0)))
+    if (
+        z_stat >= ZAAG_STATIONARITY_MIN
+        and (z_flat >= ZAAG_FLATNESS_MIN or z_wob >= ZAAG_FM_WOBBLE_MIN)
+        and (z_am >= ZAAG_AM_LOCK_MIN or z_wob >= ZAAG_FM_WOBBLE_MIN)
+        and z_sustain >= ZAAG_SUSTAIN_MIN
+        and pulse >= ZAAG_PULSE_MIN
+    ):
+        flags.append(FEATURE_FLAG_ZAAG)
+    # --- triplet_kick: 3er-Gruppen on the beat period (scan the fundamental lag 120..190 BPM) ---
+    if env.size >= 16:
+        ac = _autocorr(env)
+        if ac is not None:
+            lags = [60.0 / b * fs for b in np.arange(TRIPLET_BPM_MIN, TRIPLET_BPM_MAX + 0.5, 0.5)]
+            vals = [_interp_ac(ac, l) for l in lags]
+            li = max(range(len(lags)), key=lambda k: vals[k])
+            ac1 = vals[li]
+            ac3 = _interp_ac(ac, lags[li] / 3.0)
+            if ac1 >= TRIPLET_AC_MIN and ac3 >= TRIPLET_RATIO_MIN * max(ac1, 1e-9):
+                flags.append(FEATURE_FLAG_TRIPLET_KICK)
+    # --- reverse_bass: offbeat bass impulses at 140..170 BPM with a kick pulse ---
+    bass_share = float(bass_band.sum() / (power.sum() + 1e-12))
+    if (
+        bpm is not None
+        and REVERSE_BASS_BPM_MIN <= bpm <= REVERSE_BASS_BPM_MAX
+        and pulse >= REVERSE_BASS_PULSE_MIN
+        and bass_share >= REVERSE_BASS_SHARE_MIN
+    ):
+        b_env = bass_band.sum(axis=0)
+        beat_sec = 60.0 / bpm
+        frame_sec = 1.0 / fs
+        phases = (np.arange(b_env.size) * frame_sec % beat_sec) / beat_sec
+        offbeat = (phases >= 0.25) & (phases <= 0.75)
+        ratio = float(b_env[offbeat].mean() / (b_env.mean() + 1e-12)) if offbeat.any() else 0.0
+        if ratio >= REVERSE_BASS_OFFBEAT_MIN:
+            flags.append(FEATURE_FLAG_REVERSE_BASS)
+    # --- metal_wall: sustained distorted wall WITHOUT kick-locked pulse ---
+    w_share = float(wall_band.sum() / (power.sum() + 1e-12))
+    w_flat = float(np.mean(_spectral_flatness(wall_band)))
+    if w_share >= WALL_ENERGY_SHARE_MIN and w_flat >= WALL_FLATNESS_MIN and pulse < WALL_NO_PULSE_MAX:
+        flags.append(FEATURE_FLAG_METAL_WALL)
+    return flags
+
+
 class SongAccumulator:
     """D-524/D-528: incremental per-block feature accumulation for the current track - no
     song-length PCM is kept, only a FIXED RING_SEC PCM ring. Total: chroma sum (12 floats) +
@@ -256,14 +419,24 @@ class SongAccumulator:
         # D-528a: fixed PCM ring + global hop-grid frame cursor for the continuous envelope
         self._pcm_ring = np.zeros(0, dtype=np.float64)
         self._next_frame_abs = 0  # absolute sample position up to which env frames are emitted
+        # D-569: per-block song-feature flags (block_idx -> [flags]), assigned to the
+        # window-center block; cleared on reset (track change, analog to the analysis)
+        self._feature_flags: dict[int, list[str]] = {}
+        self._blocks_fed = 0
 
     @property
     def total_samples(self) -> int:
         return self._samples
 
     def _onset_ring(self, mono: np.ndarray) -> np.ndarray:
-        """D-528a: onset envelope frames of the current ring window whose center lies in
-        the new block (global hop grid) - appended to the accumulated envelope."""
+        """D-568 (aendert D-528a): onset envelope frames of the current window whose center
+        lies in the new block (global hop grid) - appended to the accumulated envelope.
+        INCREMENTAL: the envelope of the new frames is computed from a small hop-aligned
+        context tail of the ring plus the new block only, never from the whole ring, so
+        the per-block cost is O(block) and NOT proportional to RING_SEC. The emitted frames
+        are identical to a full-ring computation: every frame whose center lies in the new
+        block has its full n_fft window inside tail+block (the right edge is zero-padded
+        exactly like the ring, which also ends at the block end)."""
         ring_max = int(RING_SEC * self._sr)
         block_end = self._samples + mono.size  # absolute sample index at the end of this block
         buf = np.concatenate([self._pcm_ring, mono])
@@ -273,18 +446,28 @@ class SongAccumulator:
         aligned_off = math.ceil(start_off / HOP_LENGTH) * HOP_LENGTH  # hop-aligned, <= ring_max kept
         self._pcm_ring = buf[aligned_off:]
         ring_start = block_end - self._pcm_ring.size  # absolute index of ring[0], a hop multiple
-        env = librosa.onset.onset_strength(y=self._pcm_ring, sr=self._sr, hop_length=HOP_LENGTH)
-        # frame j has its center at absolute position ring_start + j*HOP_LENGTH; emit the
+        # incremental onset: context tail long enough that every frame centered in the new
+        # block has its full n_fft window inside tail + new block; hop-aligned tail start
+        # keeps the global hop grid (ring_start and ctx_off are hop multiples)
+        ctx_len = N_FFT + int(mono.size)  # n_fft//2 before + block + n_fft//2 after the block start
+        ctx_off = max(0, (self._pcm_ring.size - ctx_len) // HOP_LENGTH * HOP_LENGTH)
+        small = np.concatenate([self._pcm_ring[ctx_off:], mono])
+        small_start = ring_start + ctx_off  # absolute index of small[0], a hop multiple
+        env = librosa.onset.onset_strength(y=small, sr=self._sr, hop_length=HOP_LENGTH)
+        # frame j has its center at absolute position small_start + j*HOP_LENGTH; emit the
         # frames whose center lies in this block (=> envelope at the true sr/HOP rate)
-        j0 = max(0, math.ceil((self._next_frame_abs - ring_start) / HOP_LENGTH))
-        j1 = min(env.size, math.ceil((block_end - ring_start) / HOP_LENGTH))
+        j0 = max(0, math.ceil((self._next_frame_abs - small_start) / HOP_LENGTH))
+        j1 = min(env.size, math.ceil((block_end - small_start) / HOP_LENGTH))
         self._next_frame_abs = block_end
         if j1 <= j0:
             return np.zeros(0, dtype=np.float64)
         return np.asarray(env[j0:j1], dtype=np.float64)
 
-    def feed(self, mono: np.ndarray) -> None:
-        """Accumulate one captured block (mono PCM) - chroma + ring-based onset + energy."""
+    def feed(self, mono: np.ndarray, block_idx: int | None = None) -> None:
+        """Accumulate one captured block (mono PCM) - chroma + ring-based onset + energy.
+        D-569: `block_idx` is the capture-side 100 ms block index; every
+        FEATURE_STRIDE_BLOCKS-th fed block the song features of the RING_SEC window are
+        evaluated and assigned to the window-center block (block_idx - ring_blocks // 2)."""
         mono = np.asarray(mono, dtype=np.float64)
         if mono.size == 0:
             return
@@ -301,6 +484,27 @@ class SongAccumulator:
         while self._window_samples > max_window and len(self._window) > 1:
             _, _, sq_old, n_old = self._window.popleft()
             self._window_samples -= n_old
+        self._blocks_fed += 1
+        if (
+            block_idx is not None
+            and self._blocks_fed % FEATURE_STRIDE_BLOCKS == 0
+            and self._pcm_ring.size >= int(FEATURE_MIN_WINDOW_SEC * self._sr)
+        ):
+            block_frames = max(1, self._sr // 10)
+            ring_blocks = max(1, int(round(self._pcm_ring.size / block_frames)))
+            center = int(block_idx) - ring_blocks // 2  # D-569: window-center block assignment
+            win_onset = np.concatenate([b[1] for b in list(self._window)[-ring_blocks:]])
+            flags = detect_song_features(self._pcm_ring, win_onset, self._sr)
+            if center >= 0:
+                self._feature_flags[center] = flags
+
+    def take_feature_flags(self) -> dict[int, list[str]]:
+        """D-569: return the accumulated per-block feature flags and clear them (called
+        by the capture after each fed block; the flags are transported as evaluated
+        values in the heartbeat)."""
+        out = self._feature_flags
+        self._feature_flags = {}
+        return out
 
     def _estimate(self, chroma: np.ndarray, onset: np.ndarray, sum_sq: float, samples: int) -> dict:
         out = {"track_key": None, "track_mode": None, "bpm": None}

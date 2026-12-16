@@ -185,6 +185,9 @@ class WaveformCapture:
         self._analysis: dict = {"track_key": None, "track_mode": None, "bpm": None}
         self._lock = threading.Lock()
         self._pending: dict[int, list[float]] = {}  # block_index -> [l, r] (D-484)
+        # D-569: pending per-block song-feature flags (block_index -> [flag, ...]) - only
+        # the evaluated flag names are stored and transported, never PCM or spectral data
+        self._pending_flags: dict[int, list[str]] = {}
         # D-545: prev buffer - the pending samples of the PREVIOUS track, moved aside
         # atomically at a track change and transported as waveform_samples_prev with the
         # change beat (and resent until the backend answers waveform_ack_prev)
@@ -344,11 +347,20 @@ class WaveformCapture:
         with self._lock:
             return [[k, self._pending[k]] for k in sorted(self._pending) if k > ack_max]
 
+    def flags_since(self, ack_max: int) -> list[list]:
+        """D-569: (block_index, [flags]) pairs newer than the last ack, sorted by block -
+        acked by the same waveform_ack as the samples (same block indices)."""
+        with self._lock:
+            return [[k, list(self._pending_flags[k])] for k in sorted(self._pending_flags) if k > ack_max]
+
     def ack(self, max_idx: int) -> None:
-        """Delete all samples confirmed by the backend (block_index <= ack)."""
+        """Delete all samples confirmed by the backend (block_index <= ack). D-569: the
+        confirmed feature flags are deleted with the same ack."""
         with self._lock:
             for k in [k for k in self._pending if k <= max_idx]:
                 del self._pending[k]
+            for k in [k for k in self._pending_flags if k <= max_idx]:
+                del self._pending_flags[k]
 
     def discard_pending(self) -> None:
         """D-480: drop all not-yet-acked samples - called on a track change, they belong
@@ -397,12 +409,14 @@ class WaveformCapture:
             return dict(self._analysis)
 
     def reset_analysis(self) -> None:
-        """D-524: drop the accumulated features and the analysis - called on a track
-        change, the previous track's audio must not leak into the new track's key/BPM."""
+        """D-524 (aendert D-569): drop the accumulated features and the analysis - called on a
+        track change, the previous track's audio must not leak into the new track's key/BPM;
+        the pending feature flags are reset with it (analog reset, D-569)."""
         with self._lock:
             self._acc.reset()
             self._last_analysis_samples = 0
             self._analysis = {"track_key": None, "track_mode": None, "bpm": None}
+            self._pending_flags.clear()
 
     def final_analysis(self) -> dict:
         """D-524: the END-OF-SONG estimate recomputed from the FULL accumulation since the
@@ -413,16 +427,22 @@ class WaveformCapture:
                 return dict(self._analysis)
             return self._acc.final_estimate()
 
-    def _feed_analysis(self, samples, channels: int) -> None:
-        """D-524: feed one captured block into the incremental feature accumulator and
-        re-estimate key/BPM every analysis_interval_sec of audio (only while recording is
-        active); the live estimate uses the rolling window, no PCM is stored."""
+    def _feed_analysis(self, samples, channels: int, block_idx: int | None = None) -> None:
+        """D-524 (aendert D-569): feed one captured block into the incremental feature
+        accumulator and re-estimate key/BPM every analysis_interval_sec of audio (only
+        while recording is active); the live estimate uses the rolling window, no PCM is
+        stored. D-569: the block index is passed through so the accumulator can assign
+        the window's song-feature flags to the window-center block; newly detected flags
+        land in _pending_flags (first write wins per block index)."""
         with self._lock:
             active = self._requested and self._playing
             if not active:
                 return
             mono = audio_analysis._mono(samples, channels)
-            self._acc.feed(mono)
+            self._acc.feed(mono, block_idx=block_idx)
+            for idx, flags in self._acc.take_feature_flags().items():
+                if idx not in self._pending_flags:
+                    self._pending_flags[idx] = list(flags)
             interval = int(self._analysis_interval_sec * self._sample_rate)
             total = self._acc.total_samples
             if total - self._last_analysis_samples < interval:
@@ -541,7 +561,7 @@ class WaveformCapture:
                     if idx is not None:
                         self.ingest_block_index(samples, idx, channels)
                     # else: no valid anchor -> block discarded (defined state)
-                    self._feed_analysis(samples, channels)  # D-519: rolling key/BPM analysis
+                    self._feed_analysis(samples, channels, block_idx=idx)  # D-519/D-569: rolling key/BPM + feature flags
         except Exception as exc:
             logger.warning("waveform loopback capture stopped: %s", exc)
             self.loopback_available = False

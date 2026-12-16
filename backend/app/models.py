@@ -353,6 +353,10 @@ class TrackWaveformRecording(Base):
     track_key: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported key 0..11 (C=0), None until estimable
     track_mode: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported mode (1=major, 0=minor)
     analysis_history: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # D-535: measurement history {"blocks": {"<idx>": [[l,r],...]}, "bpm": [..]} for mean/median merging
+    # D-570: per-block song-feature flags JSON {"<idx>": ["zaag", ...]}; NULL = no flag data
+    # (rows written by daemons before this feature version - Altrowen marker, they behave
+    # unchanged), non-NULL (incl. "{}") = flag data present
+    feature_flags: Mapped[str | None] = mapped_column(Text, nullable=True)
     # D-549: track metrics computed exclusively from the raw [l, r] blocks (never from
     # normalized display values); recomputed in full on every merge/finalize/revalidation
     median_dbfs: Mapped[float | None] = mapped_column(REAL, nullable=True)

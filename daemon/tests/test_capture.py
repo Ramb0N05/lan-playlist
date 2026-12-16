@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
+import numpy as np
 import pytest
 
 from daemon.capture import BLOCK_MS, WaveformCapture, block_index_for, rms_stereo, rms_value
@@ -1093,3 +1094,43 @@ def test_d538_initial_output_latency_injectable():
     cap.set_anchor(1000, 100.0)
     # (1000 + 200 - 200 - 50) / 100 = 9.5 -> 9 (default 0 would give 11)
     assert cap.block_index_for_read(100.2) == 9
+
+
+# --- D-569: per-block feature flags in the capture + heartbeat transport ---
+
+
+def test_d569_capture_collects_flags_and_acks_with_samples():
+    """D-569: _feed_analysis stores detected flags per block index (first write wins),
+    flags_since returns them above the ack, ack() deletes them with the samples, and
+    reset_analysis clears the pending flags (track change)."""
+    cap = WaveformCapture(control=None)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "x"})
+    # inject flags directly into the accumulator path via a stub
+    cap._acc._feature_flags = {10: ["zaag"], 12: ["triplet_kick", "zaag"]}
+    block = cap._sample_rate // 10
+    cap._feed_analysis(np.zeros(block), 2, block_idx=10)
+    cap._feed_analysis(np.zeros(block), 2, block_idx=11)
+    cap._feed_analysis(np.zeros(block), 2, block_idx=12)
+    # detection only runs every FEATURE_STRIDE_BLOCKS-th block; emulate by direct take
+    cap._acc._feature_flags = {15: ["metal_wall"]}
+    cap._feed_analysis(np.zeros(block), 2, block_idx=15)
+    assert cap.flags_since(-1) == [[10, ["zaag"]], [12, ["triplet_kick", "zaag"]], [15, ["metal_wall"]]]
+    assert cap.flags_since(12) == [[15, ["metal_wall"]]]
+    cap.ack(12)
+    assert cap.flags_since(-1) == [[15, ["metal_wall"]]]
+    cap.reset_analysis()
+    assert cap.flags_since(-1) == []
+
+
+def test_d569_capture_flags_first_write_wins():
+    """D-569: a re-detected block index never overwrites the pending flags (dedup)."""
+    cap = WaveformCapture(control=None)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "x"})
+    cap._acc._feature_flags = {7: ["zaag"]}
+    block = cap._sample_rate // 10
+    cap._feed_analysis(np.zeros(block), 2, block_idx=7)
+    cap._acc._feature_flags = {7: ["metal_wall"]}
+    cap._feed_analysis(np.zeros(block), 2, block_idx=7)
+    assert cap.flags_since(-1) == [[7, ["zaag"]]]

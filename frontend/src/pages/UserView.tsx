@@ -161,7 +161,7 @@ export function UserView() {
   const wfByTrack = useMemo(() => {
     const m = new Map<string, ReturnType<typeof cardWaveform>>();
     for (const song of overview.data?.songs ?? []) {
-      if (song.spotify_track_id) m.set(song.spotify_track_id, cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, status.data?.current ?? null));
+      if (song.spotify_track_id) m.set(song.spotify_track_id, cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, status.data?.current ?? null, waveforms.data?.flags));
     }
     return m;
   }, [waveformMode, waveforms.data, status.data?.current, overview.data?.songs]);
@@ -324,6 +324,7 @@ export function UserView() {
                   waveformKey={wfKey}
                   waveformComplete={waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false}
                   waveformEnergy={wfEnergy}
+                  waveformFlags={wf?.flags ?? null}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation
                   waveformPulse={
                     isCurrent &&

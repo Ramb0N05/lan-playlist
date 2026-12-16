@@ -411,3 +411,101 @@ def test_d564_apply_metrics_passes_row_bpm(db, event, song):
     row = wr.get_recording(db, event.id, "trk-m")
     assert row.energy_score != e_general or 80 <= row.energy_score <= 95
     assert 80 <= row.energy_score <= 95  # tekk branch active via row.bpm
+
+
+# --- D-571 (F4): energy integration from persisted feature flags ---
+
+
+def test_d571_altrow_without_flag_data_unchanged(db, event, song):
+    """D-571: feature_flags=None (altrow marker, no flag data) leaves the D-564 scores
+    exactly unchanged - the tekk/metal calibration anchors keep holding."""
+    levels = _tekk_levels(210.0, 6, 3, 0.2, 0.55)
+    blocks = _fixture_blocks(levels)
+    e_none = wr.compute_track_metrics(blocks, bpm=210.0, feature_flags=None)["energy_score"]
+    e_plain = wr.compute_track_metrics(blocks, bpm=210.0)["energy_score"]
+    assert e_none == e_plain
+    assert 80 <= e_plain <= 95  # D-564 anchor still holds
+
+
+def test_d571_zaag_heavy_uptempo_boosted_90_95():
+    """D-571: ZAAG-lastiges Uptempo-Fixture (bpm 210 passes the D-564 gate, zaag on every
+    block) lands in 90-95 (D-564 base 83 + boost)."""
+    levels = _tekk_levels(210.0, 6, 3, 0.2, 0.55)
+    blocks = _fixture_blocks(levels)
+    flags = {i: ["zaag"] for i in blocks}
+    e_base = wr.compute_track_metrics(blocks, bpm=210.0)["energy_score"]
+    e_zaag = wr.compute_track_metrics(blocks, bpm=210.0, feature_flags=flags)["energy_score"]
+    assert e_zaag > e_base  # monotone boost with the tekk share
+    assert 90 <= e_zaag <= 95, f"zaag-heavy uptempo: {e_zaag} (base {e_base})"
+
+
+def test_d571_tekk_without_tekk_flags_penalized_below_pure_pulse_score():
+    """D-571: a tekk-gate row WITH flag data but NONE of the three tekk flags is measurably
+    penalized below its pure D-564 pulse score."""
+    levels = _tekk_levels(160.0, 4, 2, 0.2, 0.55)
+    blocks = _fixture_blocks(levels)
+    e_base = wr.compute_track_metrics(blocks, bpm=160.0)["energy_score"]
+    e_flagdata_empty = wr.compute_track_metrics(blocks, bpm=160.0, feature_flags={})["energy_score"]
+    assert e_flagdata_empty < e_base
+    # flag data present with only unrelated blocks flagged behaves the same
+    e_sparse = wr.compute_track_metrics(blocks, bpm=160.0, feature_flags={0: ["zaag"]})["energy_score"]
+    assert e_sparse < e_base
+
+
+def test_d571_metal_exemption(db, event, song):
+    """D-571: a row with metal_wall flags (metal_share > 0) is neither boosted nor penalized -
+    the metal/hardrock D-564 anchor 70-85 is unchanged."""
+    for name, (bpm, levels) in {
+        "metal_bpm_none": (None, _metal_levels()),
+        "metal_bpm150": (150.0, _metal_levels(seed=43)),
+        "hardrock_130": (130.0, _hardrock_levels(130.0)),
+    }.items():
+        blocks = _fixture_blocks(levels)
+        flags = {i: ["metal_wall"] for i in blocks}
+        e_base = wr.compute_track_metrics(blocks, bpm=bpm)["energy_score"]
+        e_metal = wr.compute_track_metrics(blocks, bpm=bpm, feature_flags=flags)["energy_score"]
+        assert e_metal == e_base, name  # exempt
+        assert 70 <= e_metal <= 85, f"{name}: {e_metal}"
+
+
+def test_d571_boost_penalty_monotone_in_tekk_shares():
+    """D-571: the adjustment is monotone in each tekk share (more share -> more boost) and
+    monotone falling with their absence; metal_share > 0 wins over everything."""
+    levels = _tekk_levels(160.0, 4, 2, 0.2, 0.55)
+    blocks = _fixture_blocks(levels)
+    n = len(blocks)
+    e = []
+    for k in (0, n // 4, n // 2, n):  # zaag share 0, 0.25, 0.5, 1.0
+        flags = {i: ["zaag"] for i in range(k)}
+        e.append(wr.compute_track_metrics(blocks, bpm=160.0, feature_flags=flags)["energy_score"])
+    assert all(b >= a for a, b in zip(e, e[1:])), e  # monotone rising with the share
+    assert e[0] < e[-1]
+    # mixed tekk flags (triplet + reverse) boost the same way
+    flags_mix = {i: ["triplet_kick", "reverse_bass"] for i in blocks}
+    e_mix = wr.compute_track_metrics(blocks, bpm=160.0, feature_flags=flags_mix)["energy_score"]
+    assert e_mix == e[-1]  # same tekk_mean (=1.0) -> same boost
+    # metal flag on a single block exempts the whole row
+    flags_metal = {0: ["metal_wall"]}
+    e_metal = wr.compute_track_metrics(blocks, bpm=160.0, feature_flags=flags_metal)["energy_score"]
+    assert e_metal == wr.compute_track_metrics(blocks, bpm=160.0)["energy_score"]
+
+
+def test_d571_apply_metrics_uses_row_flags(db, event, song):
+    """D-571: _apply_metrics feeds the parsed row.feature_flags into compute_track_metrics -
+    a recording row with zaag flags on all blocks gets the boosted energy score; a row with
+    NULL flags (altrow) is unchanged."""
+    levels = _tekk_levels(160.0, 4, 2, 0.2, 0.55)[:100]
+    wr.merge_samples(db, event.id, "trk-m", 10000, _blocks(levels))
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    row.bpm = 160.0
+    e_altrow = row.energy_score  # feature_flags still NULL -> pure D-564
+    db.commit()
+    wr.merge_feature_flags(db, event.id, "trk-m", [[i, ["zaag"]] for i in range(100)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    fixture = _fixture_blocks(_tekk_levels(160.0, 4, 2, 0.2, 0.55)[:100])
+    e_pure = wr.compute_track_metrics(fixture, bpm=160.0)["energy_score"]
+    e_boosted = wr.compute_track_metrics(fixture, bpm=160.0, feature_flags={i: ["zaag"] for i in fixture})["energy_score"]
+    assert e_boosted > e_pure  # boost applied via the persisted flags
+    assert row.energy_score == e_boosted
