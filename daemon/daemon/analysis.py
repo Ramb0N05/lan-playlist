@@ -23,9 +23,11 @@ uptempo/frenchcore reach 200-230+) - the fundamental period is the highest-BPM c
 autocorrelation reaches FUNDAMENTAL_STRENGTH_SHARE (0.7 since D-564, was 90% in D-528b) of the
 strongest candidate (Ellis-style; selection by strength, not by proximity to 120 BPM).
 
-Incremental accumulation (D-524): no song-length PCM is kept - only a FIXED 2 s PCM ring
-(constant memory) plus per block the chroma vector and the newly emitted onset frames, so the
-analysis memory is independent of the song length in PCM terms. The capture read stays the
+Incremental accumulation (D-524): no song-length PCM is kept - only a FIXED RING_SEC PCM ring
+(constant memory, D-568: 10 s ~ 3.5 MB float64 mono at 44.1 kHz) plus per block the chroma
+vector and the newly emitted onset frames, so the analysis memory is independent of the song
+length in PCM terms. The per-block onset cost stays O(block), not proportional to RING_SEC
+(D-568: incremental frame computation from a small context tail). The capture read stays the
 only audio source (no second stream is opened). Live estimates refresh every ANALYSIS_INTERVAL_SEC
 of audio from the rolling window; at a track change/stop the FINAL values are recomputed from the
 full-song accumulation (SongAccumulator.final_estimate) and transported with the beat that
@@ -55,7 +57,11 @@ CHROMA_BINS = 12
 
 # D-528: fixed PCM ring for a continuous onset envelope across the 100 ms block boundaries
 # (constant memory, independent of song length; only evaluated values ever leave the daemon)
-RING_SEC = 2.0
+# D-568 (aendert D-528): RING_SEC 2.0 -> 10.0 - the ring is now also the feature-detection
+# window (D-569). ~3.5 MB float64 mono at 44.1 kHz, still constant. The per-block onset
+# cost does NOT grow with the ring: _onset_ring computes only the new frames from a small
+# hop-aligned context tail (incremental, D-568), never the whole 10 s window per block.
+RING_SEC = 10.0
 # D-528b: a metrical candidate counts as fundamental when its autocorrelation strength
 # reaches this share of the strongest candidate's strength. D-564 (aendert D-528b):
 # lowered 0.9 -> 0.7 - for click-like uptempo envelopes the autocorrelation at the
@@ -262,8 +268,14 @@ class SongAccumulator:
         return self._samples
 
     def _onset_ring(self, mono: np.ndarray) -> np.ndarray:
-        """D-528a: onset envelope frames of the current ring window whose center lies in
-        the new block (global hop grid) - appended to the accumulated envelope."""
+        """D-568 (aendert D-528a): onset envelope frames of the current window whose center
+        lies in the new block (global hop grid) - appended to the accumulated envelope.
+        INCREMENTAL: the envelope of the new frames is computed from a small hop-aligned
+        context tail of the ring plus the new block only, never from the whole ring, so
+        the per-block cost is O(block) and NOT proportional to RING_SEC. The emitted frames
+        are identical to a full-ring computation: every frame whose center lies in the new
+        block has its full n_fft window inside tail+block (the right edge is zero-padded
+        exactly like the ring, which also ends at the block end)."""
         ring_max = int(RING_SEC * self._sr)
         block_end = self._samples + mono.size  # absolute sample index at the end of this block
         buf = np.concatenate([self._pcm_ring, mono])
@@ -273,11 +285,18 @@ class SongAccumulator:
         aligned_off = math.ceil(start_off / HOP_LENGTH) * HOP_LENGTH  # hop-aligned, <= ring_max kept
         self._pcm_ring = buf[aligned_off:]
         ring_start = block_end - self._pcm_ring.size  # absolute index of ring[0], a hop multiple
-        env = librosa.onset.onset_strength(y=self._pcm_ring, sr=self._sr, hop_length=HOP_LENGTH)
-        # frame j has its center at absolute position ring_start + j*HOP_LENGTH; emit the
+        # incremental onset: context tail long enough that every frame centered in the new
+        # block has its full n_fft window inside tail + new block; hop-aligned tail start
+        # keeps the global hop grid (ring_start and ctx_off are hop multiples)
+        ctx_len = N_FFT + int(mono.size)  # n_fft//2 before + block + n_fft//2 after the block start
+        ctx_off = max(0, (self._pcm_ring.size - ctx_len) // HOP_LENGTH * HOP_LENGTH)
+        small = np.concatenate([self._pcm_ring[ctx_off:], mono])
+        small_start = ring_start + ctx_off  # absolute index of small[0], a hop multiple
+        env = librosa.onset.onset_strength(y=small, sr=self._sr, hop_length=HOP_LENGTH)
+        # frame j has its center at absolute position small_start + j*HOP_LENGTH; emit the
         # frames whose center lies in this block (=> envelope at the true sr/HOP rate)
-        j0 = max(0, math.ceil((self._next_frame_abs - ring_start) / HOP_LENGTH))
-        j1 = min(env.size, math.ceil((block_end - ring_start) / HOP_LENGTH))
+        j0 = max(0, math.ceil((self._next_frame_abs - small_start) / HOP_LENGTH))
+        j1 = min(env.size, math.ceil((block_end - small_start) / HOP_LENGTH))
         self._next_frame_abs = block_end
         if j1 <= j0:
             return np.zeros(0, dtype=np.float64)

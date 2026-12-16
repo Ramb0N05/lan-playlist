@@ -203,6 +203,63 @@ def test_d528_pcm_ring_is_bounded():
     assert abs(env.size / 30.0 - SR / 512) < 0.5, f"envelope rate off: {env.size / 30.0} fps"
 
 
+def test_d568_ring_is_10s_and_stays_bounded():
+    """D-568: RING_SEC is 10.0 and the PCM ring stays bounded at RING_SEC (constant
+    memory ~3.5 MB float64 mono at 44.1 kHz), also far beyond 10 s of audio."""
+    from daemon.analysis import RING_SEC
+
+    assert RING_SEC == 10.0
+    acc = SongAccumulator(SR)
+    rng = np.random.default_rng(11)
+    pcm = 0.1 * rng.standard_normal(SR * 60)  # 60 s in 100 ms blocks
+    block = SR // 10
+    for start in range(0, pcm.size, block):
+        acc.feed(pcm[start : start + block])
+    assert acc._pcm_ring.size <= int(RING_SEC * SR), "ring must stay bounded at 10 s"
+    assert acc._pcm_ring.size * 8 <= 4 * 1024 * 1024, "ring must stay below ~4 MB float64"
+
+
+def test_d568_incremental_onset_matches_full_ring_computation():
+    """D-568: the incremental onset frames (computed from a small context tail per
+    block) are identical to a full-ring onset_strength computation per block - the
+    hop-grid continuity across block boundaries (D-528a) is preserved exactly."""
+    import math
+
+    import librosa
+
+    from daemon.analysis import HOP_LENGTH, N_FFT, RING_SEC
+
+    rng = np.random.default_rng(7)
+    block = SR // 10
+
+    def full_ring_onset(ring, mono, samples, next_frame_abs):
+        ring_max = int(RING_SEC * SR)
+        block_end = samples + mono.size
+        buf = np.concatenate([ring, mono])
+        start_off = max(0, buf.size - ring_max)
+        aligned_off = math.ceil(start_off / HOP_LENGTH) * HOP_LENGTH
+        ring2 = buf[aligned_off:]
+        ring_start = block_end - ring2.size
+        env = librosa.onset.onset_strength(y=ring2, sr=SR, hop_length=HOP_LENGTH)
+        j0 = max(0, math.ceil((next_frame_abs - ring_start) / HOP_LENGTH))
+        j1 = min(env.size, math.ceil((block_end - ring_start) / HOP_LENGTH))
+        return ring2, env[j0:j1] if j1 > j0 else np.zeros(0), block_end
+
+    acc = SongAccumulator(SR)
+    ring = np.zeros(0)
+    next_frame_abs = 0
+    max_diff = 0.0
+    for _ in range(150):  # 15 s: exercises the ring trim beyond 10 s
+        mono = 0.3 * rng.standard_normal(block)
+        new = acc._onset_ring(mono)
+        acc._samples += block
+        ring, ref, next_frame_abs = full_ring_onset(ring, mono, acc._samples - block, next_frame_abs)
+        assert new.shape == ref.shape
+        if new.size:
+            max_diff = max(max_diff, float(np.max(np.abs(new - ref))))
+    assert max_diff < 1e-12, f"incremental onset deviates from full-ring: {max_diff}"
+
+
 # --- gating: too short / silent -> no values ---
 
 
