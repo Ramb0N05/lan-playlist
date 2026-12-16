@@ -18,9 +18,10 @@ BPM: the onset-strength envelope (librosa.onset.onset_strength, positive spectra
 ring (D-528a: per-block isolated onsets lose the flux frame at every block boundary and alias
 against the block grid; measured: the ring envelope removes both). Tempo = librosa.beat.beat_track
 (dynamic programming) on that envelope, then the metrical level (b, 2b, b/2, 3b/2, 2b/3)
-is resolved by autocorrelation strength over the whole 60..200 BPM range - the fundamental
-period is the highest-BPM candidate whose autocorrelation reaches 90% of the strongest
-candidate (D-528b, Ellis-style; selection by strength, not by proximity to 120 BPM).
+is resolved by autocorrelation strength over the whole 60..240 BPM range (D-564, aendert D-528:
+uptempo/frenchcore reach 200-230+) - the fundamental period is the highest-BPM candidate whose
+autocorrelation reaches FUNDAMENTAL_STRENGTH_SHARE (0.7 since D-564, was 90% in D-528b) of the
+strongest candidate (Ellis-style; selection by strength, not by proximity to 120 BPM).
 
 Incremental accumulation (D-524): no song-length PCM is kept - only a FIXED 2 s PCM ring
 (constant memory) plus per block the chroma vector and the newly emitted onset frames, so the
@@ -56,8 +57,14 @@ CHROMA_BINS = 12
 # (constant memory, independent of song length; only evaluated values ever leave the daemon)
 RING_SEC = 2.0
 # D-528b: a metrical candidate counts as fundamental when its autocorrelation strength
-# reaches this share of the strongest candidate's strength
-FUNDAMENTAL_STRENGTH_SHARE = 0.9
+# reaches this share of the strongest candidate's strength. D-564 (aendert D-528b):
+# lowered 0.9 -> 0.7 - for click-like uptempo envelopes the autocorrelation at the
+# DOUBLE period exceeds the one at the true period (measured 0.73 vs 0.94 at 220 BPM),
+# so with 0.9 the 200..240 candidates lost against their half-tempo rival and uptempo
+# was read at half tempo; at 0.7 the true-period candidates (>= 0.73 of max) win while
+# half-period candidates of slower tempos stay near 0 and keep losing (84 -> 84,
+# 120 -> 120 verified by the pinned tests)
+FUNDAMENTAL_STRENGTH_SHARE = 0.7
 
 # Key profiles, index 0 = C. D-528c: a fixed weighted ENSEMBLE of the two published
 # profile sets Krumhansl-Schmuckler (Krumhansl & Kessler 1982) and Temperley-Kostka-Payne
@@ -78,7 +85,7 @@ KEY_PROFILE_SETS = (
 )
 
 BPM_MIN = 60.0
-BPM_MAX = 200.0
+BPM_MAX = 240.0  # D-564 (R5, aendert D-528): uptempo/frenchcore reach 200-230+, so the range now spans 60..240
 
 
 def _mono(samples, channels: int = 2) -> np.ndarray:
@@ -165,12 +172,13 @@ def _interp_ac(ac: np.ndarray, x: float) -> float:
 
 
 def estimate_bpm_onset(onset_env: np.ndarray, sample_rate: int) -> float | None:
-    """D-528b: tempo in BPM from the continuous onset envelope. librosa beat tracking
-    (dynamic programming) gives the base estimate; the metrical level is then resolved
-    over the whole 60..200 BPM range by autocorrelation strength (Ellis-style comb idea):
-    among {b, 2b, b/2, 3b/2, 2b/3} in range, the fundamental period is the highest-BPM
-    candidate whose autocorrelation reaches FUNDAMENTAL_STRENGTH_SHARE of the strongest
-    candidate. Selection is by strength, never by proximity to 120 BPM."""
+    """D-528b (aendert D-564): tempo in BPM from the continuous onset envelope. librosa
+    beat tracking (dynamic programming) gives the base estimate; the metrical level is
+    then resolved over the whole 60..240 BPM range (D-564: BPM_MAX raised to 240 for
+    uptempo/frenchcore) by autocorrelation strength (Ellis-style comb idea): among
+    {b, 2b, b/2, 3b/2, 2b/3} in range, the fundamental period is the highest-BPM
+    candidate whose autocorrelation reaches FUNDAMENTAL_STRENGTH_SHARE (0.7 since
+    D-564) of the strongest candidate. Selection is by strength, never by proximity to 120 BPM."""
     env = np.asarray(onset_env, dtype=np.float64)
     if env.size < 8:
         return None
@@ -199,16 +207,21 @@ def estimate_bpm_onset(onset_env: np.ndarray, sample_rate: int) -> float | None:
 
     mx = max(strength(c) for c in cands)
     best = next((c for c in cands if strength(c) >= FUNDAMENTAL_STRENGTH_SHARE * mx), cands[-1])
-    # parabolic interpolation around the chosen lag for sub-frame precision
+    # parabolic interpolation around the chosen lag for sub-frame precision; D-564: the
+    # integer anchor is the LOCAL autocorrelation maximum within +-2 frames of the candidate
+    # lag (round() alone can sit on the slope of a smeared onset peak and shift the
+    # refined tempo by several BPM at 200+ BPM, where one frame is ~4 BPM)
     lag = 60.0 / best * fs
-    i = int(round(lag))
+    lo = max(1, int(math.floor(lag)) - 2)
+    hi = min(ac.size - 1, int(math.ceil(lag)) + 2)
+    i = max(range(lo, hi + 1), key=lambda k: float(ac[k]))
     if 0 < i < ac.size - 1:
         y0, y1, y2 = float(ac[i - 1]), float(ac[i]), float(ac[i + 1])
         d = y0 - 2 * y1 + y2
         if d != 0:
             sh = 0.5 * (y0 - y2) / d
             if abs(sh) <= 1:
-                lag += sh
+                lag = i + sh  # D-564: the shift is relative to the integer anchor i, not to lag
     bpm = 60.0 / (lag / fs)
     if not (BPM_MIN <= bpm <= BPM_MAX):
         return round(b0, 2)

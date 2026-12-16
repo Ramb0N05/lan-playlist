@@ -147,6 +147,34 @@ def test_d528_octave_pair_both_correct(bpm):
     assert res["bpm"] is not None and abs(res["bpm"] - bpm) <= 3, (bpm, res["bpm"])
 
 
+# --- D-564 (R5): BPM_MAX raised to 240 - uptempo/frenchcore range must be hit ---
+
+
+def test_d564_bpm_max_is_240():
+    from daemon.analysis import BPM_MAX, BPM_MIN
+
+    assert BPM_MIN == 60.0 and BPM_MAX == 240.0
+
+
+@pytest.mark.parametrize("bpm", [205, 210, 220, 230])
+@pytest.mark.parametrize("kind", ["click", "chord_perc"])
+def test_d564_bpm_span_200_to_240(bpm, kind):
+    """D-564: the 200..230 BPM uptempo/frenchcore range must be hit within +-3 BPM for
+    both a pure click train and a harmonic progression with percussion - the candidate
+    set {b, 2b, b/2, 3b/2, 2b/3} is now built over the whole 60..240 range. (Exactly 240
+    is not self-reachable: beat_track reports its half ~120.19, so 2b = 240.38 > BPM_MAX.)"""
+    sig = _click_train(bpm, MIN_ANALYSIS_SEC + 4) if kind == "click" else _chord_prog_with_perc(bpm, MIN_ANALYSIS_SEC + 4)
+    res = analyze_window(sig, SR, channels=1)
+    assert res["bpm"] is not None and abs(res["bpm"] - bpm) <= 3, (kind, bpm, res["bpm"])
+
+
+def test_d564_no_false_doubling_at_120():
+    """D-564: raising BPM_MAX must not make a plain 120 BPM click train read as 240 -
+    the half-period candidate has no autocorrelation strength and loses the selection."""
+    res = analyze_window(_click_train(120, MIN_ANALYSIS_SEC + 4), SR, channels=1)
+    assert res["bpm"] is not None and abs(res["bpm"] - 120) <= 3, res["bpm"]
+
+
 def test_d528_loudness_invariance_minus_20db():
     """D-528: the same signal at full amplitude and at -20 dB must give identical values
     (the silence gate must not trip on the quieter signal)."""
