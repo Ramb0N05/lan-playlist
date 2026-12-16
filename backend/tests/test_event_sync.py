@@ -667,3 +667,63 @@ def test_e7_desync_b_warns_also_during_autosync_cooldown(db, event):
     msg3 = [w["message"] for w in r3["warnings"] if w["code"] == "playlist_desync_b"][0]
     assert "nächster Auto-Sync voraussichtlich" in msg3, msg3  # D-459d: sync outlook in the warning
     assert client.playlist_calls == 1  # but no second sync during the cooldown
+
+
+
+async def test_sync_event_playlist_holds_no_write_lock_during_item_pagination(file_db):
+    """D-529: sync_event_playlist must not hold the SQLite write lock while it
+    paginates the items - meta + snapshot are written in one short transaction only
+    AFTER the pagination, so a parallel writer on another connection completes
+    immediately while the sync is parked between pages."""
+    import time
+
+    from sqlalchemy import text
+
+    from app.models import AppSetting
+    from app.services.playlist import _get_playlist_meta, _get_stored_snapshot
+    from tests.conftest import GatedPagesClient
+    from tests.spotify_mock import playlist_item
+
+    session, session_factory, event = file_db
+    items = [playlist_item(f"t{i:03d}") for i in range(150)]  # 2 pages
+
+    class _Client(GatedPagesClient):
+        async def get_playlist(self, playlist_id, token):
+            return {"snapshot_id": "snap-gated", "name": "LAN Playlist", "public": True,
+                    "items": {"total": len(items), "limit": 100, "offset": 0, "next": "x"}}
+
+    client = _Client(items, gate_after_call=2)
+    errors: list[str] = []
+
+    def parallel_writer():
+        engine = session.get_bind()
+        try:
+            with engine.connect() as conn:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                conn.execute(text("INSERT INTO app_settings (key, value) VALUES ('probe_event', '1')"))
+                conn.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+        s2 = session_factory()
+        try:
+            s2.add(AppSetting(key="probe_event_session", value="1"))
+            s2.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+        finally:
+            s2.close()
+
+    sync_task = asyncio.create_task(sync_event_playlist(session, client, event, "tok-admin"))
+    await asyncio.sleep(0.1)
+    assert client.calls == 2  # parked on the gated items page
+    t0 = time.monotonic()
+    await asyncio.to_thread(parallel_writer)
+    elapsed = time.monotonic() - t0
+    client.gate.set()
+    result = await sync_task
+    assert result["synced"] is True and result["total"] == 150
+    assert not errors, errors
+    assert elapsed < 1.0
+    # snapshot + meta landed in the post-pagination short transaction
+    assert _get_stored_snapshot(session, event.id) == "snap-gated"
+    assert _get_playlist_meta(session, event.id)["total_tracks"] == 150

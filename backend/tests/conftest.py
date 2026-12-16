@@ -147,3 +147,86 @@ def event(db):
     db.add(cfg)
     db.commit()
     return e
+
+
+class GatedPagesClient:
+    """D-529 test helper: serves playlist items in pages; page `gate_after_call`
+    blocks on an asyncio.Event so a test can park the sync between page fetches
+    (inside the network-await phase)."""
+
+    def __init__(self, items, gate_after_call=2):
+        import asyncio
+
+        self._items = items
+        self.calls = 0
+        self.gate_after_call = gate_after_call
+        self.gate = asyncio.Event()
+
+    async def get_playlist_items(self, playlist_id, token, offset=0, limit=100):
+        self.calls += 1
+        if self.calls == self.gate_after_call:
+            await self.gate.wait()
+        page = self._items[offset : offset + limit]
+        nxt = offset + limit < len(self._items)
+        return {"items": page, "total": len(self._items), "limit": limit, "offset": offset, "next": "x" if nxt else None}
+
+
+@pytest.fixture()
+def file_db(tmp_path):
+    """File-backed SQLite (WAL) so parallel connections have real lock semantics -
+    an in-memory SingletonThreadPool DB would give every thread its own database.
+    Yields (session, session_factory, event)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy import event as sa_event
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db import Base
+    from app.models import Event, EventConfig
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path}/locking.db",
+        connect_args={"check_same_thread": False, "timeout": 2},
+    )
+
+    @sa_event.listens_for(engine, "connect")
+    def _wal(dbapi_connection, _record):
+        cur = dbapi_connection.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.close()
+
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    session = factory()
+    now = datetime.now(timezone.utc)
+    e = Event(
+        name="LAN Party",
+        start_ts=to_iso(now - timedelta(hours=1)),
+        end_ts=to_iso(now + timedelta(days=2)),
+        latest_add_time=None,
+        active_playlist_id="playlist123",
+        status="active",
+        location_lat=52.52,
+        location_lng=13.405,
+        timezone="Europe/Berlin",
+        created_at=to_iso(now),
+    )
+    session.add(e)
+    session.commit()
+    session.add(
+        EventConfig(
+            event_id=e.id,
+            budget_day1_min=10,
+            budget_following_days_min=5,
+            max_song_min=8,
+            bonus_min_min=2,
+            bonus_max_min=5,
+            bonus_per_day=1,
+            add_after_sunrise=0,
+            gaming_required=0,
+            budget_reset_mode="additive",
+            sunrise_source="sunrise",
+        )
+    )
+    session.commit()
+    yield session, factory, e
+    session.close()

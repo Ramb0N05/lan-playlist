@@ -116,3 +116,101 @@ def test_song_display_fields_fallback_chain(db, event):
     broken2 = Song(event_id=event.id, spotify_track_id="h" * 22, title="h" * 22, artist="", duration_ms=9,
                    added_by_user_id=None, added_at=now, position_in_playlist=4)
     assert song_display_fields(broken2, cache) == ("Cache", "C", 9)
+
+
+
+# --- D-529: the playlist sync must never hold the SQLite write lock across an await ---
+
+async def test_sync_holds_no_write_lock_across_await_points(file_db):
+    """D-529: multi-page pagination with the sync parked mid-fetch - parallel writers
+    on other connections (a metrics-style BEGIN IMMEDIATE upsert and a second session
+    write) must complete immediately without 'database is locked'. With the old
+    flush-during-pagination code the sync held the write lock across the await and
+    the writers blocked until the gate was released."""
+    import time
+
+    from sqlalchemy import text
+
+    from app.models import AppSetting
+    from tests.conftest import GatedPagesClient
+
+    session, session_factory, event = file_db
+    items = [_item(f"{i:022d}", name=f"Song {i}") for i in range(250)]  # 3 pages of 100
+    client = GatedPagesClient(items, gate_after_call=2)
+
+    errors: list[str] = []
+
+    def parallel_writer():
+        # (a) metrics-style upsert on its own connection starting with BEGIN IMMEDIATE
+        engine = session.get_bind()
+        try:
+            with engine.connect() as conn:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                conn.execute(text("INSERT INTO app_settings (key, value) VALUES ('probe_lock', '1')"))
+                conn.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"begin-immediate writer: {exc}")
+        # (b) a second session writer (own connection via the file engine's pool)
+        s2 = session_factory()
+        try:
+            s2.add(AppSetting(key="probe_session", value="1"))
+            s2.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"second session writer: {exc}")
+        finally:
+            s2.close()
+
+    sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
+    await asyncio.sleep(0.1)  # let the sync reach the gated page 2
+    assert client.calls == 2
+    t0 = time.monotonic()
+    await asyncio.to_thread(parallel_writer)
+    elapsed = time.monotonic() - t0
+    client.gate.set()
+    result = await sync_task
+    assert result["synced"] is True and result["total"] == 250 and result["added"] == 250
+    assert not errors, errors
+    assert elapsed < 1.0, f"parallel writers blocked for {elapsed:.2f}s while the sync was between pages"
+    # the reconcile itself still landed in the DB
+    assert session.execute(select(Song)).scalars().first() is not None
+
+
+async def test_run_bg_watchdog_tick_during_running_sync_no_timeout(file_db, monkeypatch):
+    """D-529/D-530: a background watchdog tick scheduled on the main loop while a
+    playlist sync is parked between page fetches must complete without TimeoutError
+    and without its DB commit blocking on the sync's (no longer held) write lock."""
+    from app.models import AppSetting
+    from app.scheduler import jobs
+    from tests.conftest import GatedPagesClient
+
+    session, session_factory, event = file_db
+    monkeypatch.setattr(jobs, "_main_loop", asyncio.get_running_loop())
+    items = [_item(f"{i:022d}") for i in range(150)]  # 2 pages
+    client = GatedPagesClient(items, gate_after_call=2)
+
+    sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
+    await asyncio.sleep(0.1)
+    assert client.calls == 2  # sync parked on the gated page
+
+    done: list[bool] = []
+
+    def bg_factory(fresh_client: bool):
+        async def _tick():
+            # a real short DB write + commit on a second session/connection, like the
+            # watchdog tick's snapshot write does
+            s2 = session_factory()
+            try:
+                s2.add(AppSetting(key="watchdog_probe", value="1"))
+                s2.commit()
+                done.append(True)
+            finally:
+                s2.close()
+        return _tick()
+
+    # _run_bg blocks the calling thread until the main-loop coroutine finishes -
+    # run it from a worker thread exactly like request_watchdog_tick does
+    await asyncio.to_thread(lambda: jobs._run_bg(bg_factory))
+    assert done == [True]  # completed while the sync was still parked -> no TimeoutError
+    client.gate.set()
+    result = await sync_task
+    assert result["synced"] is True and result["total"] == 150

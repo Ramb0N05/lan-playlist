@@ -516,57 +516,80 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
 
     External changes are picked up: removed songs are deleted, reorders update
     positions, new songs are added without user assignment (privileged).
+
+    Locking discipline (D-529): phase 1 loads ALL item pages with network awaits
+    but performs NO database operation on this session, so no SQLite write lock
+    is ever held across an await point; phase 2 (_reconcile_playlist_sync) runs
+    the complete reconcile in exactly one short synchronous write transaction.
     """
     if not admin_token:
         return {"synced": False, "reason": "no admin token"}
-    # read playlist items via GET /v1/playlists/{id}/items, paginated via next/offset
-    # (official read-playlists tutorial; the playlist object alone is not reliable)
-    items: list[dict] = []
+    # Phase 1 (read-only): read playlist items via GET /v1/playlists/{id}/items,
+    # paginated via next/offset (official read-playlists tutorial; the playlist
+    # object alone is not reliable) - pure in-memory parsing, no DB writes while
+    # awaiting network I/O
+    entries: list[tuple[str, dict]] = []  # (track_id, raw track payload)
+    first_raw: dict | None = None  # kept for the SAFETY warning diagnostics below
     offset = 0
     raw_total = None
+    raw_items = 0
     page_count = 0
     while page_count < 50:  # hard cap against endless next-loops
         page = await spotify_client.get_playlist_items(event.active_playlist_id, admin_token, offset=offset, limit=100)
         page_count += 1
         page_items = page.get("items") or []
-        items.extend(page_items)
+        raw_items += len(page_items)
+        if page_items and first_raw is None:
+            first_raw = page_items[0]
+        for item in page_items:
+            track = _playlist_entry_track(item)  # MOD-377: reads "item" (current) or "track" (legacy)
+            if track is None:
+                continue  # null item, episode or local file without usable id
+            tid = track.get("id")
+            if not tid and track.get("uri"):
+                # fallback: parse the id from the uri (spotify:track:{id})
+                parts = str(track["uri"]).split(":")
+                if len(parts) >= 3 and parts[0] == "spotify" and parts[1] == "track":
+                    tid = parts[2].split("?")[0]
+            if tid:
+                entries.append((tid, track))
         raw_total = page.get("total", raw_total)
         if not page.get("next") or not page_items:
             break
         offset += len(page_items)
+    # Phase 2: the complete reconcile in one short write transaction - this helper
+    # is fully synchronous (no await), so the write lock is never held across an
+    # await point and parallel writers (metrics upsert, other sessions) never
+    # hit "database is locked" while the sync is running
+    return _reconcile_playlist_sync(db, event, entries, raw_items, raw_total, first_raw)
 
-    raw_items = len(items)
+
+def _reconcile_playlist_sync(db: Session, event: Event, entries: list[tuple[str, dict]], raw_items: int, raw_total, first_raw: dict | None = None) -> dict:
+    """D-529 phase 2: the complete DB reconcile of one playlist sync in a single
+    short write transaction (synchronous - the caller must not await while it
+    runs). TrackCache upserts, Song adds/updates, deletions with PlayHistory cleanup,
+    renumber_positions, the playlist_sync audit entry and the final commit."""
     spotify_order: list[str] = []
-    for item in items:
-        track = _playlist_entry_track(item)  # MOD-377: reads "item" (current) or "track" (legacy)
-        if track is None:
-            continue  # null item, episode or local file without usable id
-        tid = track.get("id")
-        if not tid and track.get("uri"):
-            # fallback: parse the id from the uri (spotify:track:{id})
-            parts = str(track["uri"]).split(":")
-            if len(parts) >= 3 and parts[0] == "spotify" and parts[1] == "track":
-                tid = parts[2].split("?")[0]
-        if tid:
-            spotify_order.append(tid)
-            cached = db.get(TrackCache, tid)
-            if cached is None:
-                artists = ", ".join(a["name"] for a in track.get("artists", []))
-                images = (track.get("album") or {}).get("images") or []
-                db.add(TrackCache(
-                    spotify_track_id=tid,
-                    title=track.get("name", ""),
-                    artist=artists,
-                    duration_ms=track.get("duration_ms", 0),
-                    cover_url=images[-1]["url"] if images else None,
-                    cover_url_300=pick_cover_300(images),
-                    cover_urls=serialize_cover_urls(images),  # D-513: all album images
-                    fetched_at=utcnow_iso(),
-                ))
-                # MOD-383: flush so the Song-creation loop below sees the new cache row
-                # (without it db.get(TrackCache, tid) misses the pending object and the
-                # Song would be stored with title=tid, artist="", duration_ms=0)
-                db.flush()
+    for tid, track in entries:
+        spotify_order.append(tid)
+        cached = db.get(TrackCache, tid)
+        if cached is None:
+            artists = ", ".join(a["name"] for a in track.get("artists", []))
+            images = (track.get("album") or {}).get("images") or []
+            db.add(TrackCache(
+                spotify_track_id=tid,
+                title=track.get("name", ""),
+                artist=artists,
+                duration_ms=track.get("duration_ms", 0),
+                cover_url=images[-1]["url"] if images else None,
+                cover_url_300=pick_cover_300(images),
+                cover_urls=serialize_cover_urls(images),  # D-513: all album images
+                fetched_at=utcnow_iso(),
+            ))
+    # MOD-383: flush so the Song-creation loop below sees the new cache rows
+    # (without it db.get(TrackCache, tid) misses the pending objects and the
+    # Song would be stored with title=tid, artist="", duration_ms=0)
+    db.flush()
 
     existing = {
         s.spotify_track_id: s
@@ -615,13 +638,12 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
         logger.warning(
             "playlist sync: spotify returned no items (raw total=%s items=%s) - keeping DB songs", raw_total, raw_items
         )
-        if items:
-            first = items[0]
+        if first_raw:
             # MOD-377: diagnostic - name the payload key variant found on the first raw entry
-            variant = "item" if "item" in first else ("track" if "track" in first else "none")
+            variant = "item" if "item" in first_raw else ("track" if "track" in first_raw else "none")
             logger.warning(
                 "playlist sync: first raw item keys=%s payload_key=%s payload=%s",
-                list(first.keys()), variant, first.get(variant),
+                list(first_raw.keys()), variant, first_raw.get(variant),
             )
     renumber_positions(db, event.id)
     audit.log_action(
@@ -645,15 +667,18 @@ async def sync_event_playlist(db: Session, spotify_client, event: Event, admin_t
     snapshot = playlist.get("snapshot_id")
     # MOD-377: items collection key is "items" today, legacy "tracks"
     items_page = playlist.get("items") or playlist.get("tracks") or {}
-    _store_playlist_meta(db, event.id, {
+    meta = {
         "name": playlist.get("name"),
         "public": playlist.get("public"),
         "total_tracks": items_page.get("total"),
-    })
+    }
     result = await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
+    # D-529: meta + snapshot are stored in ONE short write transaction AFTER the
+    # item pagination - no write lock is held across the network awaits above
+    _store_playlist_meta(db, event.id, meta)
     if snapshot is not None:
         _store_snapshot(db, event.id, snapshot)
-        db.commit()
+    db.commit()
     return result
 
 
@@ -716,6 +741,7 @@ async def _transfer_shuffled_order(
     n = len(uris)
     total_chunks = (n + SHUFFLE_CHUNK_SIZE - 1) // SHUFFLE_CHUNK_SIZE
     calls_used = 0
+    last_snapshot = None
     try:
         for idx in range(start_chunk, total_chunks):
             chunk = uris[idx * SHUFFLE_CHUNK_SIZE:(idx + 1) * SHUFFLE_CHUNK_SIZE]
@@ -724,10 +750,12 @@ async def _transfer_shuffled_order(
             else:
                 response = await spotify_client.add_items(event.active_playlist_id, chunk, token, position=idx * SHUFFLE_CHUNK_SIZE)
             calls_used += 1
+            # D-529: no DB writes inside the network loop - the SQLite write lock must
+            # never be held across an await point; snapshot/pending are written once
+            # after the loop in a single short transaction
             snapshot = (response or {}).get("snapshot_id")
             if snapshot:
-                _store_snapshot(db, event.id, snapshot)
-                _set_sync_pending(db, event.id)  # D-101: reconcile once after the transfer
+                last_snapshot = snapshot
     except SpotifyError as exc:
         # DB order stays shuffled; the marker carries the full target list + progress,
         # so the watchdog can finish the transfer without losing songs
@@ -736,9 +764,14 @@ async def _transfer_shuffled_order(
             "done_chunks": start_chunk + calls_used,
             "total_chunks": total_chunks,
         })
+        if last_snapshot:
+            _store_snapshot(db, event.id, last_snapshot)
         db.commit()
         return {"ok": True, "count": n, "calls_used": calls_used, "transfer_completed": False, "error": str(exc)}
     _clear_shuffle_marker(db, event.id)
+    if last_snapshot:
+        _store_snapshot(db, event.id, last_snapshot)
+        _set_sync_pending(db, event.id)  # D-101: reconcile once after the transfer
     audit.log_action(
         db, "playlist_shuffle",
         {"event_id": event.id, "count": n, "calls_used": calls_used, "transfer_completed": True},

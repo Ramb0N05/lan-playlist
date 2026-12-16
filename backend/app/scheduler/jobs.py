@@ -7,6 +7,7 @@ with a mocked clock (step 10 simulation: scheduler resets with mocked time).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
@@ -216,15 +217,31 @@ def set_main_loop(loop: asyncio.AbstractEventLoop | None) -> None:
     _main_loop = loop
 
 
+# D-530: safety bound for waiting on a background job scheduled on the main loop.
+# The playlist sync no longer blocks the main loop (its DB reconcile runs in one
+# short write transaction without awaits, the network pagination yields), so a
+# watchdog tick running during a sync completes immediately - the old fixed 30 s
+# timeout fired exactly then and surfaced as TimeoutError. The bound is only a
+# backstop against a dead/stuck loop and logs a warning instead of raising.
+_RUN_BG_MAIN_LOOP_WAIT_SEC = 600
+
+
 def _run_bg(coro_factory) -> None:
     """D-517: run coro_factory(fresh_client: bool) loop-safely. With a running main
     loop the coroutine is scheduled on it and shares its clients (fresh_client=False);
     otherwise it runs in a fresh asyncio.run loop and must use its own per-call client
     created and closed inside that same loop (fresh_client=True, async with). An
     httpx.AsyncClient is bound to the loop it was created on - cross-loop use of a
-    shared client fails with "RuntimeError: Event loop is closed"."""
+    shared client fails with "RuntimeError: Event loop is closed".
+    D-530: the calling thread waits for completion on the main loop, but NOT with a
+    fixed 30 s timeout against a loop that the playlist sync used to block for minutes
+    (TimeoutError in the log) - the wait has a large safety bound and a timeout only
+    logs a warning."""
     if _main_loop is not None and _main_loop.is_running():
-        asyncio.run_coroutine_threadsafe(coro_factory(False), _main_loop).result(timeout=30)
+        try:
+            asyncio.run_coroutine_threadsafe(coro_factory(False), _main_loop).result(timeout=_RUN_BG_MAIN_LOOP_WAIT_SEC)
+        except concurrent.futures.TimeoutError:
+            logger.warning("background job on the main loop did not finish within %ss", _RUN_BG_MAIN_LOOP_WAIT_SEC)
     else:
         asyncio.run(coro_factory(True))
 
