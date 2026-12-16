@@ -348,6 +348,7 @@ class TrackWaveformRecording(Base):
     block_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=100)  # D-484; legacy rows migrated with 1000
     recording_plays: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # D-497: finished recording plays
     revalidation_pending: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # D-497: full revalidation still open
+    noise_pending_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # D-563: noise-gate discards of the current wave (cap NOISE_PENDING_CAP)
     bpm: Mapped[float | None] = mapped_column(REAL, nullable=True)  # D-499/D-519: tempo of the recording, daemon-reported (None until estimable)
     track_key: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported key 0..11 (C=0), None until estimable
     track_mode: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported mode (1=major, 0=minor)

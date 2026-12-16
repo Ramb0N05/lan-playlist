@@ -64,12 +64,15 @@ def _compute_latency_ms(position_ts, rtt_ms, offset_ms, received_at, get_state_m
 _wf_sessions: dict[tuple[int, str], dict] = {}
 
 
-def _end_wf_play(db: Session, event_id: int, track_id: str, duration_ms: int) -> None:
-    """D-497: a play of this track ended - evaluate the play's samples against the
-    A3 silence/noise criteria; a silent/noise play is discarded entirely (stored
-    values stay, the play does not count as a recording play), otherwise the play
-    is counted (recording_plays + 1) and a full_revalidation play is compared
-    block-by-block against the stored values (apply_revalidation)."""
+def _end_wf_play(db: Session, event_id: int, track_id: str, duration_ms: int, final_analysis: dict | None = None) -> None:
+    """D-497 (aendert D-560): a play of this track ended - evaluate the play's samples
+    against the A3 silence/noise criteria; a silent/noise play is discarded entirely
+    (stored values stay, the play does not count as a recording play), otherwise the
+    play is counted (recording_plays + 1) and a full_revalidation play is compared
+    block-by-block against the stored values (apply_revalidation). final_analysis is
+    the daemon's end-of-play evaluation of THIS track; together with the session's
+    pre-play baseline snapshot it feeds the D-560 pending=0 clear gate inside
+    apply_revalidation (which runs after apply_final_analysis in the same heartbeat)."""
     from ..services import waveform_recording
 
     sess = _wf_sessions.pop((event_id, track_id), None)
@@ -82,7 +85,10 @@ def _end_wf_play(db: Session, event_id: int, track_id: str, duration_ms: int) ->
         waveform_recording.discard_blocks(db, event_id, track_id, sess.get("new", ()))
     else:
         if sess.get("mode") == "full_revalidation":
-            waveform_recording.apply_revalidation(db, event_id, track_id, sess.get("samples", []))
+            waveform_recording.apply_revalidation(
+                db, event_id, track_id, sess.get("samples", []),
+                final_analysis=final_analysis, baseline=sess.get("baseline"),
+            )
         waveform_recording.bump_recording_plays(db, event_id, track_id)
     waveform_recording.finalize_recording(db, event_id, track_id, duration_ms)
 
@@ -258,7 +264,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             if (song_changed or repeat_play) and new_playback.get("playing"):
                 if repeat_play:
                     # D-508: the previous play of this track ends before the repeat starts
-                    _end_wf_play(db, wf_event.id, wf_track, wf_duration)
+                    _end_wf_play(db, wf_event.id, wf_track, wf_duration, final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
                 if wf_row is not None and wf_row.status == "invalidated":
                     # D-522: a new recording of an invalidated song begins -> the old wave
                     # is dropped NOW (recordings_map/live_waveform stop serving it), the
@@ -350,9 +356,12 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 if prev_playback.get("title"):
                     prev_song = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
                 if prev_song is not None and prev_song.spotify_track_id != wf_song.spotify_track_id:
-                    _end_wf_play(db, wf_event.id, prev_song.spotify_track_id, _track_duration_ms(db, prev_song))
+                    # D-560: the final_analysis of the previous track feeds its R1 pending gate
+                    _end_wf_play(db, wf_event.id, prev_song.spotify_track_id, _track_duration_ms(db, prev_song),
+                                 final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
                 if not new_playback.get("playing"):
-                    _end_wf_play(db, wf_event.id, wf_song.spotify_track_id, wf_duration)
+                    _end_wf_play(db, wf_event.id, wf_song.spotify_track_id, wf_duration,
+                                 final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
             if waveform_recording.needs_recording(db, wf_event.id, wf_track):
                 # D-497: the request carries the recording mode (initial |
                 # full_revalidation | partial_refetch); D-493: only in partial_refetch

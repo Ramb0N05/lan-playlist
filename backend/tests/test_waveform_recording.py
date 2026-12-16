@@ -2164,38 +2164,40 @@ def test_d547_bpm_median_convergence_without_pending(db, event, song):
 
 
 def test_d548_block_median_convergence_without_pending(db, event, song):
-    """D-548 (aendert D-497/D-535): a deviation of 0.4 (was > 0.25 before) -> no pending,
-    history [stored, new] -> mean; a third measurement -> median; a loudness-change
-    sequence converges against a stable median instead of looping pending."""
+    """D-548 (aendert D-497/D-535, kalibriert nach D-563): deviations stay below the
+    D-563 noise gate (0.25) -> no pending, history [stored, new] -> mean; a third
+    measurement -> median; a loudness-change sequence converges against a stable
+    median instead of looping pending. (Pre-D-563 this test used 0.4 deviations on
+    every block, which is exactly the noise pattern the D-563 gate discards.)"""
     wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])  # full raster
     db.commit()
-    # deviation 0.4 on every block -> merged, NOT pending (full coverage)
-    pending = wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.9, 0.9]] for i in range(100)])
+    # deviation 0.2 on every block (below the D-563 gate) -> merged, NOT pending (full coverage)
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.7, 0.7]] for i in range(100)])
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec")
     assert pending is False  # D-548: deviation no longer sets pending
     assert row.revalidation_pending == 0
-    assert wr.recording_values(row)[0] == [0.7, 0.7]  # mean of [0.5,0.5] and [0.9,0.9]
+    assert wr.recording_values(row)[0] == [0.6, 0.6]  # mean of [0.5,0.5] and [0.7,0.7]
     # history dropped at coverage 1.0 - refill a partial row to check the median path
     wr.merge_samples(db, event.id, "trk-rec2", 20000, [[i, [0.5, 0.5]] for i in range(100)])  # 100 of 200
     db.commit()
-    wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.9, 0.9]] for i in range(100)])
+    wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.7, 0.7]] for i in range(100)])
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec2")
-    assert wr.recording_values(row)[0] == [0.7, 0.7]  # mean of [0.5,0.5] and [0.9,0.9]
-    assert wr._load_history(row)["blocks"]["0"] == [[0.5, 0.5], [0.9, 0.9]]  # seed + one measurement
+    assert wr.recording_values(row)[0] == [0.6, 0.6]  # mean of [0.5,0.5] and [0.7,0.7]
+    assert wr._load_history(row)["blocks"]["0"] == [[0.5, 0.5], [0.7, 0.7]]  # seed + one measurement
     assert row.revalidation_pending == 1  # ONLY because 100 of 200 raster are still missing
     # third measurement -> median over all three
-    wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.1, 0.1]] for i in range(100)])
+    wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.4, 0.4]] for i in range(100)])
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec2")
-    assert wr.recording_values(row)[0] == [0.5, 0.5]  # median(0.5, 0.9, 0.1)
+    assert wr.recording_values(row)[0] == [0.5, 0.5]  # median(0.5, 0.7, 0.4)
     assert len(wr._load_history(row)["blocks"]["0"]) == 3
     # a loudness-change sequence converges against a stable median instead of looping pending
-    wr.apply_revalidation(db, event.id, "trk-rec2", [[0, [0.5, 0.5]]])
+    wr.apply_revalidation(db, event.id, "trk-rec2", [[0, [0.6, 0.6]]])
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec2")
-    assert wr.recording_values(row)[0] == [0.5, 0.5]  # median(0.5,0.9,0.1,0.5) = 0.5, stable
+    assert wr.recording_values(row)[0] == [0.55, 0.55]  # median(0.5,0.7,0.4,0.6) = 0.55, stable
     # complete path unchanged: fill the raster -> coverage 1.0 -> not pending, history dropped
     wr.merge_samples(db, event.id, "trk-rec2", 20000, [[i, [0.5, 0.5]] for i in range(100, 200)])
     db.commit()
@@ -2205,3 +2207,371 @@ def test_d548_block_median_convergence_without_pending(db, event, song):
     assert row.revalidation_pending == 0
     assert wr.is_complete(row)
     assert wr._load_history(row) == {"blocks": {}, "bpm": []}
+
+
+# --- D-562 (R3): duration-dependent coverage gate ---
+
+
+def test_d562_min_coverage_gate_edges():
+    """D-562: gate is 0.95 below 120000 ms, 0.98 at/above - boundary values exact."""
+    assert wr.SHORT_SONG_MS == 120000
+    assert wr.SHORT_SONG_COVERAGE_GATE == 0.95
+    assert wr.COVERAGE_GATE == 0.98
+    assert wr.min_coverage_gate(119999) == 0.95
+    assert wr.min_coverage_gate(120000) == 0.98
+    assert wr.min_coverage_gate(0) == 0.95  # 0 < 120000 -> short-song gate
+    assert wr.min_coverage_gate(None) == 0.98  # unknown duration -> long-song gate
+    assert wr.min_coverage_gate(300000) == 0.98
+
+
+def test_d562_recording_mode_uses_gate(db, event, song):
+    """D-562: the plays>=3 gap-refetch branch compares against min_coverage_gate of the
+    row's duration - exactly at the gate -> partial_refetch, below -> full_revalidation."""
+    now = to_iso(datetime.now(timezone.utc))
+    # short song (10 s < 120 s): gate 0.95 - 95 of 100 blocks stored, plays 3
+    seed = {i: [0.5, 0.5] for i in range(95)}
+    db.add(TrackWaveformRecording(event_id=event.id, spotify_track_id="trk-rec",
+                                  seconds=json.dumps({str(k): v for k, v in seed.items()}),
+                                  duration_ms=10000, status="partial", block_ms=100,
+                                  recording_plays=3, revalidation_pending=0, created_at=now, updated_at=now))
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.coverage_of(row) == 0.95
+    assert wr.recording_mode(row) == "partial_refetch"  # exactly 0.95 >= gate 0.95
+    wr.discard_blocks(db, event.id, "trk-rec", [0])  # 94 of 100 -> 0.94 < 0.95
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.recording_mode(row) == "full_revalidation"  # below the short-song gate
+    # long song (120 s = 1200 blocks): gate 0.98
+    seed2 = {i: [0.5, 0.5] for i in range(1176)}  # exactly 0.98 of 1200
+    db.add(TrackWaveformRecording(event_id=event.id, spotify_track_id="trk-long",
+                                  seconds=json.dumps({str(k): v for k, v in seed2.items()}),
+                                  duration_ms=120000, status="partial", block_ms=100,
+                                  recording_plays=3, revalidation_pending=0, created_at=now, updated_at=now))
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-long")
+    assert wr.coverage_of(row) == 0.98
+    assert wr.recording_mode(row) == "partial_refetch"  # exactly 0.98 >= gate 0.98
+    wr.discard_blocks(db, event.id, "trk-long", [0])  # 1175/1200 = 0.979 < 0.98
+    row = wr.get_recording(db, event.id, "trk-long")
+    assert wr.recording_mode(row) == "full_revalidation"
+
+
+# --- D-560 (R1): pending=0 clear gate after full_revalidation ---
+
+
+def _r1_row(db, event, blocks=96, duration=10000, track_id="trk-rec"):
+    now = to_iso(datetime.now(timezone.utc))
+    row = TrackWaveformRecording(
+        event_id=event.id, spotify_track_id=track_id,
+        seconds=json.dumps({str(i): [0.5, 0.5] for i in range(blocks)}),
+        duration_ms=duration, status="partial", block_ms=100,
+        recording_plays=1, revalidation_pending=1, created_at=now, updated_at=now,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_d560_clear_all_conditions_pending_zero(db, event, song):
+    """D-560: unchanged tonality + BPM diff 2 (< 3) + coverage 0.96 >= gate 0.95 ->
+    revalidation_pending = 0 even though 4 raster indices are still missing."""
+    _r1_row(db, event, blocks=96)  # coverage 0.96 of 100, gate 0.95
+    baseline = {"track_key": 4, "track_mode": 1, "bpm": 120.0}
+    final = {"track_key": 4, "track_mode": 1, "bpm": 122.0}
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec", [[i, [0.5, 0.5]] for i in range(96)],
+        final_analysis=final, baseline=baseline,
+    )
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is False
+    assert row.revalidation_pending == 0  # cleared despite the incomplete raster
+
+
+def test_d560_bpm_diff_exactly_3_blocks_clear(db, event, song):
+    """D-560: |final - baseline| == 3 is NOT < 3 -> no clear -> raster rule decides
+    (4 raster indices missing -> pending = 1). A failed BPM condition never sets
+    pending itself, it only blocks the clear."""
+    _r1_row(db, event, blocks=96)
+    baseline = {"track_key": 4, "track_mode": 1, "bpm": 120.0}
+    final = {"track_key": 4, "track_mode": 1, "bpm": 123.0}  # diff exactly 3
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec", [[i, [0.5, 0.5]] for i in range(96)],
+        final_analysis=final, baseline=baseline,
+    )
+    db.commit()
+    assert pending is True  # raster rule: 96 of 100 -> still missing
+    assert wr.get_recording(db, event.id, "trk-rec").revalidation_pending == 1
+    # diff 2.99 -> clear
+    _r1_row(db, event, blocks=96, track_id="trk-rec-b")
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec-b", [[i, [0.5, 0.5]] for i in range(96)],
+        final_analysis={"track_key": 4, "track_mode": 1, "bpm": 122.99}, baseline=baseline,
+    )
+    db.commit()
+    assert pending is False
+    assert wr.get_recording(db, event.id, "trk-rec-b").revalidation_pending == 0
+
+
+def test_d560_bpm_missing_never_sets_pending_but_blocks_clear(db, event, song):
+    """D-560: baseline_bpm or final_bpm missing -> BPM condition unmet -> no clear ->
+    raster rule only. With a complete raster the raster rule yields pending = 0."""
+    _r1_row(db, event, blocks=100)  # full raster
+    baseline = {"track_key": 4, "track_mode": 1, "bpm": None}
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec", [[i, [0.5, 0.5]] for i in range(100)],
+        final_analysis={"track_key": 4, "track_mode": 1, "bpm": 200.0}, baseline=baseline,
+    )
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is False and row.revalidation_pending == 0  # raster complete -> raster rule says 0
+    # ...but with an incomplete raster the same missing BPM yields pending = 1 (raster rule)
+    _r1_row(db, event, blocks=96, track_id="trk-rec-b")
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec-b", [[i, [0.5, 0.5]] for i in range(96)],
+        final_analysis={"track_key": 4, "track_mode": 1, "bpm": 200.0}, baseline=baseline,
+    )
+    db.commit()
+    assert pending is True
+    assert wr.get_recording(db, event.id, "trk-rec-b").revalidation_pending == 1
+
+
+def test_d560_tonality_change_blocks_clear(db, event, song):
+    """D-560: a tonality change vs the baseline fails clear condition (a) -> raster rule."""
+    _r1_row(db, event, blocks=96)
+    baseline = {"track_key": 4, "track_mode": 1, "bpm": 120.0}
+    final = {"track_key": 9, "track_mode": 0, "bpm": 121.0}  # tonality changed
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec", [[i, [0.5, 0.5]] for i in range(96)],
+        final_analysis=final, baseline=baseline,
+    )
+    db.commit()
+    assert pending is True  # raster rule (96 of 100 missing 4)
+    assert wr.get_recording(db, event.id, "trk-rec").revalidation_pending == 1
+
+
+def test_d560_coverage_exactly_at_gate_clears(db, event, song):
+    """D-560: coverage exactly 0.95 (gate of a 10 s song) -> clear; 0.94 -> no clear."""
+    _r1_row(db, event, blocks=95)  # exactly 0.95
+    baseline = {"track_key": 4, "track_mode": 1, "bpm": 120.0}
+    final = {"track_key": 4, "track_mode": 1, "bpm": 120.0}  # identical BPM
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec", [[i, [0.5, 0.5]] for i in range(95)],
+        final_analysis=final, baseline=baseline,
+    )
+    db.commit()
+    assert pending is False
+    assert wr.get_recording(db, event.id, "trk-rec").revalidation_pending == 0
+    # 0.94 -> below gate -> raster rule -> pending
+    _r1_row(db, event, blocks=94, track_id="trk-rec-b")
+    pending = wr.apply_revalidation(
+        db, event.id, "trk-rec-b", [[i, [0.5, 0.5]] for i in range(94)],
+        final_analysis=final, baseline=baseline,
+    )
+    db.commit()
+    assert pending is True
+    assert wr.get_recording(db, event.id, "trk-rec-b").revalidation_pending == 1
+
+
+def test_d560_without_final_analysis_raster_rule_unchanged(db, event, song):
+    """D-560: no final_analysis/baseline (direct call) -> the clear condition cannot be
+    evaluated -> the D-548 raster rule alone decides (regression guard)."""
+    _r1_row(db, event, blocks=96)
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.5, 0.5]] for i in range(96)])
+    db.commit()
+    assert pending is True
+    assert wr.get_recording(db, event.id, "trk-rec").revalidation_pending == 1
+
+
+# --- D-561 (R2): partial_refetch until 100% over the full heartbeat lifecycle ---
+
+
+def test_d561_partial_refetch_until_complete_lifecycle(db, event, song, device, monkeypatch):
+    """D-561/D-560: after a D-560-cleared full_revalidation (pending = 0 at 96% coverage)
+    recording_mode serves partial_refetch on EVERY further play (plays==2 branch, then
+    the plays>=3 gap-refetch branch) until coverage reaches 1.0 -> complete -> mode None."""
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    # play 1 (initial): 96 of 100 blocks -> partial, plays = 1
+    device_routes.heartbeat(_play_beat(pos=0, samples=VARYING(96, base=0.3)), db=db, x_device_token="tok")
+    device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "partial" and row.recording_plays == 1
+    # the daemon reported the analysis during play 1 (stored via initial mode)
+    wr.set_analysis(db, event.id, "trk-rec", key=4, mode=1, bpm=120.0)
+    db.commit()
+    # play 2 (full_revalidation): same blocks redelivered; the change beat carries the
+    # final_analysis with unchanged tonality and BPM +1 -> D-560 clear -> pending = 0
+    res = device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
+    assert res["waveform_record_requested"]["mode"] == "full_revalidation"
+    device_routes.heartbeat(_play_beat(pos=5000, samples=VARYING(96, base=0.3)), db=db, x_device_token="tok")
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["final_analysis"] = {"track_key": 4, "track_mode": 1, "bpm": 121.0}
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.recording_plays == 2
+    assert row.revalidation_pending == 0  # D-560 clear (coverage 0.96 >= 0.95, bpm diff 1)
+    assert wr.recording_mode(row) == "partial_refetch"  # plays == 2 branch
+    # play 3 (partial_refetch, plays==2 branch): deliver blocks 96, 97 -> coverage 0.98
+    res = device_routes.heartbeat(_play_beat(pos=0, samples=VARYING(100, base=0.3)[96:98]), db=db, x_device_token="tok")
+    req = res["waveform_record_requested"]
+    assert req["mode"] == "partial_refetch"
+    # the beat's own samples (96, 97) are already merged -> the window still misses 98, 99 (+100)
+    assert 96 not in req["missing_blocks"] and 98 in req["missing_blocks"] and 99 in req["missing_blocks"]
+    device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.recording_plays == 3
+    assert wr.coverage_of(row) == 0.98
+    assert wr.recording_mode(row) == "partial_refetch"  # plays >= 3 branch, 0.98 >= gate 0.95
+    # play 4: request still partial_refetch (plays>=3 branch, 0.98 >= gate) ...
+    res = device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
+    assert res["waveform_record_requested"]["mode"] == "partial_refetch"
+    assert 98 in res["waveform_record_requested"]["missing_blocks"]
+    # ... then deliver the last two blocks -> coverage 1.0 -> complete -> mode None
+    device_routes.heartbeat(_play_beat(pos=5000, samples=VARYING(100, base=0.3)[98:100]), db=db, x_device_token="tok")
+    device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.coverage_of(row) == 1.0
+    assert row.status == "complete"
+    assert wr.recording_mode(row) is None
+    assert wr.needs_recording(db, event.id, "trk-rec") is False
+    res = device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
+    assert "waveform_record_requested" not in res
+    device_routes._wf_sessions.clear()
+
+
+# --- D-563 (R4): noise gate at full_revalidation ---
+
+
+def _r4_row(db, event, blocks=100, duration=10000, noise_count=0):
+    now = to_iso(datetime.now(timezone.utc))
+    row = TrackWaveformRecording(
+        event_id=event.id, spotify_track_id="trk-rec",
+        seconds=json.dumps({str(i): [0.5, 0.5] for i in range(blocks)}),
+        duration_ms=duration, status="partial", block_ms=100,
+        recording_plays=1, revalidation_pending=0, noise_pending_count=noise_count,
+        created_at=now, updated_at=now,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_d563_noise_run_of_3_discards_but_stays_above_gate(db, event, song):
+    """D-563: 3 consecutive blocks deviating > 0.25 -> gate triggers; the affected blocks
+    are discarded (stored + history) and NOT merged; coverage 0.97 >= gate 0.95 -> pending 0,
+    noise_pending_count unchanged."""
+    row = _r4_row(db, event)
+    row.analysis_history = json.dumps({"blocks": {"10": [[0.5, 0.5], [0.5, 0.5]]}, "bpm": []})
+    db.commit()
+    samples = [[i, [0.5, 0.5]] for i in range(100)]
+    for i in (10, 11, 12):
+        samples[i] = [i, [1.0, 1.0]]  # deviation 0.5 > 0.25, run of exactly 3
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", samples)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is False
+    assert row.revalidation_pending == 0
+    assert row.noise_pending_count == 0  # only incremented when pending is set
+    blocks = wr._load_blocks(row)
+    assert 10 not in blocks and 11 not in blocks and 12 not in blocks  # discarded
+    assert blocks[0] == [0.5, 0.5] and blocks[13] == [0.5, 0.5]  # others merged/stored
+    assert "10" not in wr._load_history(row)["blocks"]  # history entry dropped too
+    assert wr.coverage_of(row) == 0.97
+
+
+def test_d563_two_consecutive_deviations_do_not_trigger(db, event, song):
+    """D-563: a run of exactly 2 affected blocks (< NOISE_TRIGGER_CONSECUTIVE_BLOCKS)
+    does NOT trigger the gate - the values merge via the history as usual."""
+    _r4_row(db, event)
+    samples = [[i, [0.5, 0.5]] for i in range(100)]
+    for i in (10, 11):
+        samples[i] = [i, [1.0, 1.0]]  # run of 2 -> no trigger
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", samples)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is False  # raster complete -> raster rule
+    assert row.noise_pending_count == 0
+    assert wr._load_blocks(row)[10] == [0.75, 0.75]  # merged mean, not discarded
+    assert "10" not in wr._load_history(row)["blocks"]  # history dropped at coverage 1.0 (D-535)
+
+
+def test_d563_below_gate_sets_pending_and_counts(db, event, song):
+    """D-563: the discard drops coverage below the gate (94/100 = 0.94 < 0.95) ->
+    pending = 1 and noise_pending_count += 1 (1 -> here 0 -> 1)."""
+    _r4_row(db, event)
+    samples = [[i, [0.5, 0.5]] for i in range(100)]
+    for i in range(10, 16):  # 6 consecutive deviating blocks -> discard 6 -> coverage 0.94
+        samples[i] = [i, [1.0, 1.0]]
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", samples)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is True
+    assert row.revalidation_pending == 1
+    assert row.noise_pending_count == 1
+    assert wr.coverage_of(row) == 0.94
+    assert all(i not in wr._load_blocks(row) for i in range(10, 16))
+
+
+def test_d563_cap_reached_merges_normally_and_never_pending_again(db, event, song):
+    """D-563: noise_pending_count 1 -> 2 on a second below-gate discard; at the cap (2)
+    the gate stops discarding and never sets pending again - values merge via history."""
+    _r4_row(db, event, noise_count=1)
+    samples = [[i, [0.5, 0.5]] for i in range(100)]
+    for i in range(10, 16):
+        samples[i] = [i, [1.0, 1.0]]
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", samples)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is True and row.noise_pending_count == 2  # 1 -> 2, still below cap behavior
+    # now at the cap: same noisy play again -> merge normally, no discard, no pending
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", samples)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is False  # cap reached -> the gate never sets pending again
+    assert row.noise_pending_count == 2  # unchanged
+    blocks = wr._load_blocks(row)
+    assert all(i in blocks for i in range(10, 16))  # nothing discarded at the cap
+    assert blocks[10] == [1.0, 1.0]  # re-stored as fresh first measurements, not merged
+    assert wr.coverage_of(row) == 1.0  # the refilled raster is complete again
+    assert row.revalidation_pending == 0
+
+
+def test_d563_noise_gate_only_discards_affected_blocks(db, event, song):
+    """D-563: only the affected run is discarded; deviating single blocks outside the
+    run (isolated, no run of 3) merge normally via the history."""
+    _r4_row(db, event)
+    samples = [[i, [0.5, 0.5]] for i in range(100)]
+    samples[0] = [0, [0.7, 0.7]]   # isolated deviation 0.2 (< 0.25 -> not affected)
+    samples[50] = [50, [0.3, 0.3]]  # isolated deviation 0.2 (< 0.25 -> not affected)
+    for i in (20, 21, 22, 23):
+        samples[i] = [i, [1.0, 1.0]]  # run of 4 -> trigger; affected = exactly these 4
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", samples)
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is False  # coverage 0.96 >= 0.95
+    blocks = wr._load_blocks(row)
+    assert all(i not in blocks for i in (20, 21, 22, 23))  # the run is discarded
+    assert blocks[0] == [0.6, 0.6]   # non-affected deviation merged (mean of 0.5 and 0.7)
+    assert blocks[50] == [0.4, 0.4]  # non-affected deviation merged (mean of 0.5 and 0.3)
+
+
+def test_d563_reset_recording_clears_noise_pending_count(db, event, song):
+    """D-563: reset_recording_for_rerecord resets noise_pending_count like recording_plays."""
+    row = _r4_row(db, event, noise_count=2)
+    row.status = "invalidated"
+    db.commit()
+    assert wr.reset_recording_for_rerecord(db, event.id, "trk-rec") is True
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.noise_pending_count == 0
+    assert row.recording_plays == 0 and row.revalidation_pending == 0

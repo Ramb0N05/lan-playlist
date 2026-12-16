@@ -126,6 +126,9 @@ def _migrate(engine) -> None:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN recording_plays INTEGER NOT NULL DEFAULT 0"))
         if "revalidation_pending" not in twr_cols:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN revalidation_pending INTEGER NOT NULL DEFAULT 0"))
+        # D-563: noise-gate discard counter of the current wave (R4 cap NOISE_PENDING_CAP)
+        if "noise_pending_count" not in twr_cols:
+            conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN noise_pending_count INTEGER NOT NULL DEFAULT 0"))
         # D-499: estimated BPM of the recording
         if "bpm" not in twr_cols:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN bpm REAL"))

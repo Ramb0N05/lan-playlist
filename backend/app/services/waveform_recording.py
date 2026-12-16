@@ -52,9 +52,23 @@ NOISE_MEAN_LEVEL = 0.03  # ...and the mean level at/above which flat = noise
 # after the play.
 
 # D-534: "complete" requires 100% coverage of the expected 100 ms block raster
-# (indices 0..ceil(duration_ms/block_ms)-1); 0.98 is only the guarantee threshold
-# below which a thrice-played song still gets a full re-record instead of a gap refetch
-GAP_REFETCH_MIN_COVERAGE = 0.98
+# (indices 0..ceil(duration_ms/block_ms)-1); the coverage gate below which a
+# thrice-played song still gets a full re-record instead of a gap refetch is
+# duration-dependent since D-562 (see min_coverage_gate)
+# D-562 (aendert D-534): coverage gate per song length - short songs (< 2 min)
+# clear revalidation at 95% coverage, longer songs keep the 98% guarantee
+SHORT_SONG_MS = 120000  # D-562: songs shorter than this count as "short"
+SHORT_SONG_COVERAGE_GATE = 0.95  # D-562: coverage gate for short songs
+COVERAGE_GATE = 0.98  # D-562: coverage gate for songs >= SHORT_SONG_MS
+
+
+def min_coverage_gate(duration_ms: int | None) -> float:
+    """D-562: the coverage gate a row must reach - SHORT_SONG_COVERAGE_GATE (0.95)
+    when duration_ms < SHORT_SONG_MS (120000), else COVERAGE_GATE (0.98). Used by
+    recording_mode (gap refetch vs full re-record) and by the R1/R4 pending rules."""
+    if duration_ms is not None and int(duration_ms) < SHORT_SONG_MS:
+        return SHORT_SONG_COVERAGE_GATE
+    return COVERAGE_GATE
 # D-547 (aendert D-535): BPM_REVALIDATION_THRESHOLD is gone - a full_revalidation play's
 # final BPM no longer compares against the baseline with a hard threshold; every final
 # value enters the measurement history and the row takes the merged value (2 -> mean,
@@ -69,10 +83,91 @@ GAP_REFETCH_MIN_COVERAGE = 0.98
 # D-549: intro window for the bossfight boost - blocks 0..49 = the first 5 s
 INTRO_WINDOW_BLOCKS = 50
 
+# D-560 (R1): pending=0 gate after a full_revalidation play - the clear condition
+# needs an unchanged tonality, a final BPM within this distance of the baseline BPM
+# (or identical), and coverage >= min_coverage_gate (D-562); a failed BPM condition
+# never sets pending itself, it only blocks the clear (the raster rule decides then)
+REVALIDATION_BPM_CLEAR_MAX_DIFF = 3.0  # D-560: max |final_bpm - baseline_bpm| for a clear
 
-def compute_track_metrics(blocks: dict[int, list[float]]) -> dict:
-    """D-549: track metrics computed EXCLUSIVELY from the raw stored [l, r] RMS blocks
-    (0..1 per channel, never from normalized 0..255 display values or api-mode buckets).
+# D-563 (R4): noise gate at full_revalidation - a block index is "affected" when its
+# newly measured level differs from the stored one by more than this absolute amount;
+# a run of at least NOISE_TRIGGER_CONSECUTIVE_BLOCKS consecutive affected indices
+# triggers the gate; while noise_pending_count < NOISE_PENDING_CAP the affected blocks
+# are discarded and pending is set only when the coverage falls below the D-562 gate
+FULL_REVALIDATION_NOISE_ABS_DIFF = 0.25  # D-563: absolute block-level diff that marks a block
+NOISE_TRIGGER_CONSECUTIVE_BLOCKS = 3  # D-563: run length of affected indices that triggers
+NOISE_PENDING_CAP = 2  # D-563: after this many discards the gate never sets pending again
+
+# D-564 (R5): pulse term of the energy score + tekk gate. A track counts as tekk when
+# its daemon-reported BPM reaches TEKK_MIN_BPM AND the block-level series shows a
+# real beat pulse (pulse_score >= TEKK_MIN_PULSE, calibrated against the fixtures in
+# backend/tests/test_track_metrics.py - metal/hardrock fixtures must NOT pass it).
+# Tekk energy uses the pulse instead of the dynamic range:
+#   energy_score = clamp(round(70*loud + 30*pulse - 20*sil), 0, 100)
+# All other tracks (incl. metal/hardrock and bpm=None) keep the D-549 formula shape
+# with a recalibrated dynamics divisor so that 10-13 dB block-dynamic masters land
+# in 70-85 (D-549's divisor 40 scored them ~61-64)
+TEKK_MIN_BPM = 145.0  # D-564: BPM at/above which the pulse gate applies
+TEKK_MIN_PULSE = 0.6  # D-564: min normalized autocorrelation strength at the beat lag;
+# calibrated on the test_track_metrics.py fixtures: tekk fixtures score 0.75-0.90,
+# the metal fixture (bpm 150, no pulse) scores 0.0 - so the gate separates them safely
+PULSE_MIN_BLOCKS = 20  # D-564: min stored blocks for a pulse estimate (2 s of audio);
+# a shorter series cannot resolve even one double-beat lag at slow tempos, so
+# pulse_score returns None below this (and when 2*lag exceeds the series)
+ENERGY_LOUD_WEIGHT = 70.0  # D-549/D-564: weight of the loudness term
+ENERGY_DYN_WEIGHT = 30.0  # D-549/D-564: weight of the dynamics/pulse term
+ENERGY_SIL_WEIGHT = 20.0  # D-549/D-564: weight subtracted for the silence share
+DYNAMICS_DIVISOR_DB = 15.0  # D-564 (aendert D-549's 40): 10-13 dB block dynamics -> 0.67-0.87
+LOUD_FULL_SCALE_DBFS = 60.0  # D-549: loud = clamp((median_dbfs + 60)/60, 0, 1)
+
+
+def pulse_score(blocks: dict[int, list[float]], bpm: float | None) -> float | None:
+    """D-564 (R5): normalized autocorrelation strength of the block-level series at
+    the beat-implied lag. lag_blocks = 600.0 / bpm (fractional, linearly interpolated
+    between the neighboring integer lags); the lag and the double lag (2x) are both
+    evaluated and the maximum wins, clamped to 0..1. The series is the stored block
+    levels in index order. Returns None when bpm is None/invalid or fewer than
+    PULSE_MIN_BLOCKS blocks are stored (a shorter series cannot resolve even one
+    double-beat lag at slow tempos); a perfectly flat series scores 0.0 (no pulse)."""
+    import math
+
+    if bpm is None:
+        return None
+    try:
+        bpm = float(bpm)
+    except (TypeError, ValueError):
+        return None
+    if bpm <= 0.0:
+        return None
+    levels = [block_level(blocks[i]) for i in sorted(blocks)]
+    n = len(levels)
+    lag = 600.0 / bpm
+    if n < PULSE_MIN_BLOCKS or n <= int(2.0 * lag) + 1:
+        return None
+    mean = sum(levels) / n
+    e = [v - mean for v in levels]
+    denom = sum(v * v for v in e)
+    if denom <= 0.0:
+        return 0.0  # flat series -> no pulse
+    max_lag = int(math.ceil(2.0 * lag)) + 1
+    ac = [sum(e[k] * e[k + l] for k in range(n - l)) / denom for l in range(max_lag + 1)]
+
+    def ac_at(x: float) -> float:
+        i = int(math.floor(x))
+        f = x - i
+        if 0 <= i and i + 1 < len(ac):
+            return ac[i] * (1.0 - f) + ac[i + 1] * f
+        if 0 <= i < len(ac):
+            return ac[i]
+        return 0.0
+
+    return max(0.0, min(1.0, max(ac_at(lag), ac_at(2.0 * lag))))
+
+
+def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = None) -> dict:
+    """D-549 (aendert D-564): track metrics computed EXCLUSIVELY from the raw stored
+    [l, r] RMS blocks (0..1 per channel, never from normalized 0..255 display values
+    or api-mode buckets); bpm is the daemon-reported tempo of the recording row.
 
     - block dBFS = 20*log10((l+r)/2); a block level <= 0 yields no dBFS value
     - a non-silent block has level >= SILENCE_FLOOR
@@ -84,13 +179,18 @@ def compute_track_metrics(blocks: dict[int, list[float]]) -> dict:
     - intro_peak_db: maximum dBFS of the blocks 0..INTRO_WINDOW_BLOCKS-1 (first 5 s);
       no values in the window -> None
     - energy_score: deterministic integer 0..100 (None without data), monotonic in its
-      inputs - higher median_dbfs -> higher score, higher dynamics_db -> higher score,
-      higher silence_share -> lower score. Formula:
-        loud = clamp((median_dbfs + 60) / 60, 0, 1)   # -60 dBFS -> 0, 0 dBFS -> 1
-        dyn  = clamp((dynamics_db or 0) / 40, 0, 1)   # 0..40 dB dynamic range
+      inputs - higher median_dbfs -> higher score, higher dynamics/pulse -> higher
+      score, higher silence_share -> lower score. Common terms:
+        loud = clamp((median_dbfs + LOUD_FULL_SCALE_DBFS) / LOUD_FULL_SCALE_DBFS, 0, 1)
         sil  = clamp(silence_share, 0, 1)
+      D-564 tekk branch (bpm >= TEKK_MIN_BPM and pulse_score >= TEKK_MIN_PULSE), the
+      pulse replaces the dynamic range:
+        energy_score = clamp(round(70*loud + 30*pulse - 20*sil), 0, 100)
+      general branch (all other tracks incl. metal/hardrock and bpm=None), D-549
+      formula shape with the D-564 dynamics divisor (metal/hardrock 10-13 dB block
+      dynamics calibrated into 70-85):
+        dyn  = clamp((dynamics_db or 0) / DYNAMICS_DIVISOR_DB, 0, 1)
         energy_score = clamp(round(70*loud + 30*dyn - 20*sil), 0, 100)
-      (70 points for loudness, 30 for dynamics, up to 20 subtracted for silence share)
     """
     import math
 
@@ -117,10 +217,21 @@ def compute_track_metrics(blocks: dict[int, list[float]]) -> dict:
     if median_dbfs is None or silence_share is None:
         energy_score = None
     else:
-        loud = max(0.0, min(1.0, (median_dbfs + 60.0) / 60.0))
-        dyn = max(0.0, min(1.0, ((dynamics_db or 0.0)) / 40.0))
+        loud = max(0.0, min(1.0, (median_dbfs + LOUD_FULL_SCALE_DBFS) / LOUD_FULL_SCALE_DBFS))
         sil = max(0.0, min(1.0, silence_share))
-        energy_score = int(max(0, min(100, round(70.0 * loud + 30.0 * dyn - 20.0 * sil))))
+        pulse = pulse_score(blocks, bpm)
+        if (
+            bpm is not None
+            and float(bpm) >= TEKK_MIN_BPM
+            and pulse is not None
+            and pulse >= TEKK_MIN_PULSE
+        ):
+            # D-564 tekk branch: 70 loud + 30 pulse - 20 silence
+            energy_score = int(max(0, min(100, round(ENERGY_LOUD_WEIGHT * loud + ENERGY_DYN_WEIGHT * pulse - ENERGY_SIL_WEIGHT * sil))))
+        else:
+            # D-549/D-564 general branch: 70 loud + 30 dynamics (recalibrated divisor) - 20 silence
+            dyn = max(0.0, min(1.0, ((dynamics_db or 0.0)) / DYNAMICS_DIVISOR_DB))
+            energy_score = int(max(0, min(100, round(ENERGY_LOUD_WEIGHT * loud + ENERGY_DYN_WEIGHT * dyn - ENERGY_SIL_WEIGHT * sil))))
     return {
         "median_dbfs": median_dbfs,
         "dynamics_db": dynamics_db,
@@ -131,9 +242,10 @@ def compute_track_metrics(blocks: dict[int, list[float]]) -> dict:
 
 
 def _apply_metrics(row: TrackWaveformRecording, blocks: dict[int, list[float]], now: datetime) -> dict:
-    """D-549: recompute the track metrics IN FULL from the stored raw blocks (never
-    incrementally) and store them on the recording row; returns the metrics dict."""
-    metrics = compute_track_metrics(blocks)
+    """D-549 (aendert D-564): recompute the track metrics IN FULL from the stored raw
+    blocks (never incrementally) and store them on the recording row; the daemon-reported
+    row.bpm feeds the D-564 pulse/tekk term of the energy score. Returns the metrics dict."""
+    metrics = compute_track_metrics(blocks, bpm=row.bpm)
     row.median_dbfs = metrics["median_dbfs"]
     row.dynamics_db = metrics["dynamics_db"]
     row.silence_share = metrics["silence_share"]
@@ -222,15 +334,16 @@ def _stored_in_raster(row: TrackWaveformRecording, blocks: dict[int, list[float]
     return sum(1 for i in have if 0 <= i < expected)
 
 
-def coverage_of(row: TrackWaveformRecording | None) -> float:
-    """D-534: share of the expected raster actually stored (0..1); 1.0 = complete."""
+def coverage_of(row: TrackWaveformRecording | None, blocks: dict[int, list[float]] | None = None) -> float:
+    """D-534: share of the expected raster actually stored (0..1); 1.0 = complete.
+    D-560/D-563: pass the in-memory blocks to rate a not-yet-saved bestand."""
     if row is None:
         return 0.0
     grid = row.block_ms or BLOCK_MS
     expected = expected_block_count(row.duration_ms, grid)
     if expected <= 0:
         return 0.0
-    return _stored_in_raster(row) / expected
+    return _stored_in_raster(row, blocks) / expected
 
 
 def is_complete(row: TrackWaveformRecording | None) -> bool:
@@ -505,9 +618,11 @@ def recording_mode(row: TrackWaveformRecording | None) -> str | None:
     no row / invalidated -> initial; revalidation_pending -> full_revalidation;
     coverage == 1.0 -> None (D-472 stays: complete is never re-recorded); missing
     blocks with plays 0 -> initial, 1 -> full_revalidation, 2 -> partial_refetch;
-    missing blocks with plays >= 3 and coverage >= 0.98 -> gap refetch
+    missing blocks with plays >= 3 and coverage >= the D-562 gate -> gap refetch
     (partial_refetch transport with missing_blocks, no full re-record); missing blocks
-    with plays >= 3 and coverage < 0.98 -> full_revalidation (never frozen below 98%)."""
+    with plays >= 3 and coverage below the gate -> full_revalidation (never frozen
+    below the gate). D-561: with revalidation_pending == 0 (D-560 clear) an incomplete
+    raster is served by partial_refetch on EVERY further play until coverage == 1.0."""
     if row is None or row.status == "invalidated":
         return "initial"
     if row.revalidation_pending:
@@ -521,9 +636,9 @@ def recording_mode(row: TrackWaveformRecording | None) -> str | None:
         return "full_revalidation"
     if plays == 2:
         return "partial_refetch"
-    if coverage_of(row) >= GAP_REFETCH_MIN_COVERAGE:
-        return "partial_refetch"  # D-534: gap refetch over the partial_refetch transport
-    return "full_revalidation"  # D-534: below 98% a thrice-played song stays fully record-needed
+    if coverage_of(row) >= min_coverage_gate(row.duration_ms):
+        return "partial_refetch"  # D-534/D-562: gap refetch over the partial_refetch transport
+    return "full_revalidation"  # D-534: below the gate a thrice-played song stays fully record-needed
 
 
 def needs_recording(db: Session, event_id: int, track_id: str) -> bool:
@@ -545,33 +660,132 @@ def bump_recording_plays(db: Session, event_id: int, track_id: str, now: datetim
     return row.recording_plays
 
 
-def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list, now: datetime | None = None) -> bool:
-    """D-497/D-535/D-548 full_revalidation: every delivered value of an already stored
-    block is MERGED via the per-block measurement history (D-548, aendert
-    D-497/D-535: no more BLOCK_DEVIATION_THRESHOLD - the deviation no longer marks
-    pending; 2nd measurement -> mean of stored+new, 3rd and later -> median over all
-    measurements, seeded with the stored value). Blocks not yet stored are written
-    directly (first measurement, no history). revalidation_pending arises ONLY from
-    raster indices still missing after the play. Returns the pending flag and persists
-    it."""
+def _tonality_changed(key, mode_v, base_key, base_mode) -> bool:
+    """D-560 (R1): shared tonality-change predicate, extracted from apply_final_analysis
+    (D-535/D-547) and reused by the R1 clear condition - a reported key or mode that
+    differs from the pre-play baseline snapshot means the tonality changed."""
+    try:
+        return (
+            (key is not None and base_key is not None and int(key) != int(base_key))
+            or (mode_v is not None and base_mode is not None and int(mode_v) != int(base_mode))
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _noise_affected_indices(blocks: dict[int, list[float]], parsed: list) -> set[int]:
+    """D-563 (R4): the stored block indices whose newly delivered raw level differs from
+    the stored value by more than FULL_REVALIDATION_NOISE_ABS_DIFF - evaluated on the
+    raw test material of the play BEFORE any mean/median merge."""
+    affected = set()
+    for idx, pair in parsed:
+        if idx in blocks and abs(block_level(pair) - block_level(blocks[idx])) > FULL_REVALIDATION_NOISE_ABS_DIFF:
+            affected.add(idx)
+    return affected
+
+
+def _has_noise_trigger(affected: set[int]) -> bool:
+    """D-563 (R4): True when the affected indices contain a run of at least
+    NOISE_TRIGGER_CONSECUTIVE_BLOCKS directly consecutive indices."""
+    run = 0
+    prev = None
+    for i in sorted(affected):
+        run = run + 1 if prev is not None and i == prev + 1 else 1
+        if run >= NOISE_TRIGGER_CONSECUTIVE_BLOCKS:
+            return True
+        prev = i
+    return False
+
+
+def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list, now: datetime | None = None,
+                       final_analysis: dict | None = None, baseline: dict | None = None) -> bool:
+    """D-497/D-535/D-548 (aendert D-560/D-563) full_revalidation play end. Every delivered
+    value of an already stored block is MERGED via the per-block measurement history
+    (D-548: 2nd measurement -> mean of stored+new, 3rd and later -> median over all
+    measurements, seeded with the stored value); blocks not yet stored are written
+    directly. revalidation_pending is assigned unconditionally by the D-560 decision
+    tree (first hit wins), which runs after apply_final_analysis in the same heartbeat:
+    1. D-563 noise gate triggers -> processing exclusively per D-563: while
+       noise_pending_count < NOISE_PENDING_CAP the affected blocks are discarded
+       (stored values + history entries) and NOT merged; pending = 1 exactly when the
+       coverage thereby falls below the D-562 gate (then noise_pending_count += 1),
+       else pending = 0 and the gaps are refetched via partial_refetch. At/above the cap
+       the gate never sets pending again and all values merge regularly.
+    2. otherwise the clear condition holds (unchanged tonality vs the baseline via the
+       shared predicate, final vs baseline BPM both present and within
+       REVALIDATION_BPM_CLEAR_MAX_DIFF or identical, coverage >= min_coverage_gate) ->
+       revalidation_pending = 0. A failed BPM condition never sets pending itself.
+    3. otherwise the unchanged raster rule: pending = 1 exactly when raster indices are
+       still missing after the play.
+    Returns the pending flag and persists it."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
     if row is None:
         return False
     blocks = _ensure_block_grid(row)
     hist = _load_history(row)
+    parsed = parse_samples(samples)
+    # D-563 (R4): noise gate on the raw test material BEFORE any mean/median merge
+    affected = _noise_affected_indices(blocks, parsed)
+    noise_hit = _has_noise_trigger(affected)
+    noise_count = row.noise_pending_count or 0
     pending = False
-    for idx, pair in parse_samples(samples):
-        if idx in blocks:
-            if str(idx) not in hist["blocks"]:
-                hist["blocks"][str(idx)] = [list(blocks[idx])]  # seed with the stored value
-            blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
-        else:
-            blocks[idx] = pair  # first measurement of a previously missing block
-    grid = row.block_ms or BLOCK_MS
-    expected = expected_block_count(row.duration_ms, grid)
-    if expected and _stored_in_raster(row, blocks) < expected:
-        pending = True  # raster indices still missing after the play
+    if noise_hit and noise_count < NOISE_PENDING_CAP:
+        # discard the affected blocks (stored values + history entries), merge the rest
+        discard_blocks(db, event_id, track_id, sorted(affected), now)
+        blocks = _load_blocks(row)
+        hist = _load_history(row)
+        for idx, pair in parsed:
+            if idx in affected:
+                continue  # D-563: affected blocks are not merged into the history
+            if idx in blocks:
+                if str(idx) not in hist["blocks"]:
+                    hist["blocks"][str(idx)] = [list(blocks[idx])]
+                blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
+            else:
+                blocks[idx] = pair
+        # D-563: pending exclusively from the D-562 gate after the discard
+        pending = coverage_of(row, blocks) < min_coverage_gate(row.duration_ms)
+        if pending:
+            row.noise_pending_count = noise_count + 1
+    else:
+        for idx, pair in parsed:
+            if idx in blocks:
+                if str(idx) not in hist["blocks"]:
+                    hist["blocks"][str(idx)] = [list(blocks[idx])]  # seed with the stored value
+                blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
+            else:
+                blocks[idx] = pair  # first measurement of a previously missing block
+        # D-560 (R1): clear condition -> pending = 0; otherwise the raster rule
+        clear = False
+        if final_analysis is not None and baseline is not None:
+            fa_bpm = final_analysis.get("bpm")
+            base_bpm = baseline.get("bpm")
+            try:
+                bpm_ok = (
+                    base_bpm is not None
+                    and fa_bpm is not None
+                    and (
+                        abs(float(fa_bpm) - float(base_bpm)) < REVALIDATION_BPM_CLEAR_MAX_DIFF
+                        or float(fa_bpm) == float(base_bpm)
+                    )
+                )
+            except (TypeError, ValueError):
+                bpm_ok = False
+            if (
+                not _tonality_changed(
+                    final_analysis.get("track_key"), final_analysis.get("track_mode"),
+                    baseline.get("track_key"), baseline.get("track_mode"),
+                )
+                and bpm_ok
+                and coverage_of(row, blocks) >= min_coverage_gate(row.duration_ms)
+            ):
+                clear = True
+        if not clear:
+            grid = row.block_ms or BLOCK_MS
+            expected = expected_block_count(row.duration_ms, grid)
+            if expected and _stored_in_raster(row, blocks) < expected:
+                pending = True  # raster indices still missing after the play
     row.revalidation_pending = 1 if pending else 0
     _save_blocks(row, blocks, now)
     _apply_metrics(row, blocks, now)  # D-549: full recompute from the raw blocks after a full_revalidation
@@ -746,13 +960,7 @@ def apply_final_analysis(db: Session, event_id: int, track_id: str, analysis: di
         base_key = baseline.get("track_key")
         base_mode = baseline.get("track_mode")
         base_bpm = baseline.get("bpm")
-        try:
-            tonality_changed = (
-                (key is not None and base_key is not None and int(key) != int(base_key))
-                or (mode_v is not None and base_mode is not None and int(mode_v) != int(base_mode))
-            )
-        except (TypeError, ValueError):
-            tonality_changed = False
+        tonality_changed = _tonality_changed(key, mode_v, base_key, base_mode)  # D-560: shared predicate
         if tonality_changed:
             row.revalidation_pending = 1  # D-547: only a tonality change sets pending now
             row.updated_at = to_iso(now)
@@ -860,7 +1068,8 @@ def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now:
     """D-522 (aendert D-487, D-531): a new recording of an invalidated song has STARTED -
     drop the old stored wave immediately (not only on the first delivered sample), so
     the old values stop being served by recordings_map/live_waveform from the next status
-    read on. The reset also clears recording_plays and revalidation_pending, so
+    read on. The reset also clears recording_plays, revalidation_pending and
+    noise_pending_count (D-563), so
     recording_mode is "initial" again right after the reset - a frozen row (plays >= 3)
     would otherwise stay frozen and the record request would never go out. The
     daemon-reported analysis values track_key/track_mode/bpm belong to the OLD wave and
@@ -875,6 +1084,7 @@ def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now:
     row.status = "growing"
     row.recording_plays = 0
     row.revalidation_pending = 0
+    row.noise_pending_count = 0  # D-563: the noise-gate discard counter belongs to the OLD wave
     row.track_key = None
     row.track_mode = None
     row.bpm = None
