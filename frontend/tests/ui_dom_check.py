@@ -3616,6 +3616,13 @@ def main() -> int:
                 # screen rects (getBoundingClientRect) so the CSS-pixel claim holds on screen
                 driver.get(BACKEND_URL)  # api-mode instance
                 time.sleep(1.5)
+                # the SPA restores the last view from localStorage - go back to the public home
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-home']"):
+                        time.sleep(0.25)
+                    time.sleep(1.0)
                 deadline = time.time() + 15
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform'] svg rect.waveform-bar-top"):
                     time.sleep(0.25)
