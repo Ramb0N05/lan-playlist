@@ -427,6 +427,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   waveformLive={isCurrent && liveTrackId === q.spotify_track_id}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
+                  waveformComplete={waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false}
                   trailing={trailingByPos.get(q.position)}
                   testIds={testIdsByPos.get(q.position) ?? { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" }}
                 />

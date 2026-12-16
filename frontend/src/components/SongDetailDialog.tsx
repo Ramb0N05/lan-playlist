@@ -90,6 +90,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   const key: Tonality | null = isCurrent
     ? (statusData?.current?.waveform_key ?? waveforms.data?.keys?.[song.spotify_track_id ?? ""] ?? null)
     : (waveforms.data?.keys?.[song.spotify_track_id ?? ""] ?? null);
+  // D-536: complete marker (coverage == 1.0, daemon mode only) - a running recording shows none
+  const wfComplete = waveformMode === "daemon" ? (waveforms.data?.completes?.[song.spotify_track_id ?? ""] ?? false) : false;
   const playheadPct =
     isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
@@ -138,6 +140,17 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 totalBlocks={wf.totalBlocks}
                 live={isCurrent && statusData?.current?.waveform_recording_status === "growing"}
               />
+              {/* D-536: complete marker in the badge style of the key/BPM badges, top left of
+                  the waveform area; only at coverage == 1.0 (daemon mode) */}
+              {wfComplete && (
+                <span
+                  data-testid="song-detail-waveform-complete"
+                  className="absolute left-1 top-1 z-10 rounded bg-emerald-800 px-1 text-xs text-emerald-100"
+                  title="Aufnahme vollständig"
+                >
+                  Vollständig
+                </span>
+              )}
               {/* D-515: Camelot key badge BEFORE the BPM badge in the waveform area, on all
                   viewports; own color per tonality, classic notation in the title */}
               {key != null && (

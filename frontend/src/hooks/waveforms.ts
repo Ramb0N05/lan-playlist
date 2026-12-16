@@ -22,12 +22,12 @@ type RawWaveValue = number | WavePair | null;
 
 export function useWaveforms(ids: (string | null | undefined)[], enabled = true) {
   const unique = Array.from(new Set(ids.filter((x): x is string => !!x))).sort();
-  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null>; keys: Record<string, Tonality | null> }>({
+  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null>; keys: Record<string, Tonality | null>; completes: Record<string, boolean> }>({
     queryKey: ["waveforms", ...unique],
     queryFn: async () => {
-      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
-      // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode)
-      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {} };
+      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null>; complete?: Record<string, boolean> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
+      // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode); D-536: completes map (daemon mode only)
+      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {}, completes: res.complete ?? {} };
     },
     staleTime: WAVEFORM_STALE_TIME_MS,
     enabled: enabled && unique.length > 0,

@@ -313,6 +313,7 @@ export function UserView() {
                   waveformLive={isCurrent && liveTrackId === s.spotify_track_id}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
+                  waveformComplete={waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false}
                   onCoverClick={openDetailCb}
                   actions={actionsById.get(s.id)}
                   testIds={testIdsById.get(s.id) ?? { row: `my-song-item-${s.id}`, cover: `my-song-cover-${s.id}`, progress: `my-song-progress-${s.id}`, bar: "my-song-progress-bar" }}

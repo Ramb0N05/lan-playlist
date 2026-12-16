@@ -82,6 +82,12 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
     from ..services.playlist import large_cover_url, song_display_fields
 
     caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
+    # D-536: complete flag (coverage == 1.0) per song recording - daemon mode only
+    waveform_complete: dict[str, bool] = {}
+    if get_settings().waveform_source == "daemon":
+        from ..services import waveform_recording
+
+        waveform_complete = waveform_recording.recordings_complete(db, event.id, [s.spotify_track_id for s in songs])
     song_rows = []
     for s in songs:
         title, artist, duration_ms = song_display_fields(s, caches.get(s.spotify_track_id))
@@ -98,6 +104,7 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
             "cover_url": cache.cover_url if cache else None,
             "cover_url_300": cache.cover_url_300 if cache else None,  # B4: ~300px variant, frontend falls back to cover_url
             "cover_url_large": large_cover_url(cache),  # D-513: large source (smallest > 300 px)
+            "waveform_complete": waveform_complete.get(s.spotify_track_id) if waveform_complete else None,  # D-536: null outside daemon mode
         })
     return {
         "playlist_id": event.active_playlist_id,

@@ -322,6 +322,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
     out: dict[str, list] = {}
     bpms: dict[str, float | None] = {}  # D-499: BPM per daemon recording (daemon mode only)
     keys: dict[str, dict | None] = {}  # D-515/D-518: {key, mode} per track (api mode only)
+    complete: dict[str, bool] = {}  # D-536: complete flag per track (daemon mode only)
     track_ids = [t.strip() for t in (ids or "").split(",") if t.strip()][:200]
     for tid in track_ids:
         row = db.get(TrackWaveform, tid)
@@ -343,13 +344,14 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
             out.update(waveform_recording.recordings_map(db, event.id, missing))
             bpms = waveform_recording.recordings_bpm(db, event.id, track_ids)  # D-499/D-519: daemon-reported
             keys = waveform_recording.recordings_keys(db, event.id, track_ids)  # D-519: daemon-reported keys map
+            complete = waveform_recording.recordings_complete(db, event.id, track_ids)  # D-536: coverage == 1.0 per track
     # D-515/D-518: in mode "api" the keys map comes from Spotify audio-features
     if get_settings().waveform_source == "api":
         from ..services.playback import track_key_of
 
         caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
         keys = {t: track_key_of(caches.get(t)) for t in track_ids}
-    return {"waveforms": out, "bpms": bpms, "keys": keys}
+    return {"waveforms": out, "bpms": bpms, "keys": keys, "complete": complete}  # D-536: empty in api/off mode
 
 
 @router.get("/stats/charts")

@@ -653,6 +653,25 @@ def recordings_keys(db: Session, event_id: int, track_ids: list[str]) -> dict[st
     return out
 
 
+def recordings_complete(db: Session, event_id: int, track_ids: list[str]) -> dict[str, bool]:
+    """D-536: map track_id -> complete flag (coverage == 1.0 on the recording row,
+    D-534) for every requested track; no row -> False. Served by the waveforms endpoint
+    and the admin playlist (daemon mode only)."""
+    out: dict[str, bool] = {}
+    if not track_ids:
+        return out
+    rows = db.execute(
+        select(TrackWaveformRecording).where(
+            TrackWaveformRecording.event_id == event_id,
+            TrackWaveformRecording.spotify_track_id.in_(track_ids),
+        )
+    ).scalars().all()
+    have = {row.spotify_track_id: is_complete(row) for row in rows}
+    for tid in track_ids:
+        out[tid] = have.get(tid, False)
+    return out
+
+
 def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[list[float] | None]]:
     """Complete read path for mode "daemon": 100 ms-normalized stereo values
     (None-padded up to the highest recorded block, D-481) for every track with a

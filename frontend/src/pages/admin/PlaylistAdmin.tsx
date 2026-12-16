@@ -226,6 +226,19 @@ export function PlaylistAdmin() {
     </>
   );
 
+  // D-536: complete marker (coverage == 1.0, daemon mode only) as a badge in the
+  // style of the role badges, next to the user line in the mobile card and the table row
+  const completeBadge = (s: AdminSong) =>
+    p?.waveform_source === "daemon" && s.waveform_complete ? (
+      <span
+        className="ml-1 whitespace-nowrap rounded bg-emerald-800 px-1 text-xs text-emerald-100"
+        data-testid={`song-row-${s.id}-waveform-complete`}
+        title="Aufnahme vollständig"
+      >
+        Vollständig
+      </span>
+    ) : null;
+
   // C8/C11: cover is always exactly 48x48 (h-12 w-12) from the 64x64 source (cover_url),
   // identical in table rows and mobile cards; no dynamic sizing on this page
   // D-458: the cover opens the song detail dialog (mobile card and table share this)
@@ -364,7 +377,10 @@ export function PlaylistAdmin() {
                     <div className="text-xs text-neutral-400">
                       {formatDuration(s.duration_ms)} · {s.added_at ? formatDateTime(s.added_at) : "–"}
                     </div>
-                    <div className="text-xs text-neutral-400">{addedByBadge(s)}</div>
+                    <div className="text-xs text-neutral-400">
+                      {addedByBadge(s)}
+                      {completeBadge(s)}
+                    </div>
                   </div>
                 </div>
                 {/* MOD-395 (D-085): actions stay on one line; T5 adds the wrapper testid for both variants */}
@@ -400,7 +416,10 @@ export function PlaylistAdmin() {
                     <div className="text-neutral-400">{s.artist}</div>
                   </td>
                   <td className="px-1.5 py-0.5">{formatDuration(s.duration_ms)}</td>
-                  <td className="px-1.5 py-0.5">{addedBy(s)}</td>
+                  <td className="px-1.5 py-0.5">
+                    {addedBy(s)}
+                    {completeBadge(s)}
+                  </td>
                   {/* MOD-395 (D-085): no flex-wrap - actions and the user dropdown stay on one line;
                       all action buttons are exactly 32x32 px (IconBtn fixed h-8 w-8); T5: py-0.5 per row */}
                   <td className="whitespace-nowrap px-1.5 py-0.5">

@@ -112,6 +112,7 @@ export interface AdminSong {
   default_role: string;
   privileged: boolean;
   spotify_track_id: string; // D-458: Spotify link in the detail dialog
+  waveform_complete?: boolean | null; // D-536: daemon mode only - coverage == 1.0; null in api/off mode
 }
 
 export interface PlaylistView {

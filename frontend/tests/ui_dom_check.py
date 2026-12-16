@@ -4816,6 +4816,52 @@ def main() -> int:
                 assert src == "off", f"D-470: status must report off: {src!r}"
 
             check("d470-off-no-waveform", c_d470_off_renders_no_waveform)
+
+            def c_d536_complete_marker_card_dialog_admin():
+                # D-536: the complete marker (coverage == 1.0) shows on the queue card,
+                # in the song detail dialog and on the admin playlist - and only there
+                # (a running/partial recording shows no marker)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)  # live recording -> no marker
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)  # coverage 1.0 -> marker
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(300)}, "partial", 60000)  # 300/600 -> no marker
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                # card markers: t2 complete -> present; t3 partial and t1 growing -> absent
+                has("queue-item-2-waveform-complete")
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform-complete']"), "D-536: partial recording must not show the marker"
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-complete']"), "D-536: running recording must not show the marker"
+                # detail dialog of t2 (complete) via its cover
+                has("cover-2").click()
+                has("song-detail-waveform-complete")
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                time.sleep(0.5)
+                # detail dialog of t3 (partial) -> no marker
+                has("cover-3").click()
+                has("song-detail-dialog")
+                time.sleep(0.8)
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-waveform-complete']"), "D-536: dialog of a partial recording must not show the marker"
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                # admin playlist on the same daemon-mode origin
+                time.sleep(0.5)
+                if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-admin']"):
+                    _wait_for("nav-login").click()
+                    time.sleep(0.5)
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+                    time.sleep(1.5)
+                _wait_for("nav-admin").click()
+                _wait_for("tab-playlist").click()
+                has("song-row-2-waveform-complete")
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-row-3-waveform-complete']"), "D-536: admin row of a partial recording must not show the marker"
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-row-1-waveform-complete']"), "D-536: admin row of a running recording must not show the marker"
+                # restore the seeded states for any later checks
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
+
+            check("d536-complete-marker-card-dialog-admin", c_d536_complete_marker_card_dialog_admin)
         finally:
             daemon_proc.terminate()
             off_proc.terminate()

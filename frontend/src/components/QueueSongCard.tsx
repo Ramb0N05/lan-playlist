@@ -230,6 +230,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   showWaveform = true,
   waveformBpm,
   waveformKey,
+  waveformComplete = false,
 }: {
   item: QueueSongItem;
   isCurrent: boolean;
@@ -245,6 +246,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
   waveformBpm?: number | null; // D-499: daemon mode - BPM at the right end of the waveform, desktop only
   waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
+  waveformComplete?: boolean; // D-536: daemon mode - complete marker (coverage == 1.0); a running recording never shows it
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -275,6 +277,17 @@ export const QueueSongCard = memo(function QueueSongCard({
           title={tonalityTitle(waveformKey)}
         >
           {camelotCode(waveformKey)}
+        </span>
+      )}
+      {/* D-536: complete marker in the badge style of the key/BPM badges, top right;
+          visible only at coverage == 1.0 (a growing recording shows no marker) */}
+      {showWaveform && waveformComplete && (
+        <span
+          data-testid={`${testIds.row}-waveform-complete`}
+          className="absolute right-1 top-1 z-10 hidden rounded bg-emerald-800 px-1 text-xs text-emerald-100 md:block"
+          title="Aufnahme vollständig"
+        >
+          Vollständig
         </span>
       )}
       {/* D-499: BPM at the right end of the waveform, vertically centered, desktop only

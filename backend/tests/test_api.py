@@ -6,6 +6,7 @@ Spotify is never called: the client is replaced by a fake.
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+import json as _json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -641,3 +642,65 @@ def test_theme_endpoint_validation_and_me(client, seeded):
 
 def test_theme_requires_login(client, seeded):
     assert client.put("/api/me/theme", json={"theme": "dark"}).status_code == 401
+
+
+# --- D-536: complete flag per track (coverage == 1.0, daemon mode only) ---
+
+
+def _seed_recording(api_db, event, track_id, blocks, duration_ms, status="complete"):
+    from app.models import TrackWaveformRecording
+
+    now = to_iso(datetime.now(timezone.utc))
+    api_db.add(TrackWaveformRecording(
+        event_id=event.id, spotify_track_id=track_id,
+        seconds=_json.dumps({str(i): [0.5, 0.5] for i in blocks}),
+        duration_ms=duration_ms, status=status, block_ms=100, created_at=now, updated_at=now,
+    ))
+    api_db.commit()
+
+
+def test_d536_public_waveforms_complete_map(client, api_db, seeded):
+    from app.models import Song
+
+    event = seeded["event"]
+    now = to_iso(datetime.now(timezone.utc))
+    api_db.add(Song(event_id=event.id, spotify_track_id="t-full", title="Voll", artist="A", duration_ms=10000,
+                    added_by_user_id=None, added_at=now, position_in_playlist=1))
+    api_db.add(Song(event_id=event.id, spotify_track_id="t-gap", title="Lücke", artist="B", duration_ms=10000,
+                    added_by_user_id=None, added_at=now, position_in_playlist=2))
+    api_db.commit()
+    _seed_recording(api_db, event, "t-full", range(100), 10000)  # coverage 1.0
+    _seed_recording(api_db, event, "t-gap", range(99), 10000)  # coverage 0.99
+    r = client.get("/api/public/waveforms?ids=t-full,t-gap,t-unknown")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["complete"] == {"t-full": True, "t-gap": False, "t-unknown": False}  # D-536: daemon mode (default)
+
+
+def test_d536_admin_playlist_waveform_complete(client, api_db, seeded, monkeypatch):
+    from app.models import Song
+
+    event = seeded["event"]
+    now = to_iso(datetime.now(timezone.utc))
+    s1 = Song(event_id=event.id, spotify_track_id="t-full", title="Voll", artist="A", duration_ms=10000,
+              added_by_user_id=None, added_at=now, position_in_playlist=1)
+    s2 = Song(event_id=event.id, spotify_track_id="t-gap", title="Lücke", artist="B", duration_ms=10000,
+              added_by_user_id=None, added_at=now, position_in_playlist=2)
+    api_db.add_all([s1, s2])
+    api_db.commit()
+    _seed_recording(api_db, event, "t-full", range(100), 10000)
+    _seed_recording(api_db, event, "t-gap", range(50), 10000, status="partial")
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/playlist")
+    assert r.status_code == 200
+    flags = {s["spotify_track_id"]: s["waveform_complete"] for s in r.json()["songs"]}
+    assert flags == {"t-full": True, "t-gap": False}  # D-536: daemon mode
+    # api mode: no marker (null per song, empty complete map on the waveforms endpoint)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("app.routes.admin_playlist.get_settings", lambda: SimpleNamespace(waveform_source="api"))
+    monkeypatch.setattr("app.routes.public.get_settings", lambda: SimpleNamespace(waveform_source="api"))
+    r = client.get("/api/admin/playlist")
+    assert all(s["waveform_complete"] is None for s in r.json()["songs"])
+    r = client.get("/api/public/waveforms?ids=t-full")
+    assert r.json()["complete"] == {}
