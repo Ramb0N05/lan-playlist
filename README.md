@@ -237,7 +237,11 @@ cd daemon && pip install -e ".[test]" && python -m pytest       # daemon tests (
 cd frontend && npm install && npm run build                     # frontend build (vite)
 ```
 
-All automated tests run in GitHub Actions (see `.github/workflows/`); no test ever calls the real Spotify API.
+All automated tests run in GitHub Actions in a single `ci` workflow (`.github/workflows/ci.yml`), triggered on push/PR to `main`; no test ever calls the real Spotify API:
+
+- `backend-tests` / `daemon-tests`: pytest with the Spotify API and platform calls mocked
+- `frontend-build`: `npm ci` + `vite build`, uploads the `frontend-dist` artifact
+- `chromium-dom-checks` (needs `frontend-build`, runs only when `frontend/**`, `backend/**` or `pytest.ini` change): downloads `frontend-dist`, installs the backend test deps from `backend/pyproject.toml` (pip-cached) plus selenium, and drives headless Chromium through `frontend/tests/ui_dom_check.py`; screenshots are uploaded as the `ui-screenshots` artifact on failure
 
 ## License
 
