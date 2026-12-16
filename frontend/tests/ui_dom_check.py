@@ -4506,7 +4506,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 time.sleep(2.0)
                 _close_dialog_if_open()
-                badge = driver.execute_script(
+                badge = wait_js(
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
                 )
@@ -4518,7 +4518,7 @@ def main() -> int:
                 # D-512 (aendert D-499): the dialog BPM lives in the waveform area (testid
                 # song-detail-waveform-bpm), not in a separate "BPM: ..." line anymore
                 assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-bpm']"), "D-512: the separate BPM line must be gone"
-                bpm_badge = driver.execute_script(
+                bpm_badge = wait_js(
                     "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
                     "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-bpm']\") : null;"
                     "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
@@ -4558,7 +4558,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     time.sleep(2.0)
                     _close_dialog_if_open()
-                    badge = driver.execute_script(
+                    badge = wait_js(
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
                         "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display, color: getComputedStyle(el).color} : null;"
                     )
@@ -4630,7 +4630,7 @@ def main() -> int:
                     time.sleep(2.0)
 
                     def badge(tid):
-                        return driver.execute_script(
+                        return wait_js(
                             f"const el = document.querySelector(\"[data-testid='queue-item-{tid}-waveform-key']\");"
                             "return el ? el.textContent : null;"
                         )
