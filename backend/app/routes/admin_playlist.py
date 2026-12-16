@@ -13,7 +13,7 @@ from ..auth.dependencies import require_permission
 from ..config import get_settings
 from ..db import get_db
 from ..models import Event, Song, TrackCache, User, display_name_of
-from ..schemas import AdminSongAddRequest, AssignRequest, AutoShuffleRequest, ReorderRequest
+from ..schemas import AdminSongAddRequest, AssignRequest, AutoShuffleRequest, ReorderRequest, ShuffleRequest
 from ..services.playback import get_valid_token
 from ..services.playlist import PlaylistError, add_song, assign_song, remove_song_async, reorder_song, resolve_track_id, shuffle_playlist, unassign_song
 from ..spotify.client import SpotifyClient, SpotifyError
@@ -137,17 +137,21 @@ async def sync_playlist_now(db: Session = Depends(get_db), actor: User = Depends
 
 
 @router.post("/shuffle")
-async def shuffle(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.shuffle"))):
-    """MOD-399 (D-089): shuffle the active event's playlist - DB order first, then the
-    Spotify transfer with ceil(N/100) calls."""
+async def shuffle(payload: ShuffleRequest | None = None, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.shuffle"))):
+    """MOD-399 (D-089) + D-551..D-557: shuffle the active event's playlist - DB order
+    first (mode from the optional body, default "random"), then the Spotify transfer with
+    ceil(N/100) calls. An invalid mode is a 422 via the schema validator."""
     event = _active_event(db)
     if event is None:
         raise HTTPException(403, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
     token = await get_valid_token(db, "admin")
     if not token:
         raise HTTPException(503, {"error": {"code": "no_token", "message": "Kein Admin-Token vorhanden"}})
+    mode = payload.mode if payload is not None else "random"
     try:
-        result = await shuffle_playlist(db, SpotifyClient(), event, token, actor)
+        result = await shuffle_playlist(db, SpotifyClient(), event, token, actor, mode=mode)
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
     except SpotifyError as exc:
         raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
     return result

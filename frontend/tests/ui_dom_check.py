@@ -2163,6 +2163,18 @@ def main() -> int:
             shuffle_row = has("shuffle-row")
             assert shuffle_row.find_element(By.CSS_SELECTOR, "[data-testid='shuffle-playlist']")
             assert "bg-emerald-600" in (has("shuffle-playlist").get_attribute("class") or "")
+            # D-551..D-557: one button per shuffle mode next to the plain shuffle, German labels
+            mode_buttons = [
+                ("camelot-shuffle-button", "Camelot-Shuffle"),
+                ("bpm_arc-shuffle-button", "BPM-Bogen"),
+                ("energy-shuffle-button", "Energie-Shuffle"),
+                ("level_gate-shuffle-button", "Pegel-Shuffle"),
+                ("moshpit-shuffle-button", "Moshpit"),
+                ("grumpy-shuffle-button", "Grumpy-Shuffle"),
+            ]
+            for tid, label in mode_buttons:
+                btn = shuffle_row.find_element(By.CSS_SELECTOR, f"[data-testid='{tid}']")
+                assert btn.text == label, f"D-551: button {tid} label: {btn.text!r} != {label!r}"
             tgl = has("auto-shuffle-toggle")
             assert tgl.text == "Auto-Shuffle: Aus", f"unexpected initial label: {tgl.text!r}"
             assert "bg-neutral-800" in (tgl.get_attribute("class") or ""), "Aus must be neutral"

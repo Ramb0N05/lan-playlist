@@ -132,6 +132,26 @@ export function PlaylistAdmin() {
     onSuccess: refresh,
     onError: (e: any) => setMessage(e.message),
   });
+  // D-551..D-557: one button per shuffle mode next to the plain shuffle (auto-shuffle
+  // stays plain random); the mode travels in the POST body
+  const shuffleMode = useMutation({
+    mutationFn: (mode: string) => api.post("/api/admin/playlist/shuffle", { mode }),
+    onSuccess: (data: any) => {
+      refresh();
+      if (data && data.transfer_completed === false) {
+        setMessage("Übertragung läuft beim nächsten Monitoring-Tick");
+      }
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+  const SHUFFLE_MODES: { mode: string; label: string; testId: string }[] = [
+    { mode: "camelot", label: "Camelot-Shuffle", testId: "camelot-shuffle-button" },
+    { mode: "bpm_arc", label: "BPM-Bogen", testId: "bpm_arc-shuffle-button" },
+    { mode: "energy", label: "Energie-Shuffle", testId: "energy-shuffle-button" },
+    { mode: "level_gate", label: "Pegel-Shuffle", testId: "level_gate-shuffle-button" },
+    { mode: "moshpit", label: "Moshpit", testId: "moshpit-shuffle-button" },
+    { mode: "grumpy", label: "Grumpy-Shuffle", testId: "grumpy-shuffle-button" },
+  ];
   // block 9: manual sync via POST /api/admin/playlist/sync (backend rate-limited)
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const syncNow = useMutation({
@@ -302,6 +322,12 @@ export function PlaylistAdmin() {
           <Button variant="primary" onClick={() => shuffle.mutate()} disabled={shuffle.isPending} testId="shuffle-playlist">
             Shuffle
           </Button>
+          {/* D-551..D-557: one button per shuffle mode with the mode in the POST body */}
+          {SHUFFLE_MODES.map((m) => (
+            <Button key={m.mode} variant="ghost" onClick={() => shuffleMode.mutate(m.mode)} disabled={shuffleMode.isPending} testId={m.testId}>
+              {m.label}
+            </Button>
+          ))}
           <Button
             variant={p?.auto_shuffle ? "primary" : "ghost"}
             onClick={() => toggleAutoShuffle.mutate(!p?.auto_shuffle)}

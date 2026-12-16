@@ -216,6 +216,22 @@ class ReorderRequest(BaseModel):
     new_position: int
 
 
+class ShuffleRequest(BaseModel):
+    """D-551: optional body of POST /api/admin/playlist/shuffle - the shuffle mode
+    (default "random", backwards compatible with a missing body); invalid -> 422."""
+
+    mode: str = "random"
+
+    @field_validator("mode")
+    @classmethod
+    def _mode(cls, v: str) -> str:
+        from .services.shuffle_modes import SHUFFLE_MODES
+
+        if v not in SHUFFLE_MODES:
+            raise ValueError(f"Unbekannter Shuffle-Modus: {v}")
+        return v
+
+
 class AutoShuffleRequest(BaseModel):
     enabled: bool  # MOD-399 (D-089)
 

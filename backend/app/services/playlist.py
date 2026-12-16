@@ -731,6 +731,8 @@ async def _transfer_shuffled_order(
     uris: list[str],
     *,
     start_chunk: int = 0,
+    mode: str = "random",
+    audit_extra: dict | None = None,
 ) -> dict:
     """MOD-399 (D-089): transfer a complete target order with the minimal call count
     ceil(N/100): chunk 0 via one replace_items (PUT uris), every further chunk via one
@@ -772,27 +774,40 @@ async def _transfer_shuffled_order(
     if last_snapshot:
         _store_snapshot(db, event.id, last_snapshot)
         _set_sync_pending(db, event.id)  # D-101: reconcile once after the transfer
+    audit_payload = {"event_id": event.id, "count": n, "calls_used": calls_used, "transfer_completed": True,
+                     "mode": mode}  # D-551: the audit entry carries the shuffle mode
+    if audit_extra:
+        audit_payload.update(audit_extra)  # D-557: grumpy adds its objective value as proof
     audit.log_action(
         db, "playlist_shuffle",
-        {"event_id": event.id, "count": n, "calls_used": calls_used, "transfer_completed": True},
+        audit_payload,
         actor_user_id=actor.id if actor else None,
     )
     db.commit()
-    return {"ok": True, "count": n, "calls_used": calls_used, "transfer_completed": True}
+    result = {"ok": True, "count": n, "calls_used": calls_used, "transfer_completed": True, "mode": mode}
+    if audit_extra:
+        result.update(audit_extra)
+    return result
 
 
-async def shuffle_playlist(db: Session, spotify_client, event: Event, token: str, actor: User | None, *, rng=None) -> dict:
-    """MOD-399 (D-089): two-phase shuffle. Phase 1 shuffles the DB order and commits
-    (UI shows the new order immediately); phase 2 transfers it to Spotify with
-    ceil(N/100) calls (see _transfer_shuffled_order). `rng` is injectable for tests."""
+async def shuffle_playlist(db: Session, spotify_client, event: Event, token: str, actor: User | None, *, rng=None, mode: str = "random") -> dict:
+    """MOD-399 (D-089) + D-551..D-557: two-phase shuffle. Phase 1 computes the DB order
+    with the selected mode (services/shuffle_modes.py; "random" = plain shuffle, the only
+    mode auto-shuffle uses) and commits (UI shows the new order immediately); phase 2
+    transfers it to Spotify with ceil(N/100) calls (see _transfer_shuffled_order).
+    `rng` is injectable for tests; an unknown mode raises PlaylistError 422."""
     import random
 
+    from .shuffle_modes import SHUFFLE_MODES, order_for_mode, song_features
+
+    if mode not in SHUFFLE_MODES:
+        raise PlaylistError(422, "bad_mode", f"Unbekannter Shuffle-Modus: {mode}")
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
-    order = list(songs)
     shuffler = rng if rng is not None else random
-    shuffler.shuffle(order)
+    feats = song_features(db, event.id, songs)
+    order, extra = order_for_mode(mode, list(songs), feats, shuffler)
     for i, song in enumerate(order, start=1):
         song.position_in_playlist = i
     # flush before renumber_positions: with autoflush=False its re-query would otherwise
@@ -801,7 +816,7 @@ async def shuffle_playlist(db: Session, spotify_client, event: Event, token: str
     renumber_positions(db, event.id)
     db.commit()
     uris = [f"spotify:track:{s.spotify_track_id}" for s in order]
-    return await _transfer_shuffled_order(db, spotify_client, event, token, actor, uris)
+    return await _transfer_shuffled_order(db, spotify_client, event, token, actor, uris, mode=mode, audit_extra=extra)
 
 
 async def resume_pending_shuffle(db: Session, spotify_client, event: Event, token: str, actor: User | None = None) -> bool:
