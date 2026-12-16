@@ -317,8 +317,7 @@ def set_recording(db_name: str, track_id: str, seconds: dict, status: str, durat
             row.recording_plays = plays
         if pending is not None:
             row.revalidation_pending = pending
-        if energy is not None:
-            row.energy_score = energy
+        row.energy_score = energy  # unconditional: None clears a value set by an earlier check (D-549)
 
     _with_db(db_name, _fn)
 
@@ -3561,15 +3560,19 @@ def main() -> int:
                 set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0, energy=73)
                 try:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                    has("queue-item-2-waveform-energy", timeout=8.0)
+                    # wait until all four badges of the t2 card are rendered (they arrive with one waveforms response)
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not all(
+                        driver.find_elements(By.CSS_SELECTOR, f"[data-testid='queue-item-2-waveform-{s}']")
+                        for s in ("db", "energy", "key", "bpm")
+                    ):
+                        time.sleep(0.25)
                     # card t2 (complete): badge from the energies map
                     assert text_of("queue-item-2-waveform-energy") == "⚡ 73", f"D-549: card energy badge: {text_of('queue-item-2-waveform-energy')!r}"
                     # badge order inside the badge row: dBFS < energy < tonality < BPM (left edges)
                     order = driver.execute_script(
-                        "const row = document.querySelector(\"[data-testid='queue-item-2-waveform-energy']\").parentElement;"
                         "const ids = ['queue-item-2-waveform-db', 'queue-item-2-waveform-energy', 'queue-item-2-waveform-key', 'queue-item-2-waveform-bpm'];"
-                        "const lefts = ids.map((id) => { const el = row.querySelector(\"[data-testid='\" + id + \"]\"); return el ? el.getBoundingClientRect().left : null; });"
-                        "return lefts;"
+                        "return ids.map((id) => { const el = document.querySelector(\"[data-testid='\" + id + \"]\"); return el ? el.getBoundingClientRect().left : null; });"
                     )
                     assert all(v is not None for v in order), f"D-549: all four badges must render on the t2 card: {order}"
                     assert order == sorted(order), f"D-549: badge order dBFS < energy < key < BPM violated: {order}"
@@ -5188,13 +5191,15 @@ def main() -> int:
                 # 5 consecutive blocks contain all levels -> median dB(0.4) deterministically
                 wanti = f"{_dbfs_fmt(0.4)} dBFS ({XT} {_dbfs_fmt(0.4)} dBFS)"
                 assert t1i == wanti, f"D-543: t1 initial-window badge: {t1i!r} want {wanti!r}"
-                # anchor: db area right edge sits exactly WAVEFORM_BADGE_GAP_PX (2px) left of the key column
+                # anchor: db area right edge sits exactly WAVEFORM_BADGE_GAP_PX (2px) left of the next
+                # slot - the energy badge (D-549) when present, else the key column
                 geo = driver.execute_script(
                     "const db = document.querySelector(\"[data-testid='queue-item-2-waveform-db']\").getBoundingClientRect();"
-                    "const key = document.querySelector(\"[data-testid='queue-item-2-waveform-key']\").getBoundingClientRect();"
-                    "return {gap: key.left - db.right, dbRight: db.right, keyLeft: key.left};"
+                    "const en = document.querySelector(\"[data-testid='queue-item-2-waveform-energy']\");"
+                    "const next = en ? en.getBoundingClientRect() : document.querySelector(\"[data-testid='queue-item-2-waveform-key']\").getBoundingClientRect();"
+                    "return {gap: next.left - db.right, dbRight: db.right, nextLeft: next.left};"
                 )
-                assert abs(geo["gap"] - 2) < 0.6, f"D-543: db->key gap must be the fixed 2px: {geo}"
+                assert abs(geo["gap"] - 2) < 0.6, f"D-543: db->next-slot gap must be the fixed 2px: {geo}"
                 # dialog of t2: same badge, median-only, always visible
                 has("cover-2").click()
                 dt = text_of("song-detail-waveform-db")
