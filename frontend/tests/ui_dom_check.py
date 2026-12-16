@@ -4881,14 +4881,38 @@ def main() -> int:
 
             check("d536-complete-marker-card-dialog-admin", c_d536_complete_marker_card_dialog_admin)
 
+            def _force_t1_session():
+                # D-544: re-open the t1 recording session so waveform_record_mode is read
+                # from the CURRENT row state deterministically - report a different song
+                # first (song change), then heartbeat the current song; the session opens
+                # with recording_mode of the row as set before this call
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000})
+                httpx.post(
+                    f"{daemon_url}/api/device/heartbeat",
+                    json={
+                        "spotify_process_status": "running",
+                        "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000},
+                        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                        "default_device": "d1",
+                    },
+                    headers={"X-Device-Token": "tok"},
+                    timeout=5,
+                )
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
             def c_d541_helper_uniform():
                 # D-541: the shared WaveformDisplay helper renders bars + badges with the
                 # unchanged testids on the queue card AND in the song detail dialog
                 set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # 8A
                 driver.get(daemon_url)
-                time.sleep(1.2)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    time.sleep(0.25)
                 if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-home']"):
+                    time.sleep(0.25)
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
                     time.sleep(0.25)
@@ -4946,8 +4970,9 @@ def main() -> int:
                 assert len(cols) > 10, f"D-542: expected many columns: {len(cols)}"
                 for a, b in zip(cols, cols[1:]):
                     assert b["x"] == a["x"] + a["w"], f"D-542: bars must be gap-free (touching): {a} -> {b}"
-                # (a2) null block -> exactly one visible gap
-                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600) if i != 300}, "partial", 60000)
+                # (a2) null blocks -> visible gaps (10 consecutive null blocks so the whole
+                # aggregated columns stay empty even with k > 1)
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600) if not 300 <= i < 310}, "partial", 60000)
                 driver.get(daemon_url)
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
@@ -5028,6 +5053,19 @@ def main() -> int:
                 t1 = text_of("queue-item-1-waveform-db")
                 want1 = f"{_dbfs_fmt(cur_level)} dBFS ({XT} {_dbfs_fmt(0.4)} dBFS)"
                 assert t1 == want1, f"D-543: t1 current badge: {t1!r} want {want1!r} (mode={mode})"
+                # with the mode forced to initial (D-544 session), the initial window
+                # (last 5 recorded blocks 75..79 -> median 0.4) must be used
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0, pending=0)
+                _force_t1_session()
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-db']"):
+                    time.sleep(0.25)
+                mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"]
+                assert mode == "initial", f"D-543/D-544: forced session mode must be initial: {mode!r}"
+                t1i = text_of("queue-item-1-waveform-db")
+                wanti = f"{_dbfs_fmt(0.4)} dBFS ({XT} {_dbfs_fmt(0.4)} dBFS)"
+                assert t1i == wanti, f"D-543: t1 initial-window badge: {t1i!r} want {wanti!r}"
                 # anchor: db area right edge sits exactly WAVEFORM_BADGE_GAP_PX (2px) left of the key column
                 geo = driver.execute_script(
                     "const db = document.querySelector(\"[data-testid='queue-item-2-waveform-db']\").getBoundingClientRect();"
@@ -5065,6 +5103,7 @@ def main() -> int:
                 # waveform-badge-pulse class) only while waveform_record_mode is
                 # initial or full_revalidation; partial_refetch / null / non-current -> none
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0, pending=0)
+                _force_t1_session()  # session mode from the row: initial
                 set_recording_analysis(daemon_db, "t1", 9, 0, bpm=120.0)
                 try:
                     driver.get(daemon_url)
@@ -5084,6 +5123,7 @@ def main() -> int:
                     assert p2 == {"waveform-db": False, "waveform-key": False, "waveform-bpm": False}, f"D-544: t2 (not current) must not pulse: {p2}"
                     # full_revalidation also pulses
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=1, pending=0)
+                    _force_t1_session()
                     driver.get(daemon_url)
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
@@ -5093,6 +5133,7 @@ def main() -> int:
                     assert all(p1b.values()), f"D-544: full_revalidation must pulse: {p1b}"
                     # partial_refetch -> no pulse
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=2, pending=0)
+                    _force_t1_session()
                     driver.get(daemon_url)
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
@@ -5100,8 +5141,9 @@ def main() -> int:
                     assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"] == "partial_refetch"
                     p1c = _pulse_state(driver, "queue-item-1")
                     assert not any(v for v in p1c.values()), f"D-544: partial_refetch must NOT pulse: {p1c}"
-                    # complete (mode null) -> no pulse; dialog of the current song pulses in initial
+                    # complete (mode null) -> no pulse
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(2000)}, "complete", 200000, bpm=120.0, plays=3, pending=0)
+                    _force_t1_session()  # session re-read -> mode None (complete)
                     driver.get(daemon_url)
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
@@ -5111,6 +5153,7 @@ def main() -> int:
                     assert not any(v for v in p1d.values()), f"D-544: null mode must NOT pulse: {p1d}"
                     # back to initial -> dialog of the current song (cover-1) pulses as well
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0, pending=0)
+                    _force_t1_session()
                     driver.get(daemon_url)
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
