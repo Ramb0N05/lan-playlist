@@ -4,6 +4,9 @@
 // E-Moll = 9A, G-Dur = 9B, Ab-Moll = 1A. Verified against the public wheel charts of
 // Mixed In Key (mixedinkey.com/camelot-wheel) and DJ.Studio (dj.studio/blog/camelot-wheel).
 // Each of the 24 Camelot positions gets its own fixed color (deterministic table).
+// D-537 (aendert D-528): the 24 values are the palette colors of the user's Camelot
+// wheel chart, measured directly left of the right frame line of each tonality
+// rectangle (all 96 consistency checks uniform), in order 1A, 1B, 2A, 2B, ..., 12A, 12B.
 
 export interface Tonality {
   key: number; // 0-11
@@ -17,20 +20,21 @@ const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", 
 const MAJOR_NUM = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
 const MINOR_NUM = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
 
-// fixed 24-color table, index = (number - 1) * 2 + (mode === 1 ? 1 : 0)
+// fixed 24-color table (D-537: chart colors directly left of the right frame line of
+// each tonality rectangle), index = (number - 1) * 2 + (mode === 1 ? 1 : 0)
 export const CAMELOT_COLORS = [
-  "#f87171", "#ef4444", // 1A / 1B
-  "#fb923c", "#f97316", // 2
-  "#fbbf24", "#f59e0b", // 3
-  "#a3e635", "#84cc16", // 4
-  "#4ade80", "#22c55e", // 5
-  "#2dd4bf", "#14b8a6", // 6
-  "#22d3ee", "#06b6d4", // 7
-  "#818cf8", "#6366f1", // 8
-  "#a78bfa", "#8b5cf6", // 9
-  "#e879f9", "#d946ef", // 10
-  "#f472b6", "#ec4899", // 11
-  "#fca5a5", "#dc2626", // 12
+  "#6ef4e0", "#0fedcb", // 1A / 1B
+  "#8af5b2", "#43ef84", // 2
+  "#b9f898", "#89f251", // 3
+  "#ffe093", "#ffcd4e", // 4
+  "#ffc5af", "#ffa27e", // 5
+  "#ffbbc2", "#ff8b97", // 6
+  "#ffb0d0", "#ff86b7", // 7
+  "#f5b3e8", "#ef88dc", // 8
+  "#e2bdff", "#cf93ff", // 9
+  "#c1d1ff", "#a4bbff", // 10
+  "#99e8fc", "#5bdafa", // 11
+  "#6ef4f4", "#0fedec", // 12
 ];
 
 export function camelotCode(t: Tonality): string {
