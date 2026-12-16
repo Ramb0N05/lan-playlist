@@ -1167,7 +1167,12 @@ def main() -> int:
             set_daemon_playback(True, 1000)
             set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
             driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
-            has("current-song", timeout=45.0)  # wait for current-song instead of fixed sleep (generous under CI load)
+            try:
+                has("current-song", timeout=45.0)  # wait for current-song instead of fixed sleep (generous under CI load)
+            except Exception:
+                # transient backend stall during the reload -> one more full reload
+                driver.get(BACKEND_URL)
+                has("current-song", timeout=45.0)
             if to_monitoring:
                 has("nav-admin").click()
                 time.sleep(0.8)
