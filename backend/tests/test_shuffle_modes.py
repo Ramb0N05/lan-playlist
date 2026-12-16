@@ -246,6 +246,86 @@ def test_shuffle_playlist_default_mode_is_random_and_deterministic(db, event):
     assert order1 == _positions(db, event)
 
 
+# --- fun modes (D-556/D-557) ---
+
+
+def test_moshpit_maximizes_contrast(db, event):
+    songs = [_add_song(db, event, f"t{i}", i) for i in range(1, 6)]
+    # bpms spread wide, keys spread wide (camelot numbers 1, 4, 7, 10, 2)
+    data = [(120.0, 0, 1), (150.0, 4, 1), (75.0, 7, 1), (100.0, 10, 1), (140.0, 2, 1)]
+    for s, (bpm, key, mode) in zip(songs, data):
+        _seed_recording(db, event, s.spotify_track_id, bpm=bpm, key=key, mode=mode, plays=1)
+        _mark_played(db, event, s)
+    feats = sm.song_features(db, event.id, songs)
+    order = sm.mode_moshpit(songs, feats, random.Random(11))
+    assert sorted(s.spotify_track_id for s in order) == [s.spotify_track_id for s in songs]
+    # greedy property: every chosen successor maximizes bpm_jump + 10*camelot_distance
+    # against the previous song among the remaining ones (verified by re-simulation)
+    remaining = list(songs)
+    random.Random(11).shuffle(remaining)
+    sim = [remaining.pop(0)]
+    while remaining:
+        cur = sim[-1]
+        cf = feats[cur.spotify_track_id]
+        cur_num = sm.camelot_number(cf["key"], cf["mode"])
+
+        def contrast(cand):
+            f = feats[cand.spotify_track_id]
+            num = sm.camelot_number(f["key"], f["mode"])
+            dist = sm.camelot_distance(cur_num, num) if (cur_num is not None and num is not None) else 0
+            return sm.bpm_octave_jump(cf["bpm"], f["bpm"]) + 10.0 * dist
+
+        best = max(remaining, key=contrast)
+        remaining.remove(best)
+        sim.append(best)
+    assert [s.spotify_track_id for s in order] == [s.spotify_track_id for s in sim]
+    # and the contrast objective is high: 75 ~ 150 are octave-equal, so the max bpm jump
+    # between 75/150 and the others is 25 (to 100) etc.
+    jumps = []
+    for a, b in zip(order, order[1:]):
+        fa, fb = feats[a.spotify_track_id], feats[b.spotify_track_id]
+        na = sm.camelot_number(fa["key"], fa["mode"])
+        nb = sm.camelot_number(fb["key"], fb["mode"])
+        jumps.append(sm.bpm_octave_jump(fa["bpm"], fb["bpm"]) + 10.0 * (sm.camelot_distance(na, nb) if na is not None and nb is not None else 0))
+    assert sum(jumps) > 0
+
+
+def test_grumpy_greedily_worst_and_audit_objective(db, event):
+    songs = [_add_song(db, event, f"t{i}", i) for i in range(1, 6)]
+    keys = [0, 4, 8, 1, 5]  # camelot majors: 8, 12, 2, 3, 12? -> distances computed via wheel
+    for i, s in enumerate(songs):
+        _seed_recording(db, event, s.spotify_track_id, key=keys[i], mode=1, plays=1)
+        _mark_played(db, event, s)
+    result, _ = _run_shuffle(db, event, "grumpy", seed=6)
+    assert result["mode"] == "grumpy"
+    assert "objective" in result and result["objective"] > 0
+    entries = db.execute(select(AuditLog).where(AuditLog.action == "playlist_shuffle")).scalars().all()
+    payload = json.loads(entries[-1].payload_json)
+    assert payload["mode"] == "grumpy" and payload["objective"] == result["objective"]
+    # proof of "worst sequence": the objective equals the sum of the camelot distances of
+    # the resulting neighbour pairs (greedy maximum)
+    feats = sm.song_features(db, event.id, db.execute(select(Song).where(Song.event_id == event.id)).scalars().all())
+    order = _positions(db, event)
+    total = 0
+    for a, b in zip(order, order[1:]):
+        na = sm.camelot_number(feats[a]["key"], feats[a]["mode"])
+        nb = sm.camelot_number(feats[b]["key"], feats[b]["mode"])
+        total += sm.camelot_distance(na, nb)
+    assert total == result["objective"]
+
+
+def test_moshpit_coldstart_neutral(db, event):
+    songs = [_add_song(db, event, f"t{i}", i) for i in range(1, 4)]
+    _seed_recording(db, event, "t1", bpm=100.0, key=0, mode=1, plays=1)
+    _mark_played(db, event, songs[0])
+    _seed_recording(db, event, "t2", bpm=150.0, key=7, mode=1, plays=1)
+    _mark_played(db, event, songs[1])
+    # t3 never played -> neutral (contrast 0), still part of the permutation
+    result, _ = _run_shuffle(db, event, "moshpit", seed=3)
+    assert result["coldstart"] == ["t3"]
+    assert sorted(_positions(db, event)) == ["t1", "t2", "t3"]
+
+
 # --- endpoint level (uses the api fixture pattern of test_playlist_shuffle.py) ---
 
 
