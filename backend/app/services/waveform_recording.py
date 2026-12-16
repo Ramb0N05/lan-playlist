@@ -52,9 +52,10 @@ BLOCK_DEVIATION_THRESHOLD = 0.25
 # (indices 0..ceil(duration_ms/block_ms)-1); 0.98 is only the guarantee threshold
 # below which a thrice-played song still gets a full re-record instead of a gap refetch
 GAP_REFETCH_MIN_COVERAGE = 0.98
-# D-535: a full_revalidation play whose end-of-play BPM deviates more than this
-# (absolute) from the pre-play baseline marks the revalidation pending
-BPM_REVALIDATION_THRESHOLD = 3.0
+# D-547 (aendert D-535): BPM_REVALIDATION_THRESHOLD is gone - a full_revalidation play's
+# final BPM no longer compares against the baseline with a hard threshold; every final
+# value enters the measurement history and the row takes the merged value (2 -> mean,
+# 3+ -> median). Only a tonality change still marks revalidation_pending there.
 
 # D-519 (aendert D-499/D-505/D-511): BPM and tonality are NO LONGER estimated in the
 # backend from the RMS blocks - the daemon evaluates them from the PCM (numpy, chroma
@@ -570,16 +571,16 @@ def set_analysis(db: Session, event_id: int, track_id: str, key=None, mode=None,
 
 
 def apply_final_analysis(db: Session, event_id: int, track_id: str, analysis: dict, mode: str | None, baseline: dict | None = None, now: datetime | None = None) -> str:
-    """D-535: end-of-play daemon analysis (D-524 final_analysis) per recording mode.
-    initial: stored as-is (D-524 unchanged, latest wins). partial_refetch (and gap
-    refetch over the same transport): ignored entirely - neither stored nor
+    """D-535/D-547: end-of-play daemon analysis (D-524 final_analysis) per recording
+    mode. initial: stored as-is (D-524 unchanged, latest wins). partial_refetch (and
+    gap refetch over the same transport): ignored entirely - neither stored nor
     published, the stored values stay. full_revalidation: the new values are compared
     against the PRE-PLAY baseline snapshot (taken at session opening, because live
-    values overwrite the row during the play) - a different tonality or a BPM
-    deviation > BPM_REVALIDATION_THRESHOLD marks revalidation_pending and the new
-    values are NOT stored; a small deviation is merged via the measurement history
-    (2nd measurement -> mean, 3rd+ -> median). Returns "stored" | "merged" | "pending"
-    | "ignored"."""
+    values overwrite the row during the play) - only a different TONALITY marks
+    revalidation_pending and the new values are NOT stored; the BPM is no longer
+    thresholded (D-547, aendert D-535): every final BPM enters the measurement history
+    (seeded with the baseline) and the row takes the merged value (2 measurements ->
+    mean, 3+ -> median). Returns "stored" | "merged" | "pending" | "ignored"."""
     now = now or _now()
     key = analysis.get("track_key")
     mode_v = analysis.get("track_mode")
@@ -600,12 +601,8 @@ def apply_final_analysis(db: Session, event_id: int, track_id: str, analysis: di
             )
         except (TypeError, ValueError):
             tonality_changed = False
-        try:
-            bpm_dev = abs(float(bpm) - float(base_bpm)) if (bpm is not None and base_bpm is not None) else 0.0
-        except (TypeError, ValueError):
-            bpm_dev = 0.0
-        if tonality_changed or bpm_dev > BPM_REVALIDATION_THRESHOLD:
-            row.revalidation_pending = 1  # large deviation: not merged, not stored
+        if tonality_changed:
+            row.revalidation_pending = 1  # D-547: only a tonality change sets pending now
             row.updated_at = to_iso(now)
             db.flush()
             return "pending"

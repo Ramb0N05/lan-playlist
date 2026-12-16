@@ -1778,10 +1778,11 @@ def test_d535_full_revalidation_final_analysis_key_change_sets_pending(db, event
     device_routes._wf_sessions.clear()
 
 
-def test_d535_full_revalidation_final_analysis_bpm_threshold(db, event, song, device, monkeypatch):
-    """D-535: BPM deviation > 3 vs the pre-play baseline -> pending without merge; the
-    baseline is the session-opening snapshot (live updates during the play do not
-    falsify the comparison)."""
+def test_d547_full_revalidation_final_analysis_bpm_merges_instead_of_threshold(db, event, song, device, monkeypatch):
+    """D-547 (aendert D-535): a BPM deviation vs the pre-play baseline no longer sets
+    pending - the final BPM enters the history (seeded with the baseline) and the row
+    takes the merged mean. The baseline is still the session-opening snapshot (live
+    updates during the play do not falsify the seeding)."""
     _daemon_mode(monkeypatch)
     _d535_row(db, event, plays=1, key=4, mode=1, bpm=120.0)
     other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
@@ -1797,13 +1798,13 @@ def test_d535_full_revalidation_final_analysis_bpm_threshold(db, event, song, de
     device_routes.heartbeat(beat, db=db, x_device_token="tok")
     db.commit()
     beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
-    beat["final_analysis"] = {"track_key": 4, "track_mode": 1, "bpm": 124.5}  # dev vs baseline 120 = 4.5 > 3
+    beat["final_analysis"] = {"track_key": 4, "track_mode": 1, "bpm": 124.5}  # dev vs baseline 120 = 4.5 (was > 3 before D-547)
     device_routes.heartbeat(beat, db=db, x_device_token="tok")
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec")
-    assert row.revalidation_pending == 1
-    assert abs(row.bpm - 118.0) < 1e-6  # live value unchanged, 124.5 not merged
-    assert wr._load_history(row)["bpm"] == []  # large deviation flows into neither value nor history
+    assert row.revalidation_pending == 0  # D-547: BPM deviation never sets pending
+    assert abs(row.bpm - 122.25) < 1e-6  # mean of seeded baseline 120 and final 124.5
+    assert wr._load_history(row)["bpm"] == [120.0, 124.5]  # seeded from the BASELINE, not the live 118
     device_routes._wf_sessions.clear()
 
 
@@ -1830,13 +1831,15 @@ def test_d535_final_analysis_mean_then_median_and_thresholds(db, event, song):
     row = wr.get_recording(db, event.id, "trk-rec")
     assert abs(row.bpm - 122.0) < 1e-6  # median(120, 122, 123)
     assert wr._load_history(row)["bpm"] == [120.0, 122.0, 123.0]
-    # deviation > 3 vs the pre-play baseline -> pending, no merge
+    # D-547 (aendert D-535): a large BPM deviation no longer sets pending - the value
+    # merges as the 4th measurement -> median over all measurements
     baseline3 = {"track_key": 4, "track_mode": 1, "bpm": 122.0}
     res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 4, "track_mode": 1, "bpm": 130.0}, "full_revalidation", baseline3)
-    assert res == "pending"
+    assert res == "merged"
     row = wr.get_recording(db, event.id, "trk-rec")
-    assert row.revalidation_pending == 1 and abs(row.bpm - 122.0) < 1e-6
-    assert wr._load_history(row)["bpm"] == [120.0, 122.0, 123.0]  # unchanged
+    assert row.revalidation_pending == 0
+    assert abs(row.bpm - 122.5) < 1e-6  # median(120, 122, 123, 130)
+    assert wr._load_history(row)["bpm"] == [120.0, 122.0, 123.0, 130.0]
     # tonality change -> pending
     row.revalidation_pending = 0
     db.commit()
@@ -1848,7 +1851,7 @@ def test_d535_final_analysis_mean_then_median_and_thresholds(db, event, song):
     res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 9, "track_mode": 0, "bpm": 999.0}, "partial_refetch", baseline)
     assert res == "ignored"
     row = wr.get_recording(db, event.id, "trk-rec")
-    assert row.track_key == 4 and row.track_mode == 1 and abs(row.bpm - 122.0) < 1e-6 and row.revalidation_pending == 0
+    assert row.track_key == 4 and row.track_mode == 1 and abs(row.bpm - 122.5) < 1e-6 and row.revalidation_pending == 0  # median(120,122,123,130) per D-547
 
 
 def test_d535_partial_refetch_ignores_analysis_live_and_final(db, event, song, device, monkeypatch):
@@ -2106,3 +2109,46 @@ def test_d546_missing_blocks_lead_window(db, event, song):
     missing = wr.missing_blocks(db, event.id, "trk-rec4", 100)
     assert missing[:5] == [0, 1, 2, 3, 4] or missing[0] == 0  # lowest lead gap first
     assert 0 in missing and 94 in missing and 99 not in missing and 100 not in missing and 105 in missing
+
+
+# --- D-547: BPM converges via the measurement-history median, no hard threshold ---
+
+
+def test_d547_bpm_median_convergence_without_pending(db, event, song):
+    """D-547: full_revalidation final BPM values always merge into the history - 120 vs
+    180 (dev 60, was pending before) -> mean 150, no pending; a third value -> median;
+    bpm None -> no history entry; tonality change still sets pending."""
+    _d535_row(db, event, plays=1, key=4, mode=1, bpm=120.0)
+    baseline = {"track_key": 4, "track_mode": 1, "bpm": 120.0}
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 4, "track_mode": 1, "bpm": 180.0}, "full_revalidation", baseline)
+    assert res == "merged"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 0  # D-547: BPM deviation never sets pending
+    assert abs(row.bpm - 150.0) < 1e-6  # mean of [120, 180]
+    assert wr._load_history(row)["bpm"] == [120.0, 180.0]  # seeded with the baseline
+    # third measurement -> median over all
+    baseline2 = {"track_key": 4, "track_mode": 1, "bpm": 150.0}
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 4, "track_mode": 1, "bpm": 170.0}, "full_revalidation", baseline2)
+    assert res == "merged"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert abs(row.bpm - 170.0) < 1e-6  # median(120, 180, 170)
+    assert row.revalidation_pending == 0
+    assert wr._load_history(row)["bpm"] == [120.0, 180.0, 170.0]
+    # bpm None -> no history entry, no pending
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 4, "track_mode": 1, "bpm": None}, "full_revalidation", baseline2)
+    assert res == "merged"
+    assert wr._load_history(wr.get_recording(db, event.id, "trk-rec"))["bpm"] == [120.0, 180.0, 170.0]
+    # tonality change -> still pending, value not stored
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 5, "track_mode": 1, "bpm": 170.0}, "full_revalidation", baseline2)
+    assert res == "pending"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 1
+    assert row.track_key == 4  # unchanged
+    assert wr._load_history(row)["bpm"] == [120.0, 180.0, 170.0]  # unchanged
+    # partial_refetch stays ignored
+    row.revalidation_pending = 0
+    db.commit()
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 9, "track_mode": 0, "bpm": 999.0}, "partial_refetch", baseline)
+    assert res == "ignored"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 4 and abs(row.bpm - 170.0) < 1e-6 and row.revalidation_pending == 0
