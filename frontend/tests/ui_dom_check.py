@@ -360,6 +360,15 @@ def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict
 
 def main() -> int:
     seed()
+    # D-528: Camelot mapping unit check (all 24 codes + relative pairs) via plain Node
+    _ton = subprocess.run(
+        ["node", str(Path(__file__).parent / "tonality_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_ton.stdout.strip())
+    if _ton.returncode != 0:
+        print(_ton.stderr.strip())
+        raise SystemExit("tonality_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})
@@ -3338,6 +3347,11 @@ def main() -> int:
             if db.execute(_sel(_Song).where(_Song.spotify_track_id == "t3")).scalar_one_or_none() is None:
                 db.add(_Song(event_id=1, spotify_track_id="t3", title="Kurzer", artist="Kurzband", duration_ms=60000,
                              added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=3))
+            # D-528: t3 needs a cover so the detail dialog can be opened via cover-3
+            if db.execute(_sel(TrackCache).where(TrackCache.spotify_track_id == "t3")).scalar_one_or_none() is None:
+                db.add(TrackCache(spotify_track_id="t3", title="Kurzer", artist="Kurzband", duration_ms=60000,
+                                  cover_url="http://img/t3", cover_url_300="http://img/t3-300", cover_urls="[]",
+                                  fetched_at=to_iso(datetime.now(timezone.utc))))
 
         _with_db(daemon_db, _add_short_song)
         set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
@@ -3919,7 +3933,7 @@ def main() -> int:
                     b0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").textContent;")
                     p0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\").textContent;")
                     assert b0 == "8B" and p0.startswith("100"), f"D-524 seed: 8B / 100 BPM expected: {b0} {p0}"
-                    # heartbeat (same song) with live analysis A-Moll 9A @ 128 BPM + new blocks
+                    # heartbeat (same song) with live analysis A-Moll 8A @ 128 BPM + new blocks
                     httpx.post(
                         f"{daemon_url}/api/device/heartbeat",
                         json={
@@ -3940,10 +3954,10 @@ def main() -> int:
                     while time.time() < deadline:
                         b1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").textContent;")
                         p1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\").textContent;")
-                        if b1 == "9A" and p1.startswith("128"):
+                        if b1 == "8A" and p1.startswith("128"):
                             break
                         time.sleep(0.25)
-                    assert b1 == "9A", f"D-524: key badge must update live to 9A without reload: {b0} -> {b1}"
+                    assert b1 == "8A", f"D-524: key badge must update live to 8A (A-Moll) without reload: {b0} -> {b1}"
                     assert p1.startswith("128"), f"D-524: BPM badge must update live to 128: {p0} -> {p1}"
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000, bpm=120.0)
@@ -4227,7 +4241,7 @@ def main() -> int:
             def c_d515_camelot_key_badges():
                 # D-515: Camelot badge per tonality - queue card (desktop only, before the BPM
                 # badge) and dialog waveform area (all viewports, before the BPM badge);
-                # t1 = A-Moll (9A), t2 = C-Dur (8B)
+                # t1 = A-Moll (8A), t2 = C-Dur (8B)
                 set_recording_analysis(daemon_db, "t1", 9, 0)  # D-519: daemon-reported A-Moll on the recording row
                 set_recording_analysis(daemon_db, "t2", 0, 1)  # C-Dur
                 try:
@@ -4237,7 +4251,7 @@ def main() -> int:
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
                         "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display, color: getComputedStyle(el).color} : null;"
                     )
-                    assert badge and badge["text"] == "9A", f"D-515: t1 A-Moll -> 9A: {badge}"
+                    assert badge and badge["text"] == "8A", f"D-515: t1 A-Moll -> 8A (standard wheel): {badge}"
                     assert badge["title"] == "A-Moll", f"D-515: title attr classic notation: {badge}"
                     assert badge["display"] != "none" and badge["color"] != "rgba(0, 0, 0, 0)", f"D-515: own color per tonality: {badge}"
                     # before the BPM badge: key badge sits left of the BPM badge
@@ -4289,6 +4303,46 @@ def main() -> int:
                     set_recording_analysis(daemon_db, "t2", None, None)
 
             check("d515-camelot-key-badges", c_d515_camelot_key_badges)
+
+            def c_d528_reference_song_key_badges():
+                # D-528: the seeded (key, mode) of the four reference songs must render the
+                # exact standard-wheel badges: The Launch E-Dur -> 12B, Schieber Mukke A-Moll
+                # -> 8A, Håll Om Mig Hårt (Turkish Uptempo) F#-Moll -> 11A, Krachador
+                # F#-Moll -> 11A (checked via card badges + dialog badge)
+                try:
+                    set_recording_analysis(daemon_db, "t1", 4, 1)   # E-Dur -> 12B
+                    set_recording_analysis(daemon_db, "t2", 9, 0)   # A-Moll -> 8A
+                    # t3 needs a recording row with analysis values: reuse set_recording_analysis
+                    # (it only updates existing rows) -> seed the row first
+                    set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000, key=6, mode=0)
+                    driver.get(daemon_url)
+                    time.sleep(2.0)
+
+                    def badge(tid):
+                        return driver.execute_script(
+                            f"const el = document.querySelector(\"[data-testid='queue-item-{tid}-waveform-key']\");"
+                            "return el ? el.textContent : null;"
+                        )
+
+                    assert badge(1) == "12B", f"D-528: E-Dur (4,1) must render 12B: {badge(1)}"
+                    assert badge(2) == "8A", f"D-528: A-Moll (9,0) must render 8A: {badge(2)}"
+                    assert badge(3) == "11A", f"D-528: F#-Moll (6,0) must render 11A: {badge(3)}"
+                    # dialog of t3 shows 11A as well (all viewports)
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-3']").click()
+                    time.sleep(1.2)
+                    dbadge = driver.execute_script(
+                        "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
+                        "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-key']\") : null;"
+                        "return el ? el.textContent : null;"
+                    )
+                    assert dbadge == "11A", f"D-528: dialog F#-Moll must render 11A: {dbadge}"
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                finally:
+                    set_recording_analysis(daemon_db, "t1", None, None)
+                    set_recording_analysis(daemon_db, "t2", None, None)
+                    set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)  # restore
+
+            check("d528-reference-key-badges", c_d528_reference_song_key_badges)
 
             def c_d523_key_badge_vertically_centered():
                 # D-523: the key badge's vertical center must sit on the row's vertical center
@@ -4357,7 +4411,7 @@ def main() -> int:
                         if badge is not None:
                             break
                         time.sleep(0.3)
-                    assert badge == "9A", f"D-518: api mode shows the TrackCache key 9A: {badge}"
+                    assert badge == "8A", f"D-518: api mode shows the TrackCache key 8A (A-Moll): {badge}"
                 finally:
                     set_track_key("ui-test.db", "t1", None, None)
                 # daemon mode: TrackCache key alone renders no badge (D-518 gating)

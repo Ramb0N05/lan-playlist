@@ -1,5 +1,8 @@
-// D-515: tonality (Spotify audio-features key/mode) as a Camelot badge.
-// key 0-11 (C..B), mode 1 = Dur (B), 0 = Moll (A) - e.g. C-Dur = 8B, A-Moll = 9A.
+// D-515/D-528: tonality (Spotify audio-features key/mode) as a Camelot badge.
+// key 0-11 (C..B), mode 1 = Dur (B), 0 = Moll (A) - standard Camelot wheel:
+// C-Dur = 8B, A-Moll = 8A (relative pair -> same number), E-Dur = 12B, F#-Moll = 11A,
+// E-Moll = 9A, G-Dur = 9B, Ab-Moll = 1A. Verified against the public wheel charts of
+// Mixed In Key (mixedinkey.com/camelot-wheel) and DJ.Studio (dj.studio/blog/camelot-wheel).
 // Each of the 24 Camelot positions gets its own fixed color (deterministic table).
 
 export interface Tonality {
@@ -9,9 +12,10 @@ export interface Tonality {
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-// Camelot wheel number per key: major (B) and minor (A)
-const MAJOR_NUM = [8, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5];
-const MINOR_NUM = [12, 8, 10, 3, 5, 1, 7, 11, 4, 9, 2, 6];
+// Camelot wheel number per key (index C..B): major (B) and minor (A); relative
+// Dur/Moll pairs (key i major, key (i+9)%12 minor) share the same number
+const MAJOR_NUM = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
+const MINOR_NUM = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
 
 // fixed 24-color table, index = (number - 1) * 2 + (mode === 1 ? 1 : 0)
 export const CAMELOT_COLORS = [

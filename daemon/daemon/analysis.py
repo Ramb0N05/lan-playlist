@@ -7,20 +7,24 @@ transports exactly these fields; PCM or spectral data is never transported or st
 
 Key detection: per captured 100 ms block a 12-dim chroma vector (librosa.feature.chroma_stft,
 n_fft=4096, hop 512) is accumulated as a SUM over the whole song (constant 12 floats) plus a
-rolling window of the last WINDOW_SEC blocks for the live estimate. The chroma profile is
-correlated (Pearson) against the 24 Temperley-Kostka-Payne key profiles (12 major + 12 minor
-rotations; Temperley 1999 / Kostka & Payne, "Tonal Harmony" - chosen over Krumhansl-Schmuckler
-because it matches Spotify audio-features key/mode more often); the best correlation wins.
+rolling window of the last WINDOW_SEC blocks for the live estimate. The chroma vector is
+correlated (Pearson) against a fixed 2:1 weighted ensemble of the published Krumhansl-Schmuckler
+and Temperley-Kostka-Payne key profiles (12 major + 12 minor rotations each - D-528c: measured
+on the 24-tonality corpus and the four reference songs, see KEY_PROFILE_SETS); the best
+weighted score wins.
 
-BPM: per block the onset-strength envelope (librosa.onset.onset_strength, positive spectral
-flux, hop 512 ~ 11.6 ms) is appended to the accumulated envelope; tempo comes from
-librosa.beat.beat_track on that envelope (dynamic-programming beat tracking, prior centered
-at 120 BPM - the Ellis 2007 pattern, now on the librosa onset envelope instead of a hand-rolled
-autocorrelation).
+BPM: the onset-strength envelope (librosa.onset.onset_strength, positive spectral flux, hop
+512 ~ 11.6 ms) is computed CONTINUOUSLY across the 100 ms block boundaries via a fixed-size PCM
+ring (D-528a: per-block isolated onsets lose the flux frame at every block boundary and alias
+against the block grid; measured: the ring envelope removes both). Tempo = librosa.beat.beat_track
+(dynamic programming) on that envelope, then the metrical level (b, 2b, b/2, 3b/2, 2b/3)
+is resolved by autocorrelation strength over the whole 60..200 BPM range - the fundamental
+period is the highest-BPM candidate whose autocorrelation reaches 90% of the strongest
+candidate (D-528b, Ellis-style; selection by strength, not by proximity to 120 BPM).
 
-Incremental accumulation (D-524): the daemon no longer keeps a PCM ring buffer - per block only
-the chroma vector and the onset values are accumulated, so the analysis memory is independent of
-the song length in PCM terms (features are ~0.1% of the PCM size). The capture read stays the
+Incremental accumulation (D-524): no song-length PCM is kept - only a FIXED 2 s PCM ring
+(constant memory) plus per block the chroma vector and the newly emitted onset frames, so the
+analysis memory is independent of the song length in PCM terms. The capture read stays the
 only audio source (no second stream is opened). Live estimates refresh every ANALYSIS_INTERVAL_SEC
 of audio from the rolling window; at a track change/stop the FINAL values are recomputed from the
 full-song accumulation (SongAccumulator.final_estimate) and transported with the beat that
@@ -48,11 +52,30 @@ HOP_LENGTH = 512  # ~11.6 ms at 44.1 kHz
 N_FFT = 4096
 CHROMA_BINS = 12
 
-# Temperley-Kostka-Payne key profiles (Temperley 1999; Kostka & Payne, "Tonal Harmony"),
-# index 0 = C. Chosen over Krumhansl-Schmuckler for a closer match to Spotify
-# audio-features key/mode (D-524); validated by the 24-tonality corpus test.
-TEMPERLEY_MAJOR = (5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0)
-TEMPERLEY_MINOR = (5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0)
+# D-528: fixed PCM ring for a continuous onset envelope across the 100 ms block boundaries
+# (constant memory, independent of song length; only evaluated values ever leave the daemon)
+RING_SEC = 2.0
+# D-528b: a metrical candidate counts as fundamental when its autocorrelation strength
+# reaches this share of the strongest candidate's strength
+FUNDAMENTAL_STRENGTH_SHARE = 0.9
+
+# Key profiles, index 0 = C. D-528c: a fixed weighted ENSEMBLE of the two published
+# profile sets Krumhansl-Schmuckler (Krumhansl & Kessler 1982) and Temperley-Kostka-Payne
+# (Temperley et al. 1999), weights 2:1. Measured against the 24-tonality synthetic corpus
+# and the four reference songs on the accumulated block chroma: Krumhansl alone 24/24 +
+# 3/4 refs but misreads a plain C-major triad as E minor; Temperley alone 24/24 + 1/4 refs;
+# the 2:1 ensemble keeps 24/24, reads the triads correctly and reaches 3/4 refs (the remaining
+# reference deviation is the documented relative-key ambiguity, see test_analysis.py). An
+# ensemble of published profiles with fixed weights is a generic model parameter, not a
+# song-specific rule.
+KRUMHANSL_MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+KRUMHANSL_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+TEMPERLEY_MAJOR = (5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 5.0, 2.0, 3.5, 1.5, 4.0)
+TEMPERLEY_MINOR = (5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 5.0, 3.5, 2.0, 1.5, 4.0)
+KEY_PROFILE_SETS = (
+    (2.0, KRUMHANSL_MAJOR, KRUMHANSL_MINOR),
+    (1.0, TEMPERLEY_MAJOR, TEMPERLEY_MINOR),
+)
 
 BPM_MIN = 60.0
 BPM_MAX = 200.0
@@ -101,29 +124,53 @@ def _pearson(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def estimate_key(chroma: np.ndarray) -> tuple[int, int] | None:
-    """Best Temperley-Kostka-Payne template match of the chroma vector -> (key 0..11,
+    """Best weighted profile-ensemble match of the chroma vector -> (key 0..11,
     mode 1=major/0=minor); None when the chroma is (near) flat (no tonal content)."""
     chroma = np.asarray(chroma, dtype=np.float64)
     if chroma.size != CHROMA_BINS or float(chroma.sum()) <= 0.0:
         return None
     if float(chroma.std()) <= 1e-12:
         return None
-    best: tuple[float, int, int] | None = None
-    for mode, profile in ((1, TEMPERLEY_MAJOR), (0, TEMPERLEY_MINOR)):
-        prof = np.asarray(profile, dtype=np.float64)
-        for rotation in range(12):
-            rotated = np.roll(prof, rotation)  # rotation r -> tonic pitch class r
-            score = _pearson(chroma, rotated)
-            if best is None or score > best[0]:
-                best = (score, rotation, mode)
-    if best is None:
+    scores: dict[tuple[int, int], float] = {}
+    for weight, major_prof, minor_prof in KEY_PROFILE_SETS:
+        for mode, profile in ((1, major_prof), (0, minor_prof)):
+            prof = np.asarray(profile, dtype=np.float64)
+            for rotation in range(12):
+                rotated = np.roll(prof, rotation)  # rotation r -> tonic pitch class r
+                key = (rotation, mode)
+                scores[key] = scores.get(key, 0.0) + weight * _pearson(chroma, rotated)
+    best_key, _ = max(scores.items(), key=lambda kv: kv[1])
+    return best_key
+
+
+def _autocorr(env: np.ndarray) -> np.ndarray | None:
+    """Normalized autocorrelation of the mean-centered envelope (FFT-based)."""
+    e = np.asarray(env, dtype=np.float64)
+    e = e - e.mean()
+    n = e.size
+    nfft = 1 << (2 * n - 1).bit_length()
+    ac = np.fft.irfft(np.abs(np.fft.rfft(e, nfft)) ** 2)[:n]
+    if ac[0] <= 0:
         return None
-    return best[1], best[2]
+    return ac / ac[0]
+
+
+def _interp_ac(ac: np.ndarray, x: float) -> float:
+    """Linear interpolation of the autocorrelation at a fractional lag."""
+    i = int(math.floor(x))
+    f = x - i
+    if 0 <= i and i + 1 < ac.size:
+        return float(ac[i] * (1 - f) + ac[i + 1] * f)
+    return 0.0
 
 
 def estimate_bpm_onset(onset_env: np.ndarray, sample_rate: int) -> float | None:
-    """Tempo in BPM from an accumulated onset-strength envelope via librosa beat tracking
-    (agissezive=False dynamic programming with a log-Gaussian prior around start_bpm)."""
+    """D-528b: tempo in BPM from the continuous onset envelope. librosa beat tracking
+    (dynamic programming) gives the base estimate; the metrical level is then resolved
+    over the whole 60..200 BPM range by autocorrelation strength (Ellis-style comb idea):
+    among {b, 2b, b/2, 3b/2, 2b/3} in range, the fundamental period is the highest-BPM
+    candidate whose autocorrelation reaches FUNDAMENTAL_STRENGTH_SHARE of the strongest
+    candidate. Selection is by strength, never by proximity to 120 BPM."""
     env = np.asarray(onset_env, dtype=np.float64)
     if env.size < 8:
         return None
@@ -136,9 +183,35 @@ def estimate_bpm_onset(onset_env: np.ndarray, sample_rate: int) -> float | None:
     tempo, _beats = librosa.beat.beat_track(
         onset_envelope=env, sr=sample_rate, hop_length=HOP_LENGTH, start_bpm=120.0, trim=False,
     )
-    bpm = float(np.atleast_1d(tempo)[0])
-    if not (BPM_MIN <= bpm <= BPM_MAX):
+    b0 = float(np.atleast_1d(tempo)[0])
+    if not (BPM_MIN <= b0 <= BPM_MAX):
         return None
+    ac = _autocorr(env)
+    if ac is None:
+        return round(b0, 2)
+    fs = float(sample_rate) / HOP_LENGTH  # envelope frames per second (ring -> true hop grid)
+    cands = sorted({round(c, 2) for c in (b0, b0 * 2, b0 / 2, b0 * 1.5, b0 * 2 / 3) if BPM_MIN <= c <= BPM_MAX}, reverse=True)
+    if not cands:
+        return round(b0, 2)
+
+    def strength(c: float) -> float:
+        return _interp_ac(ac, 60.0 / c * fs)
+
+    mx = max(strength(c) for c in cands)
+    best = next((c for c in cands if strength(c) >= FUNDAMENTAL_STRENGTH_SHARE * mx), cands[-1])
+    # parabolic interpolation around the chosen lag for sub-frame precision
+    lag = 60.0 / best * fs
+    i = int(round(lag))
+    if 0 < i < ac.size - 1:
+        y0, y1, y2 = float(ac[i - 1]), float(ac[i]), float(ac[i + 1])
+        d = y0 - 2 * y1 + y2
+        if d != 0:
+            sh = 0.5 * (y0 - y2) / d
+            if abs(sh) <= 1:
+                lag += sh
+    bpm = 60.0 / (lag / fs)
+    if not (BPM_MIN <= bpm <= BPM_MAX):
+        return round(b0, 2)
     return round(bpm, 2)
 
 
@@ -147,9 +220,12 @@ def _rms_ok(sum_sq: float, n: int) -> bool:
 
 
 class SongAccumulator:
-    """D-524: incremental per-block feature accumulation for the current track - no PCM is
-    kept. Total: chroma sum (12 floats) + onset envelope + sum of squares (for the silence
-    gate). Window: the last WINDOW_SEC of per-block features for the live estimate."""
+    """D-524/D-528: incremental per-block feature accumulation for the current track - no
+    song-length PCM is kept, only a FIXED RING_SEC PCM ring. Total: chroma sum (12 floats) +
+    onset envelope + sum of squares (for the silence gate). Window: the last WINDOW_SEC
+    of per-block features for the live estimate. D-528a: the onset envelope is emitted on
+    the global hop grid across block boundaries (frames whose center lies in the new block),
+    so no flux frame is lost at a 100 ms boundary."""
 
     def __init__(self, sample_rate: int, window_sec: float = WINDOW_SEC, min_sec: float = MIN_ANALYSIS_SEC):
         self._sr = int(sample_rate)
@@ -164,18 +240,43 @@ class SongAccumulator:
         self._samples = 0
         self._window: deque[tuple[np.ndarray, np.ndarray, float, int]] = deque()  # (chroma, onset, rms_sq_sum, n)
         self._window_samples = 0
+        # D-528a: fixed PCM ring + global hop-grid frame cursor for the continuous envelope
+        self._pcm_ring = np.zeros(0, dtype=np.float64)
+        self._next_frame_abs = 0  # absolute sample position up to which env frames are emitted
 
     @property
     def total_samples(self) -> int:
         return self._samples
 
+    def _onset_ring(self, mono: np.ndarray) -> np.ndarray:
+        """D-528a: onset envelope frames of the current ring window whose center lies in
+        the new block (global hop grid) - appended to the accumulated envelope."""
+        ring_max = int(RING_SEC * self._sr)
+        block_end = self._samples + mono.size  # absolute sample index at the end of this block
+        buf = np.concatenate([self._pcm_ring, mono])
+        # trim the ring to a HOP-aligned start (at most ring_max samples): then every env
+        # frame center ring_start + j*HOP_LENGTH sits on one global hop grid (uniform rate)
+        start_off = max(0, buf.size - ring_max)
+        aligned_off = math.ceil(start_off / HOP_LENGTH) * HOP_LENGTH  # hop-aligned, <= ring_max kept
+        self._pcm_ring = buf[aligned_off:]
+        ring_start = block_end - self._pcm_ring.size  # absolute index of ring[0], a hop multiple
+        env = librosa.onset.onset_strength(y=self._pcm_ring, sr=self._sr, hop_length=HOP_LENGTH)
+        # frame j has its center at absolute position ring_start + j*HOP_LENGTH; emit the
+        # frames whose center lies in this block (=> envelope at the true sr/HOP rate)
+        j0 = max(0, math.ceil((self._next_frame_abs - ring_start) / HOP_LENGTH))
+        j1 = min(env.size, math.ceil((block_end - ring_start) / HOP_LENGTH))
+        self._next_frame_abs = block_end
+        if j1 <= j0:
+            return np.zeros(0, dtype=np.float64)
+        return np.asarray(env[j0:j1], dtype=np.float64)
+
     def feed(self, mono: np.ndarray) -> None:
-        """Accumulate one captured block (mono PCM) - chroma + onset + energy."""
+        """Accumulate one captured block (mono PCM) - chroma + ring-based onset + energy."""
         mono = np.asarray(mono, dtype=np.float64)
         if mono.size == 0:
             return
         chroma = chroma_block(mono, self._sr)
-        onset = onset_block(mono, self._sr)
+        onset = self._onset_ring(mono)
         self._chroma_sum += chroma
         self._onset_all.append(onset)
         sq = float(np.sum(mono * mono))
@@ -218,7 +319,11 @@ class SongAccumulator:
 
 
 def analyze_window(pcm, sample_rate: int, channels: int = 2, min_sec: float = MIN_ANALYSIS_SEC) -> dict:
-    """Compatibility wrapper: evaluate a whole PCM buffer at once via the accumulator."""
+    """Compatibility wrapper: evaluate a whole PCM buffer via the accumulator, fed in
+    100 ms blocks exactly like the capture read (the analysis is block-driven)."""
     acc = SongAccumulator(sample_rate, min_sec=min_sec)
-    acc.feed(_mono(pcm, channels))
+    mono = _mono(pcm, channels)
+    block = max(1, int(sample_rate) // 10)  # 100 ms
+    for start in range(0, mono.size, block):
+        acc.feed(mono[start : start + block])
     return acc.final_estimate()
