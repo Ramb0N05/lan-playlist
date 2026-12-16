@@ -84,7 +84,7 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, waveform_samples_prev: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, waveform_samples_prev: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, feature_flags: list | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
     D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
@@ -97,7 +97,10 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
     "analysis" dict carries ONLY the evaluated values track_key (0..11) / track_mode
     (0/1) / bpm - never PCM or spectral data; "final_analysis" carries the same
     evaluated values recomputed from the FULL song accumulation, sent once with the
-    beat that observes the track change/stop."""
+    beat that observes the track change/stop. D-569: the optional "feature_flags" field
+    carries (block_index, [flag, ...]) pairs since the last waveform_ack - only the
+    evaluated flag names (zaag/triplet_kick/reverse_bass/metal_wall), never PCM or spectral
+    data; absent for old backends (downward compatible)."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
@@ -111,6 +114,8 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
         payload["waveform_samples"] = waveform_samples
     if waveform_samples_prev:
         payload["waveform_samples_prev"] = waveform_samples_prev  # D-545: previous track's end blocks
+    if feature_flags:
+        payload["feature_flags"] = [[int(i), [str(f) for f in fl]] for i, fl in feature_flags]  # D-569
     if isinstance(analysis, dict):
         if analysis.get("track_key") is not None:
             payload["track_key"] = int(analysis["track_key"])
@@ -166,12 +171,13 @@ async def send_heartbeat(
     loopback_available: bool | None = None,
     analysis: dict | None = None,
     final_analysis: dict | None = None,
+    feature_flags: list | None = None,
     position_ts: float | None = None,
     rtt_ms: float | None = None,
     offset_ms: float | None = None,
     get_state_ms: float | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, waveform_samples_prev, loopback_available, analysis, final_analysis, position_ts, rtt_ms, offset_ms, get_state_ms)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, waveform_samples_prev, loopback_available, analysis, final_analysis, feature_flags, position_ts, rtt_ms, offset_ms, get_state_ms)
     client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
     response = await client.post(
         f"{config.app_url}/api/device/heartbeat",
@@ -371,6 +377,13 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     if recording_active and playing:
                         # D-519: transport ONLY the evaluated values (key/mode/bpm)
                         wf_kwargs["analysis"] = capture.analysis()
+                        # D-569: transport ONLY the evaluated per-block feature flags
+                        # (block_index, [flag, ...]) since the last waveform_ack; acked by
+                        # the same waveform_ack as the samples
+                        flags_fn = getattr(capture, "flags_since", None)
+                        wf_flags = flags_fn(last_waveform_ack) if callable(flags_fn) else []
+                        if wf_flags:
+                            wf_kwargs["feature_flags"] = wf_flags
                     if final_analysis is not None:
                         # D-524: end-of-song evaluated values with the change beat
                         wf_kwargs["final_analysis"] = final_analysis

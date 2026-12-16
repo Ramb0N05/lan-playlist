@@ -557,3 +557,157 @@ def test_d521_heartbeat_carries_position_ts_and_previous_beat_rtt_offset():
     # the offset corrects the simulated +120 ms backend clock skew (tolerance for RTT/2)
     off = sends[1].get("offset_ms")
     assert off is not None and abs(off - 120.0) < 60.0, f"D-521: offset must correct the skew: {off}"
+
+
+# --- D-569: per-block song-feature flags (zaag/triplet_kick/reverse_bass/metal_wall) ---
+
+
+def _feat_zaag(dur=12.0, bpm=160.0):
+    """Dense harmonic stack 1-4 kHz with AM locked to the beat (synthetic zaag)."""
+    t = np.arange(int(SR * dur)) / SR
+    sig = np.zeros_like(t)
+    for f in range(1000, 4001, 100):
+        sig += np.sin(2 * np.pi * f * t + np.random.default_rng(f).uniform(0, 2 * np.pi))
+    return sig * np.where(((t * bpm / 60) % 1) < 0.5, 1.0, 0.15) * 0.05
+
+
+def _feat_microwave(dur=12.0):
+    """FM-wobbling dominant bin (synthetic microwave zaag)."""
+    t = np.arange(int(SR * dur)) / SR
+    f = 2000.0 + 300.0 * np.sin(2 * np.pi * 5 * t)
+    return np.sin(2 * np.pi * np.cumsum(f) / SR) * 0.3
+
+
+def _feat_clicks(dur=12.0, bpm=150.0, per_beat=1):
+    """Click train (kick pattern), per_beat clicks per beat."""
+    sig = np.zeros(int(SR * dur))
+    beat = 60.0 / bpm
+    for k in range(int(dur / beat) * per_beat):
+        i = int(k * beat / per_beat * SR)
+        n = int(0.03 * SR)
+        sig[i : i + n] += np.exp(-np.linspace(0, 6, n)) * np.random.default_rng(k).standard_normal(n) * 0.8
+    return sig
+
+
+def _feat_reverse(dur=12.0, bpm=155.0):
+    """Kick on the beat + bass impulses on the offbeat (reverse bass)."""
+    t = np.arange(int(SR * dur)) / SR
+    beat = 60.0 / bpm
+    return _feat_clicks(dur, bpm, 1) + 0.5 * np.sin(2 * np.pi * 55 * t) * np.where(((t / beat + 0.5) % 1) < 0.3, 1.0, 0.0)
+
+
+def _feat_metal(dur=12.0, seed=5):
+    """Sustained band-limited noise wall without a kick pulse (distorted guitars)."""
+    t = np.arange(int(SR * dur)) / SR
+    rng = np.random.default_rng(seed)
+    x = rng.standard_normal(int(SR * dur))
+    spec = np.fft.rfft(x)
+    fr = np.fft.rfftfreq(x.size, 1 / SR)
+    spec[(fr < 500) | (fr > 5000)] = 0
+    return np.fft.irfft(spec, x.size) * (0.6 + 0.4 * np.sin(2 * np.pi * t * 0.1)) * 0.3
+
+
+def _feed_and_collect(sig):
+    """Feed a signal in 100 ms blocks with block indices; return {block_idx: flags}."""
+    from daemon.analysis import SongAccumulator
+
+    acc = SongAccumulator(SR)
+    block = SR // 10
+    out = {}
+    for i, start in enumerate(range(0, sig.size, block)):
+        acc.feed(sig[start : start + block], block_idx=i)
+        out.update(acc.take_feature_flags())
+    return out
+
+
+def test_d569_feature_flags_on_synthetic_signals():
+    """D-569: each synthetic song-feature class is detected on the window, the others are
+    not (song-feature recognition, not genre classification)."""
+    from daemon.analysis import (
+        FEATURE_FLAG_ZAAG,
+        FEATURE_FLAG_TRIPLET_KICK,
+        FEATURE_FLAG_REVERSE_BASS,
+        FEATURE_FLAG_METAL_WALL,
+    )
+
+    cases = [
+        (_feat_zaag(), {FEATURE_FLAG_ZAAG}, {FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
+        (_feat_microwave(), {FEATURE_FLAG_ZAAG}, {FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
+        (_feat_clicks(per_beat=3), {FEATURE_FLAG_TRIPLET_KICK}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
+        (_feat_clicks(per_beat=1), set(), {FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
+        (_feat_reverse(), {FEATURE_FLAG_REVERSE_BASS}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_METAL_WALL}),
+        (_feat_metal(), {FEATURE_FLAG_METAL_WALL}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS}),
+    ]
+    for sig, want, unwanted in cases:
+        flags = _feed_and_collect(sig)
+        mid = {k: v for k, v in flags.items() if 20 <= k <= 60}  # window fully inside the signal
+        assert mid, "detection ran"
+        seen = {f for v in mid.values() for f in v}
+        for f in want:
+            assert f in seen, f"missing {f} in {sorted(seen)}"
+        for f in unwanted:
+            assert f not in seen, f"unexpected {f} in {sorted(seen)}"
+
+
+def test_d569_flags_assigned_to_window_center_block_with_stride():
+    """D-569: detection runs every FEATURE_STRIDE_BLOCKS-th fed block and the flag set is
+    assigned to the WINDOW-CENTER block (block_idx - ring_blocks // 2)."""
+    from daemon.analysis import FEATURE_STRIDE_BLOCKS, RING_SEC, SongAccumulator
+
+    acc = SongAccumulator(SR)
+    block = SR // 10
+    sig = _feat_zaag(dur=14.0)
+    seen = {}
+    for i, start in enumerate(range(0, sig.size, block)):
+        acc.feed(sig[start : start + block], block_idx=i)
+        for k, v in acc.take_feature_flags().items():
+            seen[k] = v
+    assert seen, "no flags detected"
+    # with a full ring (ring_blocks = RING_SEC*10), detection runs every stride-th block
+    # (blocks_fed % stride == 0, block_idx = blocks_fed - 1) and the flags land on the
+    # window-center block k = idx - ring_blocks//2
+    full_ring_blocks = int(round(RING_SEC * SR / block))
+    full = {k: v for k, v in seen.items() if k >= full_ring_blocks // 2 + FEATURE_STRIDE_BLOCKS}
+    assert full, "no detections with a full ring"
+    for k in full:
+        assert (k + full_ring_blocks // 2 + 1) % FEATURE_STRIDE_BLOCKS == 0, f"block {k} not a stride/center"
+    ks = sorted(full)
+    diffs = {b - a for a, b in zip(ks, ks[1:])}
+    assert diffs == {FEATURE_STRIDE_BLOCKS}
+
+
+def test_d569_reset_clears_feature_flags():
+    """D-569: reset (track change) clears the accumulated feature flags."""
+    from daemon.analysis import SongAccumulator
+
+    acc = SongAccumulator(SR)
+    block = SR // 10
+    sig = _feat_zaag(dur=12.0)
+    for i, start in enumerate(range(0, sig.size, block)):
+        acc.feed(sig[start : start + block], block_idx=i)
+    assert acc.take_feature_flags() or acc._feature_flags
+    acc.reset()
+    assert acc._feature_flags == {}
+    assert acc.take_feature_flags() == {}
+
+
+def test_d569_build_payload_carries_feature_flags():
+    """D-569: the heartbeat transports (block_index, [flags]) pairs as evaluated values only."""
+
+    class _Cfg:
+        listener_port = 9753
+
+    class _Control:
+        def get_state(self):
+            return {"playing": True, "title": "t", "artist": "a", "position_ms": 100}
+
+    payload = build_payload(
+        _Cfg(), _Control(), None, "running", False,
+        feature_flags=[[5, ["zaag", "triplet_kick"]], [12, ["metal_wall"]]],
+    )
+    assert payload["feature_flags"] == [[5, ["zaag", "triplet_kick"]], [12, ["metal_wall"]]]
+    # no flags -> no field (downward compatible with old backends)
+    payload = build_payload(_Cfg(), _Control(), None, "running", False)
+    assert "feature_flags" not in payload
+    # still no PCM/spectral field at all
+    assert not any(k in payload for k in ("pcm", "spectrum", "chroma", "samples"))
