@@ -498,6 +498,19 @@ def main() -> int:
         def text_of(testid: str) -> str:
             return has(testid).text
 
+        def wait_js(script: str, timeout: float = 12.0):
+            # poll a JS expression until it returns a truthy value - used where the read
+            # depends on an async query (e.g. the waveforms keys/energies maps that feed the
+            # dialog badges); a single immediate read flakes under CI load
+            deadline = time.time() + timeout
+            while True:
+                val = driver.execute_script(script)
+                if val:
+                    return val
+                if time.time() >= deadline:
+                    return val
+                time.sleep(0.2)
+
         # --- public home (ANF-050..053) ---
         driver.get(BACKEND_URL)  # pristine state, full reload required
         has("public-home")  # wait for public-home instead of fixed sleep
@@ -1154,7 +1167,7 @@ def main() -> int:
             set_daemon_playback(True, 1000)
             set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
             driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
-            has("current-song")  # wait for current-song instead of fixed sleep
+            has("current-song", timeout=20.0)  # wait for current-song instead of fixed sleep (longer under CI load)
             if to_monitoring:
                 has("nav-admin").click()
                 time.sleep(0.8)
@@ -1197,10 +1210,23 @@ def main() -> int:
                 "return {chartX: cr.x, chartW: cr.width, chartH: cr.height, ticks};"
             )
 
+        def _chart_ticks_loaded(timeout: float = 12.0):
+            # the chart element renders before the /api/public/stats/charts fetch resolves;
+            # poll until at least one tick label exists (an immediate read flakes under CI load)
+            deadline = time.time() + timeout
+            while True:
+                data = _chart_ticks()
+                if data and data["ticks"]:
+                    return data
+                if time.time() >= deadline:
+                    return data
+                time.sleep(0.25)
+
         def c_chart_plays_readable():
             # B6: horizontal layout; every song title renders as a full, in-bounds tick label
-            data = _chart_ticks()
+            data = _chart_ticks_loaded()  # wait until the stats fetch resolved (ticks non-empty)
             assert data, "chart-public-plays not rendered"
+            assert data["ticks"], "plays chart has no tick labels (stats fetch not resolved)"
             tick_texts = [t["txt"] for t in data["ticks"]]
             # B1: category labels are "#{position} {title}"
             assert "#1 Testlied" in tick_texts and "#2 Adminsong" in tick_texts, f"plays chart tick labels: {tick_texts}"
@@ -1276,9 +1302,10 @@ def main() -> int:
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"):
                 time.sleep(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"), "chart-public-plays not found"
-            time.sleep(0.6)
             # desktop 1280px: two columns side by side, renamed headings
-            geo = driver.execute_script(
+            # poll until the stats fetch resolved (at least one plays tick label) - an
+            # immediate read flakes under CI load
+            geo_script = (
                 "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
                 "const q = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
                 "const pr = p.getBoundingClientRect(); const qr = q.getBoundingClientRect();"
@@ -1288,6 +1315,14 @@ def main() -> int:
                 "return {pTop: pr.top, qTop: qr.top, pLeft: pr.left, qLeft: qr.left, pW: pr.width, qW: qr.width,"
                 " ph, qh, pTicks, qTicks};"
             )
+            geo = None
+            deadline = time.time() + 12
+            while time.time() < deadline:
+                geo = driver.execute_script(geo_script)
+                if geo and geo.get("pTicks"):
+                    break
+                time.sleep(0.25)
+            assert geo and geo.get("pTicks"), "plays chart ticks not loaded (stats fetch unresolved)"
             assert geo["ph"] == "Plays je Song" and geo["qh"] == "Partial-Plays je Song", f"D-445 headings: {geo['ph']!r} / {geo['qh']!r}"
             assert abs(geo["pTop"] - geo["qTop"]) < 3 and geo["qLeft"] > geo["pLeft"] + 50, f"D-445: side by side at 1280px: {geo}"
             # D-464: from md the plays plot area is 15% wider than the partial plot area
@@ -4540,7 +4575,7 @@ def main() -> int:
                     # dialog: key badge in the waveform area before the BPM badge
                     driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
                     has("song-detail-dialog")  # wait for song-detail-dialog instead of fixed sleep
-                    dbadge = driver.execute_script(
+                    dbadge = wait_js(
                         "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
                         "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-key']\") : null;"
                         "return el ? {text: el.textContent, title: el.getAttribute('title'), display: getComputedStyle(el).display} : null;"
@@ -4606,7 +4641,7 @@ def main() -> int:
                     # dialog of t3 shows 11A as well (all viewports)
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-3']").click()
                     has("song-detail-dialog")  # wait for song-detail-dialog instead of fixed sleep
-                    dbadge = driver.execute_script(
+                    dbadge = wait_js(
                         "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
                         "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-key']\") : null;"
                         "return el ? el.textContent : null;"
