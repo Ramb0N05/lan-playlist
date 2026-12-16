@@ -316,6 +316,12 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     }
                 if delta is not None and isinstance(feature_flags, list) and feature_flags:
                     delta["feature_flags"] = feature_flags  # D-570: keep the flags in the delta
+            # D-573: every blocks delta also carries the live energy score recomputed by
+            # merge_samples/_apply_metrics (D-549), so the frontend updates waveform_energy
+            # during the play without a reload or song change
+            if delta is not None:
+                wf_energy_row = waveform_recording.get_recording(s, wf_event_id, wf_track)
+                delta["energy"] = wf_energy_row.energy_score if wf_energy_row is not None else None
             if song_changed or not new_playback.get("playing"):
                 prev_song = None
                 if prev_playback.get("title"):

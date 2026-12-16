@@ -114,6 +114,9 @@ export function useStatusStream(enabled: boolean) {
         const patch: CurrentPatch = { waveform_live: live, waveform_blocks_collected: d.blocks_collected };
         if (flagEntries.length > 0) patch.waveform_flags = flags;
         if (d.bpm !== undefined && d.bpm !== null) patch.waveform_bpm = d.bpm;
+        // D-573: the blocks delta also carries the live energy score (recomputed by the
+        // backend after every merge_samples); a missing field changes nothing (backwards compatible)
+        if (d.energy !== undefined) patch.waveform_energy = d.energy ?? null;
         if (d.track_key !== undefined && d.track_key !== null && d.track_mode !== undefined && d.track_mode !== null) {
           patch.waveform_key = { key: d.track_key, mode: d.track_mode };
         }

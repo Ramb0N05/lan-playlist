@@ -509,3 +509,53 @@ def test_d571_apply_metrics_uses_row_flags(db, event, song):
     e_boosted = wr.compute_track_metrics(fixture, bpm=160.0, feature_flags={i: ["zaag"] for i in fixture})["energy_score"]
     assert e_boosted > e_pure  # boost applied via the persisted flags
     assert row.energy_score == e_boosted
+
+
+def test_d573_sse_blocks_delta_carries_live_energy(db, event, song, monkeypatch):
+    """D-573: the SSE "blocks" delta built by the heartbeat carries the live energy score
+    recomputed after every merge_samples (D-549), so the frontend updates waveform_energy
+    during the play without a reload; a louder second merge moves the delta value too."""
+    from types import SimpleNamespace
+
+    from app.models import PlaybackDevice
+    from app.routes import device as device_routes
+    from app.services import live as live_hub
+    from app.services.playback import hash_token
+
+    monkeypatch.setattr("app.routes.device.get_settings", lambda: SimpleNamespace(waveform_source="daemon"))
+    device = PlaybackDevice(
+        name="pc", device_token_hash=hash_token("tok"), last_seen=to_iso(datetime.now(timezone.utc)),
+        spotify_process_status="running", last_report_json=None, restart_on_exit=1,
+        listener_address="192.168.1.5:9753", created_at=to_iso(datetime.now(timezone.utc)),
+    )
+    db.add(device)
+    db.commit()
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+
+    def beat(position_ms, samples):
+        return {
+            "spotify_process_status": "running",
+            "playback": {"playing": True, "title": "Metrik", "artist": "Künstler", "position_ms": position_ms},
+            "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}],
+            "default_device": "d1",
+            "waveform_samples": samples,
+        }
+
+    device_routes.heartbeat(beat(3000, _blocks([0.5] * 10)), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    assert row is not None and row.energy_score is not None
+    blocks_events = [d for e, d in events if e == "blocks"]
+    assert blocks_events, "D-573: SSE blocks delta must be published during the play"
+    assert blocks_events[-1]["energy"] == row.energy_score, "delta energy == live row energy (D-549)"
+    first_energy = blocks_events[-1]["energy"]
+    # a louder second merge recomputes the live energy and the delta follows
+    device_routes.heartbeat(beat(6000, _blocks([0.9] * 10, start=10)), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    blocks_events = [d for e, d in events if e == "blocks"]
+    assert blocks_events[-1]["energy"] == row.energy_score
+    assert blocks_events[-1]["energy"] > first_energy, "louder blocks -> higher live energy in the delta"
+    device_routes._wf_sessions.clear()
