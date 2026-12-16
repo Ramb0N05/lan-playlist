@@ -4957,8 +4957,10 @@ def main() -> int:
                     "const ch = probe.getBoundingClientRect().width; probe.remove();"
                     "const r = (el) => { const b = el.getBoundingClientRect(); return {left: b.left, right: b.right, width: b.width, cx: b.left + b.width / 2}; };"
                     "const kt = key.firstElementChild.getBoundingClientRect();"
+                    "const kcs = getComputedStyle(key);"
                     "return {ch: ch, key: r(key), bpm: r(bpm), keyTextCx: kt.left + kt.width / 2,"
-                    " rowDisp: getComputedStyle(key.parentElement).display};"
+                    " rowDisp: getComputedStyle(key.parentElement).display,"
+                    " keyCls: key.className, keyStyle: key.getAttribute('style'), keyMinW: kcs.minWidth, keyW: kcs.width};"
                 )
 
             def c_d542_waveform_design():

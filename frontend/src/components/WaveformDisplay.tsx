@@ -168,7 +168,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
             <span
               data-testid={keyTestId}
               className={`min-w-0 text-center text-xs font-semibold ${visCls}`}
-              style={{ color: camelotColor(tonality), width: `${WAVEFORM_KEY_SLOT_CH}ch` }}
+              style={{ color: camelotColor(tonality), width: `${WAVEFORM_KEY_SLOT_CH}ch`, minWidth: 0, flex: "none" }}
               title={tonalityTitle(tonality)}
             >
               <span className={pulse ? "waveform-badge-pulse" : undefined}>{camelotCode(tonality)}</span>
@@ -176,7 +176,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           )}
           {bpm != null && (
             // D-542: fixed 7-char column ("200 BPM" max)
-            <span data-testid={bpmTestId} className={`min-w-0 text-xs font-semibold text-neutral-400 ${visCls}`} style={{ width: `${WAVEFORM_BPM_SLOT_CH}ch` }}>
+            <span data-testid={bpmTestId} className={`min-w-0 text-xs font-semibold text-neutral-400 ${visCls}`} style={{ width: `${WAVEFORM_BPM_SLOT_CH}ch`, minWidth: 0, flex: "none" }}>
               <span className={pulse ? "waveform-badge-pulse" : undefined}>{Math.round(bpm)} BPM</span>
             </span>
           )}
