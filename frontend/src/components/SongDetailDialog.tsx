@@ -74,7 +74,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   const waveformMode = statusData?.waveform_source ?? "daemon"; // D-490 default
   const waveforms = useWaveforms(song.spotify_track_id ? [song.spotify_track_id] : [], waveformMode !== "off");
   const wf = song.spotify_track_id
-    ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null)
+    ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null, waveforms.data?.flags)
     : null;
   // D-565: shared playhead hook - same rAF animation as the queue cards (useSmoothProgress inside)
   const { progressMs, percent: playheadPercentValue } = usePlayhead(statusData?.current ?? null);
@@ -162,6 +162,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 keyTestId="song-detail-waveform-key"
                 bpmTestId="song-detail-waveform-bpm"
                 energyTestId="song-detail-waveform-energy"
+                featureFlags={wf?.flags ?? null}
               />
               {/* D-536: complete marker in the badge style of the key/BPM badges, top left of
                   the waveform area; only at coverage == 1.0 (daemon mode) */}

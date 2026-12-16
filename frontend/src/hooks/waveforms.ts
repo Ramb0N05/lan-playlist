@@ -22,12 +22,12 @@ type RawWaveValue = number | WavePair | null;
 
 export function useWaveforms(ids: (string | null | undefined)[], enabled = true) {
   const unique = Array.from(new Set(ids.filter((x): x is string => !!x))).sort();
-  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null>; keys: Record<string, Tonality | null>; completes: Record<string, boolean>; energies: Record<string, number | null> }>({
+  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null>; keys: Record<string, Tonality | null>; completes: Record<string, boolean>; energies: Record<string, number | null>; flags: Record<string, Record<string, string[]> | null> }>({
     queryKey: ["waveforms", ...unique],
     queryFn: async () => {
-      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null>; complete?: Record<string, boolean>; energies?: Record<string, number | null> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
-      // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode); D-536: completes map (daemon mode only); D-549: energies map (daemon mode only)
-      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {}, completes: res.complete ?? {}, energies: res.energies ?? {} };
+      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null>; complete?: Record<string, boolean>; energies?: Record<string, number | null>; flags?: Record<string, Record<string, string[]> | null> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
+      // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode); D-536: completes map (daemon mode only); D-549: energies map (daemon mode only); D-572: flags map (per-block feature flags per track, null = no flag data, daemon mode only)
+      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {}, completes: res.complete ?? {}, energies: res.energies ?? {}, flags: res.flags ?? {} };
     },
     staleTime: WAVEFORM_STALE_TIME_MS,
     enabled: enabled && unique.length > 0,
@@ -56,6 +56,7 @@ export function normalizeWaveValues(values: RawWaveValue[]): (WavePair | null)[]
 export interface CardWaveform {
   values: (WavePair | null)[] | null; // sparse 100 ms blocks (daemon) / 300 api buckets; null = no data (renders nothing, D-485)
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) in daemon mode (fixed bar positions); undefined in api mode (grid = 300 buckets)
+  flags?: Record<string, string[]> | null; // D-572: per-block feature flags (daemon mode; live override for the current song, else the waveforms endpoint's flags map; null = no flag data)
 }
 
 // D-470/D-473/D-504: pick the waveform of one song card per the configured source mode
@@ -68,6 +69,7 @@ export function cardWaveform(
   durationMs: number,
   waveforms: Record<string, RawWaveValue[]> | undefined,
   current: PublicStatus["current"],
+  flagsMap?: Record<string, Record<string, string[]> | null>,
 ): CardWaveform | null {
   if (mode === "off") return null;
   if (mode === "daemon") {
@@ -79,22 +81,26 @@ export function cardWaveform(
     // status poll / SSE blocks deltas
     const isCurrent = !!current && current.spotify_track_id === trackId;
     const live = isCurrent ? current.waveform_live : undefined;
+    // D-572: live feature flags of the current song override the stored flags map while recording
+    const liveFlags = isCurrent ? (current.waveform_flags ?? null) : null;
     // D-522: while a recording of the current song is ACTIVE (status "growing"), the live
     // override wins even when still empty - a fresh recording of an invalidated song must
     // not fall back to the stored old wave (the backend drops it at recording start)
     const recordingActive = isCurrent && (current.waveform_recording_status === "growing" || (live != null && Object.keys(live).length > 0));
     if (recordingActive) {
       const keys = Object.keys(live ?? {});
-      if (keys.length === 0) return { values: null, totalBlocks };
+      const flags = liveFlags ?? flagsMap?.[trackId] ?? null;
+      if (keys.length === 0) return { values: null, totalBlocks, flags };
       const idxs = keys.map(Number).sort((a, b) => a - b);
       const sparse: RawWaveValue[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
       for (const k of idxs) sparse[k] = (live as Record<string, RawWaveValue>)[String(k)];
-      return { values: normalizeWaveValues(sparse), totalBlocks };
+      return { values: normalizeWaveValues(sparse), totalBlocks, flags };
     }
     // complete/partial recordings come via the batched waveforms endpoint (100 ms stereo blocks)
     const rec = waveforms?.[trackId];
-    if (rec && rec.length) return { values: normalizeWaveValues(rec), totalBlocks };
-    return { values: null, totalBlocks };
+    const flags = flagsMap?.[trackId] ?? null;
+    if (rec && rec.length) return { values: normalizeWaveValues(rec), totalBlocks, flags };
+    return { values: null, totalBlocks, flags };
   }
   // api mode: unchanged D-453 path (300 buckets 0..255, upmixed to both halves, no bucketing)
   const api = waveforms?.[trackId] ?? null;

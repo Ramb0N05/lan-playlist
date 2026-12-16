@@ -435,6 +435,16 @@ def main() -> int:
     if _ph.returncode != 0:
         print(_ph.stderr.strip())
         raise SystemExit("playhead_unit_check failed")
+    # D-572: feature-group unit check (majority exactly 50% -> priority, merge gap == shorter
+    # length -> no merge, transitive merge, icon >= 24 px / height-3 / centered on y=50)
+    _ff = subprocess.run(
+        ["node", str(Path(__file__).parent / "feature_flags_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_ff.stdout.strip())
+    if _ff.returncode != 0:
+        print(_ff.stderr.strip())
+        raise SystemExit("feature_flags_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})

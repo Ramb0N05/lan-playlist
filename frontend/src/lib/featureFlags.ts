@@ -1,0 +1,171 @@
+// D-572 (F5): song-feature flag groups for the waveform visualization. Pure logic, node-testable
+// like lib/progress.ts. Input: the per-block flags of one track ({ "<blockIdx>": [flags] } | null,
+// null = no flag data -> no groups) plus the columns of computeWaveformLayout (device pixels).
+//
+// Group formation: a group is a MAXIMAL run of directly adjacent blocks with at least one flag.
+// Winner flag per group, first hit wins:
+//   1. a flag carried by MORE than 50% of the group's blocks (strict majority over the span
+//      end-start+1; a block with several flags counts for each) wins - checked in priority order;
+//   2. else the flags with the highest block count in the group; ties broken by the fixed
+//      priority ZAAG -> TRIPLET_KICK -> REVERSE_BASS -> METAL_WALL.
+// Merging: two adjacent groups merge when the number of separating (gap) blocks is STRICTLY
+// smaller than the block count of the shorter group (gap < min(lenA, lenB), len = span length);
+// left-to-right iteration, a merged group counts with its total span (first..last block, gaps
+// included) for further comparisons - transitive until no merge applies.
+
+export const FEATURE_FLAGS = ["zaag", "triplet_kick", "reverse_bass", "metal_wall"] as const;
+export type FeatureFlag = (typeof FEATURE_FLAGS)[number];
+
+// fixed winner priority (D-572): ZAAG -> TRIPLET_KICK -> REVERSE_BASS -> METAL_WALL
+export const FEATURE_FLAG_PRIORITY: readonly FeatureFlag[] = FEATURE_FLAGS;
+
+// winner tint colors (D-572): zaag red, metal_wall orange, triplet_kick purple, reverse_bass blue
+export const FEATURE_COLORS: Record<FeatureFlag, string> = {
+  zaag: "#ef4444",
+  triplet_kick: "#a855f7",
+  reverse_bass: "#3b82f6",
+  metal_wall: "#f97316",
+};
+
+// dezent tint: the bar keeps its original color, the winner color is mixed in at this share
+export const FEATURE_TINT_MIX_PCT = 20; // color-mix(in srgb, <winner> 20%, currentColor)
+
+// an SVG icon is rendered per (merged) group only when its total width reaches this many
+// DEVICE pixels; the icon is square, side = min(group width px, block-area height px - 3)
+export const GROUP_ICON_MIN_PX = 24;
+export const GROUP_ICON_HEIGHT_MARGIN_PX = 3;
+
+export type FlagMap = Record<string, readonly string[]>;
+
+export interface FeatureGroup {
+  start: number; // first block index of the span (inclusive)
+  end: number; // last block index of the span (inclusive, gap blocks included after merging)
+  winner: FeatureFlag;
+}
+
+function isFlag(f: string): f is FeatureFlag {
+  return (FEATURE_FLAGS as readonly string[]).includes(f);
+}
+
+// winner of one group span: strict majority first (priority order), else max count (priority tiebreak)
+export function groupWinner(blockFlags: Map<number, Set<FeatureFlag>>, start: number, end: number): FeatureFlag {
+  const span = end - start + 1;
+  const countOf = (f: FeatureFlag) => {
+    let c = 0;
+    for (let b = start; b <= end; b++) if (blockFlags.get(b)?.has(f)) c++;
+    return c;
+  };
+  for (const f of FEATURE_FLAG_PRIORITY) {
+    if (countOf(f) > span / 2) return f; // step 1: >50% wins, first hit in priority order
+  }
+  let best: FeatureFlag = FEATURE_FLAG_PRIORITY[0];
+  let bestCount = -1;
+  for (const f of FEATURE_FLAG_PRIORITY) {
+    const c = countOf(f);
+    if (c > bestCount) {
+      best = f;
+      bestCount = c;
+    }
+  }
+  return best; // step 2: highest count, ties resolved by priority order
+}
+
+// build the (merged) feature groups of one track; null/empty flags -> []
+export function buildFeatureGroups(flags: FlagMap | null | undefined): FeatureGroup[] {
+  if (!flags) return [];
+  const blockFlags = new Map<number, Set<FeatureFlag>>();
+  for (const [k, v] of Object.entries(flags)) {
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || !Array.isArray(v)) continue;
+    const set = new Set<FeatureFlag>();
+    for (const f of v) if (isFlag(f)) set.add(f);
+    if (set.size > 0) blockFlags.set(idx, set);
+  }
+  if (blockFlags.size === 0) return [];
+  // maximal runs of adjacent flag blocks
+  const sorted = [...blockFlags.keys()].sort((a, b) => a - b);
+  const raw: { start: number; end: number }[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (const b of sorted.slice(1)) {
+    if (b === prev + 1) {
+      prev = b;
+    } else {
+      raw.push({ start, end: prev });
+      start = b;
+      prev = b;
+    }
+  }
+  raw.push({ start, end: prev });
+  // left-to-right transitive merging: gap < min(lenA, lenB), len = span length (gaps included)
+  const merged: { start: number; end: number }[] = [];
+  for (const g of raw) {
+    const last = merged[merged.length - 1];
+    if (last) {
+      const gap = g.start - last.end - 1;
+      const lenA = last.end - last.start + 1;
+      const lenB = g.end - g.start + 1;
+      if (gap < Math.min(lenA, lenB)) {
+        last.end = g.end; // merge; the merged group counts with its total span from now on
+        continue;
+      }
+    }
+    merged.push({ start: g.start, end: g.end });
+  }
+  return merged.map((g) => ({ start: g.start, end: g.end, winner: groupWinner(blockFlags, g.start, g.end) }));
+}
+
+// tint color (CSS) of a column/block covered by a group, else null (original bar color)
+export function tintForBlock(groups: readonly FeatureGroup[], block: number): FeatureFlag | null {
+  for (const g of groups) {
+    if (block >= g.start && block <= g.end) return g.winner;
+  }
+  return null;
+}
+
+export function tintColor(winner: FeatureFlag): string {
+  return `color-mix(in srgb, ${FEATURE_COLORS[winner]} ${FEATURE_TINT_MIX_PCT}%, currentColor)`;
+}
+
+// geometry of one group's icon in viewBox units. columns come from computeWaveformLayout
+// (x/width in device px = viewBox x units, the svg viewBox is "0 0 W_dev 100"); heightDevPx is
+// the rendered svg height in device px (100 viewBox units map to heightDevPx px).
+export interface GroupIconGeometry {
+  group: FeatureGroup;
+  x: number; // viewBox x of the icon's top-left corner
+  y: number; // viewBox y of the icon's top-left corner (icon center sits exactly on y = 50)
+  size: number; // icon side length in viewBox units (square)
+  widthPx: number; // total group width in device px
+}
+
+export function computeGroupIconGeometries(
+  groups: readonly FeatureGroup[],
+  columns: readonly { x: number; width: number; blockStart: number; blockEnd: number }[],
+  heightDevPx: number,
+): GroupIconGeometry[] {
+  const out: GroupIconGeometry[] = [];
+  for (const g of groups) {
+    // pixel span of the group: first column overlapping [start, end] .. last one
+    let x0: number | null = null;
+    let x1 = 0;
+    for (const c of columns) {
+      if (c.blockEnd <= g.start || c.blockStart > g.end) continue;
+      if (x0 === null) x0 = c.x;
+      x1 = Math.max(x1, c.x + c.width);
+    }
+    if (x0 === null) continue;
+    const widthPx = x1 - x0;
+    if (widthPx < GROUP_ICON_MIN_PX) continue; // no icon below 24 device px total width
+    const h = Math.max(1, Math.floor(heightDevPx) || 100);
+    const sizePx = Math.min(widthPx, h - GROUP_ICON_HEIGHT_MARGIN_PX);
+    const size = (sizePx * 100) / h; // viewBox units (100 units = h device px)
+    out.push({
+      group: g,
+      x: (x0 + x1) / 2 - size / 2, // horizontally centered in the group
+      y: 50 - size / 2, // vertically centered exactly on the midline y = 50
+      size,
+      widthPx,
+    });
+  }
+  return out;
+}
