@@ -182,12 +182,17 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
 
         wf_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
         if isinstance(hb_final_analysis, dict) and wf_event is not None and prev_playback.get("title"):
-            # D-524: the daemon's final values land on the PREVIOUS song's recording row
+            # D-524/D-535: the daemon's final values land on the PREVIOUS song's recording row;
+            # the per-mode lifecycle (initial stores, partial_refetch ignores, full_revalidation
+            # compares against the pre-play baseline snapshot) decides what happens to them
             prev_matched = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
             if prev_matched is not None:
-                waveform_recording.set_analysis(
-                    db, wf_event.id, prev_matched.spotify_track_id,
-                    hb_final_analysis.get("track_key"), hb_final_analysis.get("track_mode"), hb_final_analysis.get("bpm"),
+                prev_sess = _wf_sessions.get((wf_event.id, prev_matched.spotify_track_id))
+                prev_row = waveform_recording.get_recording(db, wf_event.id, prev_matched.spotify_track_id)
+                prev_mode = prev_sess.get("mode") if prev_sess is not None else waveform_recording.recording_mode(prev_row)
+                baseline = prev_sess.get("baseline") if prev_sess is not None else None
+                waveform_recording.apply_final_analysis(
+                    db, wf_event.id, prev_matched.spotify_track_id, hb_final_analysis, prev_mode, baseline,
                 )
         wf_song = None
         if wf_event is not None and new_playback.get("title"):
@@ -222,6 +227,9 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 # D-503: "frontier" tracks the highest block index delivered in THIS
                 # play + 1 - the position floor of the status endpoint is derived from
                 # it, not from the length of the whole stored row
+                # D-535: "baseline" snapshots track_key/track_mode/bpm at session opening -
+                # the pre-play values the full_revalidation play-end comparison runs against
+                # (live values overwrite the row during the play)
                 _wf_sessions[(wf_event.id, wf_track)] = {
                     "mode": wf_mode,
                     "existing": waveform_recording.block_indices(wf_row),
@@ -229,12 +237,18 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                     "levels": {},
                     "samples": [],
                     "frontier": 0,
+                    "baseline": {
+                        "track_key": wf_row.track_key if wf_row is not None else None,
+                        "track_mode": wf_row.track_mode if wf_row is not None else None,
+                        "bpm": wf_row.bpm if wf_row is not None else None,
+                    },
                 }
             elif new_playback.get("playing") and (wf_event.id, wf_track) not in _wf_sessions:
                 # D-531: backend restart (or any lost session) mid-play - the first beat
                 # of the still-running play rebuilds the session from the row state, so
                 # frontier/blocks_collected, the SSE blocks delta, play counting and the
-                # A3 silence/noise evaluation keep working for the rest of the play
+                # A3 silence/noise evaluation keep working for the rest of the play;
+                # D-535: the baseline snapshot is rebuilt from the row state as well
                 _wf_sessions[(wf_event.id, wf_track)] = {
                     "mode": wf_mode,
                     "existing": waveform_recording.block_indices(wf_row),
@@ -242,6 +256,11 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                     "levels": {},
                     "samples": [],
                     "frontier": 0,
+                    "baseline": {
+                        "track_key": wf_row.track_key if wf_row is not None else None,
+                        "track_mode": wf_row.track_mode if wf_row is not None else None,
+                        "bpm": wf_row.bpm if wf_row is not None else None,
+                    },
                 }
             if isinstance(waveform_samples, list) and waveform_samples:
                 sess = _wf_sessions.get((wf_event.id, wf_track))
@@ -263,17 +282,28 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 if sess is not None:
                     wf_delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
             if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
-                # D-519: store the daemon-reported evaluated values on the recording row
-                # and publish them with the blocks delta so the frontend updates live
-                waveform_recording.set_analysis(db, wf_event.id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
                 sess = _wf_sessions.get((wf_event.id, wf_track))
-                wf_delta = {
-                    "samples": waveform_samples if isinstance(waveform_samples, list) else [],
-                    "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
-                    "track_key": hb_track_key,
-                    "track_mode": hb_track_mode,
-                    "bpm": hb_bpm,
-                }
+                sess_mode = sess.get("mode") if sess is not None else wf_mode
+                if sess_mode == "partial_refetch":
+                    # D-535: a partial_refetch (or gap refetch) play must change NEITHER
+                    # the stored tonality/BPM NOR the published SSE delta - the display
+                    # keeps the stored values; only the blocks delta (samples) goes out
+                    if wf_delta is None:
+                        wf_delta = {
+                            "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                            "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                        }
+                else:
+                    # D-519: store the daemon-reported evaluated values on the recording row
+                    # and publish them with the blocks delta so the frontend updates live
+                    waveform_recording.set_analysis(db, wf_event.id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
+                    wf_delta = {
+                        "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                        "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                        "track_key": hb_track_key,
+                        "track_mode": hb_track_mode,
+                        "bpm": hb_bpm,
+                    }
             if song_changed or not new_playback.get("playing"):
                 prev_song = None
                 if prev_playback.get("title"):

@@ -343,6 +343,7 @@ class TrackWaveformRecording(Base):
     bpm: Mapped[float | None] = mapped_column(REAL, nullable=True)  # D-499/D-519: tempo of the recording, daemon-reported (None until estimable)
     track_key: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported key 0..11 (C=0), None until estimable
     track_mode: Mapped[int | None] = mapped_column(Integer, nullable=True)  # D-519: daemon-reported mode (1=major, 0=minor)
+    analysis_history: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # D-535: measurement history {"blocks": {"<idx>": [[l,r],...]}, "bpm": [..]} for mean/median merging
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
 

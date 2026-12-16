@@ -125,6 +125,9 @@ def _migrate(engine) -> None:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN track_key INTEGER"))
         if "track_mode" not in twr_cols:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN track_mode INTEGER"))
+        # D-535: measurement history for mean/median merging of revalidated blocks and BPM
+        if "analysis_history" not in twr_cols:
+            conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN analysis_history TEXT NOT NULL DEFAULT '{}'"))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

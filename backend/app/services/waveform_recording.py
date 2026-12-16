@@ -6,9 +6,9 @@ the loopback stream (D-484) and transports (since the last waveform_ack) pairs
 progress_ms on the daemon, so seeks land in the right block. Merge rules:
 double-sends deduplicate (same block_index keeps its first value - a seek backwards
 never overwrites existing values), the row is event-scoped (PK event_id +
-spotify_track_id) and finalized on track change/stop to "complete" when the
-collected blocks cover the full duration (len(blocks) * block_ms >= duration_ms),
-else "partial".
+spotify_track_id) and finalized on track change/stop to "complete" only when every
+expected raster index 0..ceil(duration_ms/block_ms)-1 is stored (D-534: 100%
+coverage, not a block count), else "partial".
 
 Legacy rows (D-484 migration: block_ms = 1000, one mono float per second) are
 upsampled on read - every value is repeated 10x and upmixed to [v, v] - so all
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import statistics
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -47,6 +48,14 @@ NOISE_MEAN_LEVEL = 0.03  # ...and the mean level at/above which flat = noise
 # from the stored value marks the revalidation as pending
 BLOCK_DEVIATION_THRESHOLD = 0.25
 
+# D-534: "complete" requires 100% coverage of the expected 100 ms block raster
+# (indices 0..ceil(duration_ms/block_ms)-1); 0.98 is only the guarantee threshold
+# below which a thrice-played song still gets a full re-record instead of a gap refetch
+GAP_REFETCH_MIN_COVERAGE = 0.98
+# D-535: a full_revalidation play whose end-of-play BPM deviates more than this
+# (absolute) from the pre-play baseline marks the revalidation pending
+BPM_REVALIDATION_THRESHOLD = 3.0
+
 # D-519 (aendert D-499/D-505/D-511): BPM and tonality are NO LONGER estimated in the
 # backend from the RMS blocks - the daemon evaluates them from the PCM (numpy, chroma
 # vs Krumhansl-Schmuckler profiles + onset-autocorrelation BPM, daemon/analysis.py)
@@ -60,6 +69,42 @@ def _now() -> datetime:
 
 def get_recording(db: Session, event_id: int, track_id: str) -> TrackWaveformRecording | None:
     return db.get(TrackWaveformRecording, (event_id, track_id))
+
+
+def expected_block_count(duration_ms: int | None, block_ms: int = BLOCK_MS) -> int:
+    """D-534: number of block indices the raster expects - ceil(duration_ms/block_ms),
+    indices 0..expected-1. duration_ms <= 0 means no expectation (never complete)."""
+    if duration_ms is None or int(duration_ms) <= 0:
+        return 0
+    grid = int(block_ms) if block_ms and int(block_ms) > 0 else BLOCK_MS
+    return -(-int(duration_ms) // grid)  # ceil
+
+
+def _stored_in_raster(row: TrackWaveformRecording, blocks: dict[int, list[float]] | None = None) -> int:
+    """D-534: stored block indices inside the expected raster [0, expected)."""
+    grid = row.block_ms or BLOCK_MS
+    expected = expected_block_count(row.duration_ms, grid)
+    if expected <= 0:
+        return 0
+    have = _load_blocks(row) if blocks is None else blocks
+    return sum(1 for i in have if 0 <= i < expected)
+
+
+def coverage_of(row: TrackWaveformRecording | None) -> float:
+    """D-534: share of the expected raster actually stored (0..1); 1.0 = complete."""
+    if row is None:
+        return 0.0
+    grid = row.block_ms or BLOCK_MS
+    expected = expected_block_count(row.duration_ms, grid)
+    if expected <= 0:
+        return 0.0
+    return _stored_in_raster(row) / expected
+
+
+def is_complete(row: TrackWaveformRecording | None) -> bool:
+    """D-534: complete exactly at 100% raster coverage (duration known and every
+    expected index present); blocks above the raster are irrelevant."""
+    return row is not None and coverage_of(row) >= 1.0
 
 
 def _load_blocks(row: TrackWaveformRecording) -> dict[int, list[float]]:
@@ -93,6 +138,59 @@ def _load_blocks(row: TrackWaveformRecording) -> dict[int, list[float]]:
 def _save_blocks(row: TrackWaveformRecording, blocks: dict[int, list[float]], now: datetime) -> None:
     row.seconds = json.dumps({str(k): blocks[k] for k in sorted(blocks)}, separators=(",", ":"))
     row.updated_at = to_iso(now)
+
+
+def _load_history(row: TrackWaveformRecording) -> dict:
+    """D-535: measurement history {"blocks": {"<idx>": [[l, r], ...]}, "bpm": [..]}."""
+    try:
+        raw = json.loads(row.analysis_history or "{}")
+    except Exception:
+        return {"blocks": {}, "bpm": []}
+    if not isinstance(raw, dict):
+        return {"blocks": {}, "bpm": []}
+    blocks = raw.get("blocks") if isinstance(raw.get("blocks"), dict) else {}
+    bpm = raw.get("bpm") if isinstance(raw.get("bpm"), list) else []
+    return {"blocks": {str(k): v for k, v in blocks.items()}, "bpm": [float(v) for v in bpm]}
+
+
+def _save_history(row: TrackWaveformRecording, hist: dict, now: datetime) -> None:
+    row.analysis_history = json.dumps(hist, separators=(",", ":"))
+    row.updated_at = to_iso(now)
+
+
+def clear_history(row: TrackWaveformRecording, now: datetime) -> None:
+    """D-535: drop the measurement history (row complete, rerecord reset, discard)."""
+    if row.analysis_history and row.analysis_history != "{}":
+        row.analysis_history = "{}"
+        row.updated_at = to_iso(now)
+
+
+def _merge_history_measurement(row: TrackWaveformRecording, hist: dict, kind: str, value, now: datetime):
+    """D-535: append one measurement to the history and return the merged value -
+    2 measurements -> mean of old+new, 3 or more -> median over all measurements."""
+    if kind == "bpm":
+        vals = hist["bpm"]
+        vals.append(float(value))
+        merged = sum(vals) / len(vals) if len(vals) == 2 else float(statistics.median(vals))
+    else:
+        idx = str(int(kind))
+        vals = hist["blocks"].setdefault(idx, [])
+        pair = [float(value[0]), float(value[1])]
+        vals.append(pair)
+        if len(vals) == 2:
+            merged = [(vals[0][0] + vals[1][0]) / 2.0, (vals[0][1] + vals[1][1]) / 2.0]
+        else:
+            merged = [float(statistics.median(v[c] for v in vals)) for c in (0, 1)]
+    _save_history(row, hist, now)
+    return merged
+
+
+def _maybe_clear_history_if_complete(row: TrackWaveformRecording, blocks: dict[int, list[float]], now: datetime) -> None:
+    """D-535: the history is dropped as soon as the row reaches coverage 1.0."""
+    grid = row.block_ms or BLOCK_MS
+    expected = expected_block_count(row.duration_ms, grid)
+    if expected > 0 and _stored_in_raster(row, blocks) >= expected:
+        clear_history(row, now)
 
 
 def _ensure_block_grid(row: TrackWaveformRecording) -> dict[int, list[float]]:
@@ -166,14 +264,17 @@ def merge_samples(db: Session, event_id: int, track_id: str, duration_ms: int, s
     if blocks:
         row.status = "growing"
     _save_blocks(row, blocks, now)
+    _maybe_clear_history_if_complete(row, blocks, now)  # D-535: history dropped at coverage 1.0
     db.flush()
     return ack
 
 
 def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: int | None = None, now: datetime | None = None) -> str | None:
-    """Finalize a growing recording on track change/stop: "complete" when the
-    collected blocks cover the duration (len(blocks) * block_ms >= duration_ms),
-    else "partial". Returns the final status (None when no row exists)."""
+    """D-534 (aendert D-484): finalize a growing recording on track change/stop:
+    "complete" only when EVERY expected raster index 0..ceil(duration_ms/block_ms)-1
+    is stored (coverage == 1.0 - a recording started mid-song is NOT complete even
+    when its block count would cover the duration); blocks above the raster are
+    irrelevant. Otherwise "partial". Returns the final status (None when no row)."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
     if row is None:
@@ -181,9 +282,9 @@ def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: i
     if duration_ms:
         row.duration_ms = int(duration_ms)
     blocks = _load_blocks(row)
-    block_ms = row.block_ms or LEGACY_BLOCK_MS
-    covered_ms = len(blocks) * block_ms
-    row.status = "complete" if row.duration_ms > 0 and covered_ms >= row.duration_ms else "partial"
+    row.status = "complete" if is_complete(row) else "partial"
+    if row.status == "complete":
+        clear_history(row, now)  # D-535: history dropped once the row is complete
     # D-519: bpm is daemon-reported (set_analysis), not estimated here anymore
     row.updated_at = to_iso(now)
     db.flush()
@@ -248,17 +349,22 @@ def is_silent_or_noise(levels: list[float]) -> bool:
 
 
 def recording_mode(row: TrackWaveformRecording | None) -> str | None:
-    """D-497: recording mode for the next play of a track (None = frozen, no record
-    request). Decision tree: no row / invalidated -> initial; revalidation_pending
-    -> full_revalidation (stays at this stage until confirmed); complete -> done;
-    recording_plays 0 -> initial, 1 -> full_revalidation, 2 -> partial_refetch,
-    >= 3 without pending -> frozen."""
+    """D-534 (aendert D-497): recording mode for the next play of a track (None = no
+    record request). Disjunctive decision tree, always decided from the ACTUAL block
+    bestand (coverage helper), never from a possibly stale status field - a row damaged
+    by discard_blocks falls back automatically. Branches (first hit wins):
+    no row / invalidated -> initial; revalidation_pending -> full_revalidation;
+    coverage == 1.0 -> None (D-472 stays: complete is never re-recorded); missing
+    blocks with plays 0 -> initial, 1 -> full_revalidation, 2 -> partial_refetch;
+    missing blocks with plays >= 3 and coverage >= 0.98 -> gap refetch
+    (partial_refetch transport with missing_blocks, no full re-record); missing blocks
+    with plays >= 3 and coverage < 0.98 -> full_revalidation (never frozen below 98%)."""
     if row is None or row.status == "invalidated":
         return "initial"
     if row.revalidation_pending:
         return "full_revalidation"
-    if row.status == "complete":
-        return None  # D-472 stays: a complete waveform is never re-recorded
+    if is_complete(row):
+        return None  # D-472/D-534: full raster coverage is never re-recorded
     plays = row.recording_plays or 0
     if plays <= 0:
         return "initial"
@@ -266,13 +372,15 @@ def recording_mode(row: TrackWaveformRecording | None) -> str | None:
         return "full_revalidation"
     if plays == 2:
         return "partial_refetch"
-    return None  # frozen
+    if coverage_of(row) >= GAP_REFETCH_MIN_COVERAGE:
+        return "partial_refetch"  # D-534: gap refetch over the partial_refetch transport
+    return "full_revalidation"  # D-534: below 98% a thrice-played song stays fully record-needed
 
 
 def needs_recording(db: Session, event_id: int, track_id: str) -> bool:
-    """The backend asks the daemon to (continue) recording unless the mode tree of
-    D-497 says otherwise: no row / growing / partial / invalidated -> record,
-    complete or frozen (>= 3 finished plays without pending revalidation) -> not."""
+    """D-534: the backend asks the daemon to (continue) recording whenever the mode
+    tree returns a mode - every state with missing blocks yields True (gap refetch
+    included), only full coverage (or no missing blocks) yields False."""
     return recording_mode(get_recording(db, event_id, track_id)) is not None
 
 
@@ -289,32 +397,38 @@ def bump_recording_plays(db: Session, event_id: int, track_id: str, now: datetim
 
 
 def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list, now: datetime | None = None) -> bool:
-    """D-497 full_revalidation: compare every delivered block against the stored
+    """D-497/D-535 full_revalidation: compare every delivered block against the stored
     value - a per-channel deviation > BLOCK_DEVIATION_THRESHOLD marks the
-    revalidation pending, smaller deviations correct the stored value; blocks that
-    are still missing after the play also mark it pending. Returns the pending
-    flag and persists it on the row."""
+    revalidation pending and the deviating value flows into NEITHER the stored value
+    NOR the history; a smaller deviation is MERGED via the per-block measurement history
+    (2nd measurement -> mean of old+new, 3rd and later -> median over all
+    measurements). Blocks still missing from the expected raster after the play also
+    mark the revalidation pending. Returns the pending flag and persists it."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
     if row is None:
         return False
     blocks = _ensure_block_grid(row)
+    hist = _load_history(row)
     pending = False
     for idx, pair in parse_samples(samples):
         if idx in blocks:
             dev = max(abs(pair[0] - blocks[idx][0]), abs(pair[1] - blocks[idx][1]))
             if dev > BLOCK_DEVIATION_THRESHOLD:
-                pending = True
+                pending = True  # large deviation: old value stays, no history entry
             else:
-                blocks[idx] = pair  # small deviation -> correct the stored value
+                if str(idx) not in hist["blocks"]:
+                    hist["blocks"][str(idx)] = [list(blocks[idx])]  # seed with the stored value
+                blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
         else:
             blocks[idx] = pair
     grid = row.block_ms or BLOCK_MS
-    expected = -(-row.duration_ms // grid) if row.duration_ms > 0 else 0  # ceil
-    if expected and len(blocks) < expected:
-        pending = True  # blocks still missing after the play
+    expected = expected_block_count(row.duration_ms, grid)
+    if expected and _stored_in_raster(row, blocks) < expected:
+        pending = True  # raster indices still missing after the play
     row.revalidation_pending = 1 if pending else 0
     _save_blocks(row, blocks, now)
+    _maybe_clear_history_if_complete(row, blocks, now)  # D-535: history dropped at coverage 1.0
     db.flush()
     return pending
 
@@ -341,6 +455,13 @@ def discard_blocks(db: Session, event_id: int, track_id: str, indices, now: date
             n += 1
     if n:
         _save_blocks(row, blocks, now)
+        # D-535: the measurement history of discarded indices is dropped as well
+        hist = _load_history(row)
+        dropped = [str(i) for i in drop if str(i) in hist["blocks"]]
+        if dropped:
+            for k in dropped:
+                del hist["blocks"][k]
+            _save_history(row, hist, now)
         db.flush()
     return n
 
@@ -434,6 +555,76 @@ def set_analysis(db: Session, event_id: int, track_id: str, key=None, mode=None,
     db.flush()
 
 
+def apply_final_analysis(db: Session, event_id: int, track_id: str, analysis: dict, mode: str | None, baseline: dict | None = None, now: datetime | None = None) -> str:
+    """D-535: end-of-play daemon analysis (D-524 final_analysis) per recording mode.
+    initial: stored as-is (D-524 unchanged, latest wins). partial_refetch (and gap
+    refetch over the same transport): ignored entirely - neither stored nor
+    published, the stored values stay. full_revalidation: the new values are compared
+    against the PRE-PLAY baseline snapshot (taken at session opening, because live
+    values overwrite the row during the play) - a different tonality or a BPM
+    deviation > BPM_REVALIDATION_THRESHOLD marks revalidation_pending and the new
+    values are NOT stored; a small deviation is merged via the measurement history
+    (2nd measurement -> mean, 3rd+ -> median). Returns "stored" | "merged" | "pending"
+    | "ignored"."""
+    now = now or _now()
+    key = analysis.get("track_key")
+    mode_v = analysis.get("track_mode")
+    bpm = analysis.get("bpm")
+    if mode == "partial_refetch":
+        return "ignored"  # D-535: partial_refetch plays never change key/BPM
+    row = get_recording(db, event_id, track_id)
+    if mode == "full_revalidation" and baseline is not None:
+        if row is None:
+            return "ignored"
+        base_key = baseline.get("track_key")
+        base_mode = baseline.get("track_mode")
+        base_bpm = baseline.get("bpm")
+        try:
+            tonality_changed = (
+                (key is not None and base_key is not None and int(key) != int(base_key))
+                or (mode_v is not None and base_mode is not None and int(mode_v) != int(base_mode))
+            )
+        except (TypeError, ValueError):
+            tonality_changed = False
+        try:
+            bpm_dev = abs(float(bpm) - float(base_bpm)) if (bpm is not None and base_bpm is not None) else 0.0
+        except (TypeError, ValueError):
+            bpm_dev = 0.0
+        if tonality_changed or bpm_dev > BPM_REVALIDATION_THRESHOLD:
+            row.revalidation_pending = 1  # large deviation: not merged, not stored
+            row.updated_at = to_iso(now)
+            db.flush()
+            return "pending"
+        hist = _load_history(row)
+        if bpm is not None:
+            try:
+                if not hist["bpm"] and base_bpm is not None:
+                    hist["bpm"] = [float(base_bpm)]  # seed with the pre-play baseline value
+                row.bpm = _merge_history_measurement(row, hist, "bpm", float(bpm), now)
+            except (TypeError, ValueError):
+                pass
+        if key is not None:
+            try:
+                k = int(key)
+                if 0 <= k <= 11:
+                    row.track_key = k
+            except (TypeError, ValueError):
+                pass
+        if mode_v is not None:
+            try:
+                m = int(mode_v)
+                if m in (0, 1):
+                    row.track_mode = m
+            except (TypeError, ValueError):
+                pass
+        row.updated_at = to_iso(now)
+        db.flush()
+        return "merged"
+    # initial (or unknown mode): D-524 unchanged - the latest reported value wins
+    set_analysis(db, event_id, track_id, key, mode_v, bpm, now)
+    return "stored"
+
+
 def recording_key(db: Session, event_id: int, track_id: str) -> dict | None:
     """D-519: the daemon-reported {key, mode} of one recording row (None until estimable)."""
     row = get_recording(db, event_id, track_id)
@@ -505,6 +696,7 @@ def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now:
     row.track_key = None
     row.track_mode = None
     row.bpm = None
+    clear_history(row, now)  # D-535: the history of the OLD wave is dropped too
     row.updated_at = to_iso(now)
     db.flush()
     return True

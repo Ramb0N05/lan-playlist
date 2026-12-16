@@ -668,25 +668,40 @@ VARYING = lambda n, base=0.3: [[i, [base + 0.5 * ((i % 10) / 9), base + 0.5 * ((
 
 
 def test_d497_recording_mode_tree(db, event, song):
+    # D-534: the tree decides from the actual block bestand (coverage), not the status field
     assert wr.recording_mode(None) == "initial"
-    wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]]])
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]]])  # 1 of 100 expected blocks
     row = wr.get_recording(db, event.id, "trk-rec")
-    assert wr.recording_mode(row) == "initial"  # growing, 0 plays
+    assert wr.recording_mode(row) == "initial"  # growing, 0 plays, missing blocks
     row.recording_plays = 1
     assert wr.recording_mode(row) == "full_revalidation"
     row.recording_plays = 2
     assert wr.recording_mode(row) == "partial_refetch"
     row.recording_plays = 3
-    assert wr.recording_mode(row) is None  # frozen
-    assert not wr.needs_recording(db, event.id, "trk-rec")  # frozen -> no record request
-    row.recording_plays = 2
+    assert wr.recording_mode(row) == "full_revalidation"  # coverage 0.01 < 0.98 -> never frozen below 98%
+    assert wr.needs_recording(db, event.id, "trk-rec") is True
+    # plays >= 3 with coverage >= 0.98 -> gap refetch over the partial_refetch transport
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(1, 99)])
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.coverage_of(row) == 0.99
+    assert wr.recording_mode(row) == "partial_refetch"  # gap refetch, plays >= 3
+    # coverage == 1.0 -> None (D-472 stays)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[99, [0.5, 0.5]]])
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.is_complete(row) and wr.recording_mode(row) is None
+    assert not wr.needs_recording(db, event.id, "trk-rec")
+    # a "complete" STATUS with a damaged block bestand falls back automatically (D-534)
+    wr.get_recording(db, event.id, "trk-rec").status = "complete"
+    db.commit()
+    assert wr.recording_mode(wr.get_recording(db, event.id, "trk-rec")) is None
+    wr.discard_blocks(db, event.id, "trk-rec", [5])
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "complete" and wr.recording_mode(row) == "partial_refetch"  # 0.99 coverage, plays 3
+    assert wr.needs_recording(db, event.id, "trk-rec") is True
     row.revalidation_pending = 1
     assert wr.recording_mode(row) == "full_revalidation"  # pending keeps the stage
     row.status = "invalidated"
     assert wr.recording_mode(row) == "initial"
-    row.status = "complete"
-    row.revalidation_pending = 0
-    assert wr.recording_mode(row) is None  # complete is never re-recorded (D-472)
     db.commit()
 
 
@@ -704,13 +719,16 @@ def test_d497_is_silent_or_noise_thresholds(db, event, song):
 def test_d497_apply_revalidation_corrects_small_deviation(db, event, song):
     wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
     db.commit()
-    # deviation 0.1 <= 0.25 -> corrected, not pending, full coverage -> confirmed
+    # D-535: deviation 0.1 <= 0.25 -> merged via the history (2nd measurement -> mean of
+    # old+new), not pending, full coverage -> confirmed
     pending = wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.6, 0.55]] for i in range(100)])
     db.commit()
     assert pending is False
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row.revalidation_pending == 0
-    assert wr.recording_values(row)[0] == [0.6, 0.55]  # small deviation corrected the stored value
+    assert wr.recording_values(row)[0] == [0.55, 0.525]  # mean of [0.5, 0.5] and [0.6, 0.55]
+    # coverage is 1.0 -> the history is dropped again (D-535)
+    assert wr._load_history(row) == {"blocks": {}, "bpm": []}
 
 
 def test_d497_apply_revalidation_flags_large_deviation_and_missing_blocks(db, event, song):
@@ -744,9 +762,12 @@ def test_d497_full_multi_pass_flow_via_heartbeat(db, event, song, device, monkey
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row.status == "partial" and row.recording_plays == 1
     # play 2 (full_revalidation): request mode full_revalidation, no missing_blocks
-    res = device_routes.heartbeat(_play_beat(pos=0, samples=VARYING(100, base=0.35)), db=db, x_device_token="tok")
+    # (first beat of the play carries no samples yet - the request goes out before the
+    # daemon starts capturing; D-534 evaluates needs_recording from the block bestand)
+    res = device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
     assert res["waveform_record_requested"]["mode"] == "full_revalidation"
     assert "missing_blocks" not in res["waveform_record_requested"]
+    device_routes.heartbeat(_play_beat(pos=0, samples=VARYING(100, base=0.35)), db=db, x_device_token="tok")
     device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec")
@@ -1613,3 +1634,333 @@ def test_d531_restart_mid_play_rebuilds_session(db, event, song, device, monkeyp
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row.recording_plays == 1
     assert row.status in ("partial", "complete")  # finalized at play end
+
+
+# --- D-534: coverage semantics, mode tree from the block bestand, gap refetch ---
+
+
+def test_d534_finalize_mid_song_recording_not_complete(db, event, song):
+    """D-534: a recording started mid-song (blocks 50..99 of 100 expected) is NOT
+    complete even though 50 blocks * 100 ms would cover half the duration count-wise;
+    blocks above the raster are irrelevant for the rating."""
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(50, 100)])
+    status = wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    assert status == "partial"
+    assert wr.get_recording(db, event.id, "trk-rec").status == "partial"
+    assert wr.needs_recording(db, event.id, "trk-rec") is True  # missing blocks -> record again
+    # extra blocks above the raster do not complete the row either
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[150, [0.5, 0.5]], [200, [0.5, 0.5]]])
+    assert wr.finalize_recording(db, event.id, "trk-rec", 10000) == "partial"
+    # full raster (plus an above-raster block) -> complete
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(50)])
+    assert wr.finalize_recording(db, event.id, "trk-rec", 10000) == "complete"
+    db.commit()
+    assert not wr.needs_recording(db, event.id, "trk-rec")
+
+
+def test_d534_duration_zero_or_negative_never_complete(db, event, song):
+    wr.merge_samples(db, event.id, "trk-rec", 0, [[i, [0.5, 0.5]] for i in range(100)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.expected_block_count(row.duration_ms, row.block_ms) == 0
+    assert wr.coverage_of(row) == 0.0 and not wr.is_complete(row)
+    assert wr.finalize_recording(db, event.id, "trk-rec", 0) == "partial"
+    db.commit()
+
+
+def test_d534_gap_refetch_request_despite_plays_ge_3(db, event, song, device, monkeypatch):
+    """D-534: plays >= 3 with coverage >= 0.98 (no pending) -> the record request is a gap
+    refetch (partial_refetch transport with missing_blocks), never frozen, and a row
+    damaged after 'complete' falls back to it automatically."""
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    now = to_iso(datetime.now(timezone.utc))
+    seed = {i: [0.5, 0.5] for i in range(100) if i != 42}  # 99 of 100 -> coverage 0.99
+    db.add(TrackWaveformRecording(event_id=event.id, spotify_track_id="trk-rec",
+                                  seconds=json.dumps({str(k): v for k, v in seed.items()}),
+                                  duration_ms=10000, status="partial", block_ms=100,
+                                  recording_plays=3, revalidation_pending=0, created_at=now, updated_at=now))
+    db.commit()
+    res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    db.commit()
+    req = res["waveform_record_requested"]
+    assert req["mode"] == "partial_refetch"  # gap refetch despite plays == 3
+    # window [30, 130] (position 3000 ms), stored blocks 0..99 except 42
+    assert req["missing_blocks"] == [42] + list(range(100, 131))
+    # same after a formerly complete row was damaged by discard_blocks
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[42, [0.5, 0.5]]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    assert wr.get_recording(db, event.id, "trk-rec").status == "complete"
+    assert "waveform_record_requested" not in device_routes.heartbeat(_beat({**PLAYING, "position_ms": 500}), db=db, x_device_token="tok")
+    wr.discard_blocks(db, event.id, "trk-rec", [7, 8])
+    db.commit()
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 500}), db=db, x_device_token="tok")
+    req = res["waveform_record_requested"]
+    assert req["mode"] == "partial_refetch" and 7 in req["missing_blocks"] and 8 in req["missing_blocks"]
+    device_routes._wf_sessions.clear()
+
+
+def test_d534_three_plays_with_defined_gaps_reach_98_percent(db, event, song, device, monkeypatch):
+    """D-534 guarantee invariant: three simulated plays with one lost block each still
+    reach >= 98% coverage (each play refetches the open gaps via the forward window)."""
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    song.duration_ms = 20000  # 200 expected blocks
+    db.commit()
+    miss = [10, 20, 30]
+    for p in range(3):
+        # play p loses the cumulative gap set {10, ..., miss[p]} (never delivered)
+        samples = [s for s in VARYING(200, base=0.3) if s[0] not in miss[: p + 1]]
+        device_routes.heartbeat(_play_beat(pos=0, samples=samples), db=db, x_device_token="tok")
+        db.commit()
+        device_routes.heartbeat(_play_beat(pos=20000, playing=False), db=db, x_device_token="tok")
+        db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.recording_plays == 3
+    assert wr.coverage_of(row) >= 0.98, f"D-534: coverage after 3 plays must be >= 0.98: {wr.coverage_of(row)}"
+    assert wr.needs_recording(db, event.id, "trk-rec") is True
+    device_routes._wf_sessions.clear()
+
+
+# --- D-535: tonality/BPM lifecycle per mode + measurement history ---
+
+
+def _d535_row(db, event, blocks=50, duration=10000, plays=1, key=4, mode=1, bpm=120.0):
+    now = to_iso(datetime.now(timezone.utc))
+    row = TrackWaveformRecording(
+        event_id=event.id, spotify_track_id="trk-rec",
+        seconds=json.dumps({str(i): [0.5, 0.5] for i in range(blocks)}),
+        duration_ms=duration, status="partial", block_ms=100,
+        recording_plays=plays, revalidation_pending=0,
+        track_key=key, track_mode=mode, bpm=bpm, created_at=now, updated_at=now,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_d535_full_revalidation_final_analysis_key_change_sets_pending(db, event, song, device, monkeypatch):
+    """D-535: full_revalidation play - final_analysis with a DIFFERENT tonality than the
+    pre-play baseline -> revalidation_pending, the new values are not stored/merged."""
+    _daemon_mode(monkeypatch)
+    _d535_row(db, event, plays=1, key=4, mode=1, bpm=120.0)
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    device_routes._wf_sessions.clear()
+    # play starts (session opens, baseline snapshot key=4/mode=1/bpm=120), live value overwrites the row
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 0}, samples=[[i, [0.5, 0.5]] for i in range(50)]), db=db, x_device_token="tok")
+    assert res["waveform_record_requested"]["mode"] == "full_revalidation"
+    beat = _beat({**PLAYING, "position_ms": 5000})
+    beat["track_key"] = 9
+    beat["track_mode"] = 0
+    beat["bpm"] = 121.0  # live update during the play (allowed, D-524 unchanged)
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    # track change beat carries the final analysis of the previous song: tonality changed
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["final_analysis"] = {"track_key": 9, "track_mode": 0, "bpm": 121.0}
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 1  # tonality differs from the baseline -> pending
+    assert row.track_key == 9 and row.track_mode == 0  # live value already stored during the play
+    assert abs(row.bpm - 121.0) < 1e-6  # live value stays, final value NOT merged (deviation vs baseline key changed)
+    assert wr._load_history(row)["bpm"] == []  # nothing merged into the history
+    assert wr.recording_mode(row) == "full_revalidation"  # pending -> renewed full revalidation
+    device_routes._wf_sessions.clear()
+
+
+def test_d535_full_revalidation_final_analysis_bpm_threshold(db, event, song, device, monkeypatch):
+    """D-535: BPM deviation > 3 vs the pre-play baseline -> pending without merge; the
+    baseline is the session-opening snapshot (live updates during the play do not
+    falsify the comparison)."""
+    _daemon_mode(monkeypatch)
+    _d535_row(db, event, plays=1, key=4, mode=1, bpm=120.0)
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    device_routes._wf_sessions.clear()
+    device_routes.heartbeat(_beat(PLAYING, samples=[[i, [0.5, 0.5]] for i in range(50)]), db=db, x_device_token="tok")
+    # live BPM update during the play (row now 118) - the baseline stays 120
+    beat = _beat({**PLAYING, "position_ms": 5000})
+    beat["bpm"] = 118.0
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["final_analysis"] = {"track_key": 4, "track_mode": 1, "bpm": 124.5}  # dev vs baseline 120 = 4.5 > 3
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 1
+    assert abs(row.bpm - 118.0) < 1e-6  # live value unchanged, 124.5 not merged
+    assert wr._load_history(row)["bpm"] == []  # large deviation flows into neither value nor history
+    device_routes._wf_sessions.clear()
+
+
+def test_d535_final_analysis_mean_then_median_and_thresholds(db, event, song):
+    """D-535 unit lifecycle of apply_final_analysis (full_revalidation): small BPM
+    deviation vs the pre-play baseline -> 2nd measurement mean, 3rd median; deviation
+    > 3 or a tonality change -> pending without merge; partial_refetch -> ignored."""
+    _d535_row(db, event, plays=1, key=4, mode=1, bpm=120.0)
+    baseline = {"track_key": 4, "track_mode": 1, "bpm": 120.0}
+    # the row value may have been overwritten live during the play - the baseline decides
+    wr.get_recording(db, event.id, "trk-rec").bpm = 118.0
+    db.commit()
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 4, "track_mode": 1, "bpm": 122.0}, "full_revalidation", baseline)
+    assert res == "merged"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 0
+    assert abs(row.bpm - 121.0) < 1e-6  # mean(120, 122) - seeded from the BASELINE, not the live 118
+    assert wr._load_history(row)["bpm"] == [120.0, 122.0]
+    # next play: the pre-play snapshot is now the merged value 121 - a small deviation
+    # against IT merges as the 3rd measurement -> median over all measurements
+    baseline2 = {"track_key": 4, "track_mode": 1, "bpm": 121.0}
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 4, "track_mode": 1, "bpm": 123.0}, "full_revalidation", baseline2)
+    assert res == "merged"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert abs(row.bpm - 122.0) < 1e-6  # median(120, 122, 123)
+    assert wr._load_history(row)["bpm"] == [120.0, 122.0, 123.0]
+    # deviation > 3 vs the pre-play baseline -> pending, no merge
+    baseline3 = {"track_key": 4, "track_mode": 1, "bpm": 122.0}
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 4, "track_mode": 1, "bpm": 130.0}, "full_revalidation", baseline3)
+    assert res == "pending"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 1 and abs(row.bpm - 122.0) < 1e-6
+    assert wr._load_history(row)["bpm"] == [120.0, 122.0, 123.0]  # unchanged
+    # tonality change -> pending
+    row.revalidation_pending = 0
+    db.commit()
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 5, "track_mode": 1, "bpm": 122.0}, "full_revalidation", baseline)
+    assert res == "pending" and wr.get_recording(db, event.id, "trk-rec").revalidation_pending == 1
+    # partial_refetch -> ignored entirely
+    row.revalidation_pending = 0
+    db.commit()
+    res = wr.apply_final_analysis(db, event.id, "trk-rec", {"track_key": 9, "track_mode": 0, "bpm": 999.0}, "partial_refetch", baseline)
+    assert res == "ignored"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 4 and row.track_mode == 1 and abs(row.bpm - 122.0) < 1e-6 and row.revalidation_pending == 0
+
+
+def test_d535_partial_refetch_ignores_analysis_live_and_final(db, event, song, device, monkeypatch):
+    """D-535: partial_refetch (and gap refetch) plays change neither tonality nor BPM -
+    live set_analysis values are not stored and not published in the SSE delta, the
+    final_analysis at play end is ignored as well; the stored values stay."""
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    _d535_row(db, event, blocks=50, plays=2, key=4, mode=1, bpm=120.0)
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    # play starts in partial_refetch mode (plays == 2, coverage 0.5); live analysis arrives
+    beat = _beat({**PLAYING, "position_ms": 0}, samples=[[i, [0.5, 0.5]] for i in range(50)])
+    beat["track_key"] = 9
+    beat["track_mode"] = 0
+    beat["bpm"] = 999.0
+    res = device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    assert res["waveform_record_requested"]["mode"] == "partial_refetch"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 4 and row.track_mode == 1 and abs(row.bpm - 120.0) < 1e-6  # unchanged
+    blocks = [d for e, d in events if e == "blocks"]
+    assert blocks and "track_key" not in blocks[-1] and "bpm" not in blocks[-1], "SSE delta must not carry analysis values"
+    # play end via track change: final_analysis ignored as well
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["final_analysis"] = {"track_key": 9, "track_mode": 0, "bpm": 999.0}
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 4 and row.track_mode == 1 and abs(row.bpm - 120.0) < 1e-6
+    assert row.revalidation_pending == 0
+    device_routes._wf_sessions.clear()
+
+
+def test_d535_initial_final_analysis_still_stored(db, event, song, device, monkeypatch):
+    """D-535/D-524: initial mode is unchanged - the final_analysis lands on the row."""
+    _daemon_mode(monkeypatch)
+    other = Song(event_id=event.id, spotify_track_id="trk-other", title="Anderer", artist="Andere",
+                 duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=2)
+    db.add(other)
+    db.commit()
+    device_routes._wf_sessions.clear()
+    device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]]]), db=db, x_device_token="tok")
+    db.commit()
+    beat = _beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 100})
+    beat["final_analysis"] = {"track_key": 9, "track_mode": 0, "bpm": 128.5}
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 9 and row.track_mode == 0 and abs(row.bpm - 128.5) < 1e-6
+    assert row.revalidation_pending == 0
+    device_routes._wf_sessions.clear()
+
+
+def test_d535_apply_revalidation_mean_then_median_history(db, event, song):
+    """D-535: small block deviations merge via the per-block history - 2nd measurement
+    mean, 3rd median; history persists while coverage < 1.0, large deviations stay out."""
+    wr.merge_samples(db, event.id, "trk-rec", 20000, [[i, [0.5, 0.5]] for i in range(100)])  # 100 of 200
+    db.commit()
+    wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.6, 0.6]] for i in range(100)])  # 2nd measurement
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.recording_values(row)[0] == [0.55, 0.55]  # mean of 0.5 and 0.6
+    hist = wr._load_history(row)
+    assert hist["blocks"]["0"] == [[0.5, 0.5], [0.6, 0.6]]
+    wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.4, 0.4]] for i in range(100)])  # 3rd measurement
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.recording_values(row)[0] == [0.5, 0.5]  # median of 0.5, 0.6, 0.4
+    hist = wr._load_history(row)
+    assert len(hist["blocks"]["0"]) == 3
+    # large deviation: old value stays, no history entry, pending
+    wr.apply_revalidation(db, event.id, "trk-rec", [[0, [1.0, 0.0]]])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr.recording_values(row)[0] == [0.5, 0.5]
+    assert row.revalidation_pending == 1
+    assert len(wr._load_history(row)["blocks"]["0"]) == 3  # unchanged
+
+
+def test_d535_history_cleared_on_complete_reset_and_discard(db, event, song):
+    """D-535: the measurement history is dropped when the row reaches coverage 1.0,
+    on reset_recording_for_rerecord and for indices removed by discard_blocks."""
+    now = to_iso(datetime.now(timezone.utc))
+    row = TrackWaveformRecording(event_id=event.id, spotify_track_id="trk-rec",
+                                seconds=json.dumps({str(i): [0.5, 0.5] for i in range(99)}),
+                                duration_ms=10000, status="partial", block_ms=100, recording_plays=2,
+                                analysis_history=json.dumps({"blocks": {"3": [[0.5, 0.5], [0.6, 0.6]]}, "bpm": [120.0, 121.0]}),
+                                created_at=now, updated_at=now)
+    db.add(row)
+    db.commit()
+    # merge the last missing block -> coverage 1.0 -> history dropped
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[99, [0.5, 0.5]]])
+    db.commit()
+    assert wr._load_history(wr.get_recording(db, event.id, "trk-rec")) == {"blocks": {}, "bpm": []}
+    # discard removes the index from the history as well
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [])  # keep row
+    row = wr.get_recording(db, event.id, "trk-rec")
+    row.analysis_history = json.dumps({"blocks": {"3": [[0.5, 0.5]], "7": [[0.4, 0.4]]}, "bpm": [120.0]})
+    db.commit()
+    wr.discard_blocks(db, event.id, "trk-rec", [3, 7, 42])
+    db.commit()
+    hist = wr._load_history(wr.get_recording(db, event.id, "trk-rec"))
+    assert "3" not in hist["blocks"] and "7" not in hist["blocks"] and hist["bpm"] == [120.0]
+    # rerecord reset drops the history of the old wave
+    wr.get_recording(db, event.id, "trk-rec").status = "invalidated"
+    db.commit()
+    assert wr.reset_recording_for_rerecord(db, event.id, "trk-rec") is True
+    db.commit()
+    assert wr._load_history(wr.get_recording(db, event.id, "trk-rec")) == {"blocks": {}, "bpm": []}
