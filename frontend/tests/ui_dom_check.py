@@ -3500,7 +3500,8 @@ def main() -> int:
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-home']"):
                     time.sleep(0.25)
                 has("queue-item-1-waveform")
-                has("queue-item-2-waveform")
+                # api mode seeds a waveform for t1 only - t2 renders no waveform element (D-485)
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"), "D-541: api mode t2 without data must render no waveform element"
 
             check("d541-helper-uniform", c_d541_helper_uniform)
 
