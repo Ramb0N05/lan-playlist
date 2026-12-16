@@ -5192,7 +5192,8 @@ def main() -> int:
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0)
                     set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
-                    set_recording_analysis(daemon_db, "t2", None, None)
+                    # restore the 8A seed of the surrounding checks (d543/d544 expect the key badge)
+                    set_recording_analysis(daemon_db, "t2", 9, 0, bpm=86.0)
 
             check("d549-energy-badge", c_d549_energy_badge)
             check("d543-dbfs-badge", c_d543_dbfs_badge)
