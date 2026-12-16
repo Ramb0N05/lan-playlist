@@ -24,6 +24,17 @@ import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/
 // switch to path rendering (one path per channel half, same look, same testids)
 export const WAVEFORM_SVG_NODE_BUDGET = 50_000;
 
+// D-542: fixed gap between the badge slots (dB area, key column, BPM column).
+// Measured on the badge row: today's visual gap (right edge of the key text to the left
+// edge of the BPM text) is 52px - width("120 BPM" at text-xs 12px) = 52 - 50 = 2px
+// (Liberation Sans, the sans font present on the CI runner); 85% of it, rounded to
+// whole pixels: Math.round(0.85 * 2) = 2
+export const WAVEFORM_BADGE_GAP_PX = 2;
+// D-542: fixed slot widths - key column exactly 3 characters (Camelot code max 3 chars,
+// e.g. "12B"), BPM column exactly 7 characters ("200 BPM" is the maximum)
+export const WAVEFORM_KEY_SLOT_CH = 3;
+export const WAVEFORM_BPM_SLOT_CH = 7;
+
 // D-543: dBFS badge values (unit is dBFS throughout); null fields hide nothing by
 // themselves - the badge renders only when at least one of current/median is non-null
 export interface WaveformDbfs {
@@ -117,7 +128,6 @@ export const WaveformDisplay = memo(function WaveformDisplay({
     }
     return { topD, bottomD };
   }, [cols]);
-  const visCls = badgesDesktopOnly ? "hidden md:block" : "";
   const dbVisible = dbfs != null && (dbfs.current != null || dbfs.median != null);
   const showBadges = tonality != null || bpm != null || dbVisible;
   if (!hasValues && !showBadges) return null; // D-485: no data -> no placeholder, render nothing
@@ -135,31 +145,40 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
         />
       )}
-      {/* D-541/D-515: badge row Dezibel/Tonart/BPM - each badge renders only when its
-          value is non-null; cards desktop-only (hidden md:block), dialog always visible */}
-      {dbVisible && (
-        <span data-testid={dbTestId} className={`absolute right-1 top-1/2 z-10 text-right text-xs font-semibold text-neutral-400 ${visCls}`}>
-          {dbfsText(dbfs!)}
-        </span>
-      )}
-      {tonality != null && (
-        // D-523: the Y centering comes ONLY from the inline transform (-50%) - Tailwind
-        // v4's -translate-y-1/2 sets the CSS `translate` property, which would ADD a
-        // second -50% Y shift on top of the inline transform; the horizontal
-        // calc(-100% - 52px) stays in the inline transform (D-542 replaces this with
-        // the fixed-width slot row)
+      {/* D-541/D-542: badge row Dezibel/Tonart/BPM - a right-anchored, absolutely
+          positioned flex row (right-1, vertically centered via -translate-y-1/2 only,
+          no inline transform - D-523) with fixed-width slots. Anchor invariant: the right
+          edges of the dB area, the key column and the BPM column never move, whatever the
+          values are. Each badge renders only when its value is non-null; cards desktop-only
+          (hidden md:flex), dialog always visible. All badges use text-xs font-semibold. */}
+      {showBadges && (
         <span
-          data-testid={keyTestId}
-          className={`absolute right-1 top-1/2 z-10 text-xs font-semibold ${visCls}`}
-          style={{ color: camelotColor(tonality), transform: "translate(calc(-100% - 52px), -50%)" }}
-          title={tonalityTitle(tonality)}
+          className={`absolute right-1 top-1/2 z-10 flex -translate-y-1/2 items-center ${badgesDesktopOnly ? "hidden md:flex" : ""}`}
+          style={{ gap: `${WAVEFORM_BADGE_GAP_PX}px` }}
         >
-          {camelotCode(tonality)}
-        </span>
-      )}
-      {bpm != null && (
-        <span data-testid={bpmTestId} className={`absolute right-1 top-1/2 z-10 -translate-y-1/2 text-xs text-neutral-400 ${visCls}`}>
-          {Math.round(bpm)} BPM
+          {dbVisible && (
+            <span data-testid={dbTestId} className="text-right text-xs font-semibold text-neutral-400">
+              <span className={pulse ? "waveform-badge-pulse" : undefined}>{dbfsText(dbfs!)}</span>
+            </span>
+          )}
+          {tonality != null && (
+            // D-542: fixed 3-char column, text centered like a table column - one- and
+            // two-digit Camelot codes sit on the same vertical midline
+            <span
+              data-testid={keyTestId}
+              className="text-center text-xs font-semibold"
+              style={{ color: camelotColor(tonality), width: `${WAVEFORM_KEY_SLOT_CH}ch` }}
+              title={tonalityTitle(tonality)}
+            >
+              <span className={pulse ? "waveform-badge-pulse" : undefined}>{camelotCode(tonality)}</span>
+            </span>
+          )}
+          {bpm != null && (
+            // D-542: fixed 7-char column ("200 BPM" max)
+            <span data-testid={bpmTestId} className="text-xs font-semibold text-neutral-400" style={{ width: `${WAVEFORM_BPM_SLOT_CH}ch` }}>
+              <span className={pulse ? "waveform-badge-pulse" : undefined}>{Math.round(bpm)} BPM</span>
+            </span>
+          )}
         </span>
       )}
     </>

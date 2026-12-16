@@ -1,23 +1,23 @@
-// D-526: device-pixel waveform layout. The old viewBox-unit gap (WAVEFORM_BAR_GAP =
+// D-526/D-542: device-pixel waveform layout. The old viewBox-unit gap (WAVEFORM_BAR_GAP =
 // 0.08 viewBox units) scaled with card width / block count, so the on-screen gap varied
 // per song and window size and rastered differently at fractional pitch (periodic
-// moire). The layout is now computed in DEVICE pixels: the container's CSS width times
-// the devicePixelRatio is the integer device-pixel width W_dev, every column boundary
-// is an integer device pixel, and the gap behind each bar is exactly ONE device pixel
-// (= 1/dpr CSS pixels) at every size and zoom.
+// moire). The layout is computed in DEVICE pixels: the container's CSS width times
+// the devicePixelRatio is the integer device-pixel width W_dev and every column boundary
+// is an integer device pixel. D-542 (aendert D-526): bars are GAP-FREE - column c spans
+// [x_c, x_{c+1}) (width = x_{c+1} - x_c device pixels), so adjacent bars touch exactly;
+// a visible gap appears ONLY where blocks are missing (null columns, D-481 preserved).
 //
 // Aggregation: p = W_dev / n device pixels per block. When p < 2 the blocks are finer
 // than two device pixels, so k = ceil(2 / p) blocks are aggregated into one column
 // (k = 1 when p >= 2); m = ceil(n / k) columns; column pitch q = W_dev / m >= 2 device
 // pixels. Column c has integer boundaries x_c = round(c * W_dev / m); its bar spans
-// [x_c, x_{c+1} - 1] (width >= 1 device pixel) and the gap behind it is exactly
-// x_{c+1} - (x_c + width) = 1 device pixel. The value per channel half of a column is
-// the MAXIMUM over the covered blocks [c*k, (c+1)*k); a column whose covered blocks
-// are all null renders nothing (D-481 preserved).
+// [x_c, x_{c+1}) (width >= 1 device pixel, no gap behind). The value per channel half of
+// a column is the MAXIMUM over the covered blocks [c*k, (c+1)*k); a column whose covered
+// blocks are all null renders nothing (D-481 preserved).
 
 export interface WaveformColumn {
   x: number; // integer device-pixel start of the bar
-  width: number; // bar width in device pixels, >= 1 (gap behind = exactly 1)
+  width: number; // bar width in device pixels, >= 1; bar spans [x, x + width), gap-free (D-542)
   blockStart: number; // first covered block index [blockStart, blockEnd)
   blockEnd: number; // one past the last covered block index
   value: [number, number] | null; // max per channel half; null = no column rendered
@@ -51,7 +51,7 @@ export function computeWaveformLayout(
   for (let c = 0; c < m; c++) {
     const x0 = Math.round((c * W) / m); // integer device-pixel column boundary
     const x1 = Math.round(((c + 1) * W) / m);
-    const width = x1 - x0 - 1; // bar spans [x0, x1 - 1]; gap behind = exactly 1 device pixel
+    const width = x1 - x0; // D-542: bar spans [x0, x1) - gap-free, the next bar starts at x1
     if (width < 1) continue; // cannot happen for q >= 2, kept as a guard
     const blockStart = c * k;
     const blockEnd = Math.min(n, (c + 1) * k);

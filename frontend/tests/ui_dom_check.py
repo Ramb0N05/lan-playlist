@@ -79,7 +79,7 @@ def _d526_layout(client_width: float, dpr: float, n: int):
     for c in range(m):
         x0 = _js_round(c * W / m)
         x1 = _js_round((c + 1) * W / m)
-        w = x1 - x0 - 1  # bar spans [x0, x1-1]; gap behind = exactly 1 device pixel
+        w = x1 - x0  # D-542: bar spans [x0, x1) - gap-free; gaps only from null blocks (D-481)
         if w < 1:
             continue
         cols.append((x0, w, c * k, min(n, (c + 1) * k)))
@@ -4897,6 +4897,92 @@ def main() -> int:
                 has("queue-item-2-waveform")
 
             check("d541-helper-uniform", c_d541_helper_uniform)
+
+            def _badge_geo(driver, row_testid):
+                return driver.execute_script(
+                    "const key = document.querySelector(\"[data-testid='" + row_testid + "-waveform-key']\");"
+                    "const bpm = document.querySelector(\"[data-testid='" + row_testid + "-waveform-bpm']\");"
+                    "const probe = document.createElement('span');"
+                    "probe.style.fontSize = '12px'; probe.textContent = '0'; document.body.appendChild(probe);"
+                    "const ch = probe.getBoundingClientRect().width; probe.remove();"
+                    "const r = (el) => { const b = el.getBoundingClientRect(); return {left: b.left, right: b.right, width: b.width, cx: b.left + b.width / 2}; };"
+                    "const kt = key.firstElementChild.getBoundingClientRect();"
+                    "return {ch: ch, key: r(key), bpm: r(bpm), keyTextCx: kt.left + kt.width / 2,"
+                    " rowDisp: getComputedStyle(key.parentElement).display};"
+                )
+
+            def c_d542_waveform_design():
+                # D-542: gap-free bars for dense blocks, gap only at a null block, fixed
+                # slot widths, anchor constancy across value changes, key text on the
+                # shared midline, desktop-only visibility on the cards
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
+                set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # 8A
+                driver.get(daemon_url)
+                time.sleep(1.2)
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                # (a) dense recording -> adjacent bars touch (no 1px gap anymore)
+                cols = driver.execute_script(
+                    WAVE_COLS_FN +
+                    "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                    "return __waveCols(el, 'top');"
+                )
+                assert len(cols) > 10, f"D-542: expected many columns: {len(cols)}"
+                for a, b in zip(cols, cols[1:]):
+                    assert b["x"] == a["x"] + a["w"], f"D-542: bars must be gap-free (touching): {a} -> {b}"
+                # (a2) null block -> exactly one visible gap
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600) if i != 300}, "partial", 60000)
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
+                    time.sleep(0.25)
+                cols3 = driver.execute_script(
+                    WAVE_COLS_FN +
+                    "const el = document.querySelector(\"[data-testid='queue-item-3-waveform']\");"
+                    "return __waveCols(el, 'top');"
+                )
+                jumps = [(a, b) for a, b in zip(cols3, cols3[1:]) if b["x"] > a["x"] + a["w"]]
+                assert jumps, "D-542: a null block must leave a visible gap"
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)  # restore
+                # (b/c/d/e/f) slot geometry of the badge row
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-key']"):
+                    time.sleep(0.25)
+                g1 = _badge_geo(driver, "queue-item-2")
+                assert abs(g1["key"]["width"] - 3 * g1["ch"]) < 0.6, f"D-542: key slot must be exactly 3ch: {g1}"
+                assert abs(g1["bpm"]["width"] - 7 * g1["ch"]) < 0.6, f"D-542: bpm slot must be exactly 7ch: {g1}"
+                assert abs(g1["keyTextCx"] - g1["key"]["cx"]) < 0.6, f"D-542: key text must be centered on the slot midline: {g1}"
+                assert abs((g1["bpm"]["left"] - g1["key"]["right"]) - 2) < 0.6, f"D-542: key->bpm gap must be the fixed 2px: {g1}"
+                assert g1["rowDisp"] == "flex", f"D-542: badge row visible at md width: {g1}"
+                # anchor constancy: change values (8A/86 -> 12B/200) -> right edges identical
+                set_recording_analysis(daemon_db, "t2", key=4, mode=1, bpm=200.0)  # 12B
+                driver.get(daemon_url)
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-key']"):
+                    time.sleep(0.25)
+                g2 = _badge_geo(driver, "queue-item-2")
+                assert text_of("queue-item-2-waveform-key") == "12B", f"D-542: key badge: {text_of('queue-item-2-waveform-key')!r}"
+                assert text_of("queue-item-2-waveform-bpm") == "200 BPM", f"D-542: bpm badge: {text_of('queue-item-2-waveform-bpm')!r}"
+                assert abs(g2["key"]["right"] - g1["key"]["right"]) < 0.6, f"D-542: key right edge must not move: {g1} vs {g2}"
+                assert abs(g2["bpm"]["right"] - g1["bpm"]["right"]) < 0.6, f"D-542: bpm right edge must not move: {g1} vs {g2}"
+                assert abs(g2["keyTextCx"] - g2["key"]["cx"]) < 0.6, f"D-542: 12B must sit on the same midline as 8A: {g2}"
+                set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # restore
+                # (g) desktop-only on the cards: hidden below md
+                driver.set_window_size(500, 900)
+                time.sleep(0.8)
+                disp = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='queue-item-2-waveform-key']\");"
+                    "return el ? getComputedStyle(el.parentElement).display : 'missing';"
+                )
+                assert disp == "none", f"D-542: badge row must be hidden below md: {disp}"
+                driver.set_window_size(1280, 2000)
+                time.sleep(0.5)
+
+            check("d542-waveform-design", c_d542_waveform_design)
         finally:
             daemon_proc.terminate()
             off_proc.terminate()
