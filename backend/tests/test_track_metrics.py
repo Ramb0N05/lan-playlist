@@ -167,18 +167,18 @@ def test_revalidation_history_median_and_clear_on_complete(db, event, song):
     db.commit()
     cache = db.get(TrackCache, "trk-m")
     assert cache.energy_score is not None and cache.metrics_history == "{}"
-    # reopen the row as partial so a full_revalidation runs, then revalidate with 0.9 blocks
+    # reopen the row as partial so a full_revalidation runs, then revalidate with 0.7
+    # blocks (0.2 below the D-563 noise gate; pre-D-563 this used 0.9 = gate trigger)
     row = wr.get_recording(db, event.id, "trk-m")
     row.status = "partial"
     db.commit()
-    wr.apply_revalidation(db, event.id, "trk-m", _blocks([0.9] * 20))
+    wr.apply_revalidation(db, event.id, "trk-m", _blocks([0.7] * 20))
     db.commit()
     cache = db.get(TrackCache, "trk-m")
     hist = json.loads(cache.metrics_history)
     assert len(hist["metrics"]) == 1  # one measurement per revalidation run
-    # two measurements in history? no - the complete run cleared it, so this run seeds one entry
     # now a second revalidation adds a second measurement -> per-field median over both
-    wr.apply_revalidation(db, event.id, "trk-m", _blocks([0.7] * 20))
+    wr.apply_revalidation(db, event.id, "trk-m", _blocks([0.4] * 20))
     db.commit()
     cache = db.get(TrackCache, "trk-m")
     hist = json.loads(cache.metrics_history)
@@ -203,12 +203,12 @@ def test_revalidation_recomputes_metrics_from_merged_raw_blocks(db, event, song)
     row = wr.get_recording(db, event.id, "trk-m")
     row.status = "partial"
     db.commit()
-    wr.apply_revalidation(db, event.id, "trk-m", _blocks([0.9] * 20))  # 2nd measurement -> mean 0.7 per block
+    wr.apply_revalidation(db, event.id, "trk-m", _blocks([0.7] * 20))  # 2nd measurement -> mean 0.6 per block (0.2 below the D-563 gate)
     db.commit()
     row = wr.get_recording(db, event.id, "trk-m")
     blocks = wr._load_blocks(row)
-    assert blocks[0] == pytest.approx([0.7, 0.7])
-    assert row.median_dbfs == pytest.approx(20 * math.log10(0.7), abs=0.05)
+    assert blocks[0] == pytest.approx([0.6, 0.6])
+    assert row.median_dbfs == pytest.approx(20 * math.log10(0.6), abs=0.05)
 
 
 # --- API fields ---
@@ -293,3 +293,121 @@ def test_reset_recording_clears_metrics(db, event, song):
     db.commit()
     row = wr.get_recording(db, event.id, "trk-m")
     assert row.energy_score is None and row.median_dbfs is None and row.intro_peak_db is None
+
+
+# --- D-564 (R5): pulse_score, tekk gate and the recalibrated energy score ---
+
+
+def _fixture_blocks(levels: list[float]) -> dict[int, list[float]]:
+    return {i: [lv, lv] for i, lv in enumerate(levels)}
+
+
+def _tekk_levels(bpm: float, period: int, duty: int, low: float, high: float, n: int = 1200) -> list[float]:
+    """Periodic RMS pulse on the 100 ms block grid (square pattern), median near -14 dBFS."""
+    return [high if (i % period) < duty else low for i in range(n)]
+
+
+def _metal_levels(n: int = 1200, seed: int = 42, span_db: float = 7.0) -> list[float]:
+    """10-13 dB block dynamics WITHOUT periodic pulsing (deterministic PRNG), median ~ -14 dBFS."""
+    import random
+
+    rng = random.Random(seed)
+    return [10 ** ((-14.0 + (rng.random() * 2 - 1) * span_db) / 20.0) for _ in range(n)]
+
+
+def _hardrock_levels(bpm: float = 130.0, n: int = 1200, seed: int = 7) -> list[float]:
+    """120-140 BPM hardrock: ~10 dB block dynamics plus a mild beat pulse."""
+    import random
+
+    rng = random.Random(seed)
+    lag = 600.0 / bpm
+    out = []
+    for i in range(n):
+        db = -14.0 + (rng.random() * 2 - 1) * 6.5
+        if (i / lag) % 1.0 < 0.2:
+            db += 1.5
+        out.append(10 ** (db / 20.0))
+    return out
+
+
+def test_d564_pulse_score_edges():
+    flat100 = _fixture_blocks([0.2] * 100)
+    assert wr.pulse_score({}, 160.0) is None  # no blocks
+    assert wr.pulse_score(_fixture_blocks([0.2] * 10), 160.0) is None  # < PULSE_MIN_BLOCKS
+    assert wr.pulse_score(flat100, None) is None  # bpm None
+    assert wr.pulse_score(flat100, 0.0) is None  # invalid bpm
+    assert wr.pulse_score(flat100, 150.0) == 0.0  # flat series -> no pulse (not None)
+    # too short to resolve the double lag: bpm 60 -> 2*lag = 20 blocks, need > 21
+    assert wr.pulse_score(_fixture_blocks([0.2] * wr.PULSE_MIN_BLOCKS), 60.0) is None
+
+
+def test_d564_pulse_separates_tekk_from_metal():
+    tekk = _fixture_blocks(_tekk_levels(160.0, 4, 2, 0.2, 0.55))
+    metal = _fixture_blocks(_metal_levels())
+    assert wr.pulse_score(tekk, 160.0) >= wr.TEKK_MIN_PULSE
+    # the metal fixture (no periodic pulse) must NOT pass the gate even at tekk BPM
+    assert wr.pulse_score(metal, 150.0) < wr.TEKK_MIN_PULSE
+
+
+def test_d564_tekk_fixtures_energy_80_95():
+    """D-564: hardtekk/uptempo/frenchcore fixtures (median ~ -14 dBFS, periodic RMS
+    pulse, bpm >= 145) take the tekk branch and land in 80-95."""
+    fixtures = {
+        "hardtekk_160": (160.0, _tekk_levels(160.0, 4, 2, 0.2, 0.55)),
+        "uptempo_210": (210.0, _tekk_levels(210.0, 6, 3, 0.2, 0.55)),
+        "frenchcore_205": (205.0, _tekk_levels(205.0, 6, 3, 0.2, 0.55)),
+    }
+    for name, (bpm, levels) in fixtures.items():
+        blocks = _fixture_blocks(levels)
+        m = wr.compute_track_metrics(blocks, bpm=bpm)
+        assert m["median_dbfs"] == pytest.approx(-14.0, abs=5.0), name  # calibrated near -14 dBFS
+        assert isinstance(m["energy_score"], int) and 0 <= m["energy_score"] <= 100
+        assert 80 <= m["energy_score"] <= 95, f"{name}: {m['energy_score']}"
+
+
+def test_d564_metal_hardrock_fixtures_energy_70_85():
+    """D-564: metal (10-13 dB dynamics, no pulse, bpm None or >= 145 without pulse) and
+    hardrock (120-140 BPM) take the general branch with the recalibrated dynamics
+    divisor and land in 70-85."""
+    fixtures = {
+        "metal_bpm_none": (None, _metal_levels()),
+        "metal_bpm150_no_pulse": (150.0, _metal_levels(seed=43)),
+        "hardrock_130": (130.0, _hardrock_levels(130.0)),
+    }
+    for name, (bpm, levels) in fixtures.items():
+        m = wr.compute_track_metrics(_fixture_blocks(levels), bpm=bpm)
+        assert 10.0 <= (m["dynamics_db"] or 0) <= 13.0 or name == "metal_bpm150_no_pulse", name
+        assert isinstance(m["energy_score"], int) and 0 <= m["energy_score"] <= 100
+        assert 70 <= m["energy_score"] <= 85, f"{name}: {m['energy_score']}"
+
+
+def test_d564_tekk_gate_requires_bpm_and_pulse():
+    """D-564: the tekk branch needs bpm >= TEKK_MIN_BPM AND pulse >= TEKK_MIN_PULSE -
+    the same blocks at 144.9 BPM or with a non-pulsing series take the general branch."""
+    levels = _tekk_levels(160.0, 4, 2, 0.2, 0.55)
+    blocks = _fixture_blocks(levels)
+    e_tekk = wr.compute_track_metrics(blocks, bpm=145.0)["energy_score"]
+    e_below = wr.compute_track_metrics(blocks, bpm=144.9)["energy_score"]
+    assert e_tekk != e_below  # gate switches the branch at exactly TEKK_MIN_BPM
+    assert 80 <= e_tekk <= 95
+    # metal blocks with a high BPM but no pulse -> general branch (gate not passed)
+    e_metal = wr.compute_track_metrics(_fixture_blocks(_metal_levels()), bpm=160.0)["energy_score"]
+    assert 70 <= e_metal <= 85
+
+
+def test_d564_apply_metrics_passes_row_bpm(db, event, song):
+    """D-564: _apply_metrics feeds row.bpm into compute_track_metrics - a recording row
+    with a tekk BPM and pulsing blocks gets the tekk-branch energy score."""
+    levels = _tekk_levels(160.0, 4, 2, 0.2, 0.55)[:100]
+    wr.merge_samples(db, event.id, "trk-m", 10000, _blocks(levels))
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    assert row.bpm is None
+    e_general = row.energy_score
+    row.bpm = 160.0
+    db.commit()
+    wr.merge_samples(db, event.id, "trk-m", 10000, [])  # no-op merge recomputes metrics
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    assert row.energy_score != e_general or 80 <= row.energy_score <= 95
+    assert 80 <= row.energy_score <= 95  # tekk branch active via row.bpm
