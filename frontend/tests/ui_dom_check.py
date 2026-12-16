@@ -4953,7 +4953,7 @@ def main() -> int:
                     "const key = document.querySelector(\"[data-testid='" + row_testid + "-waveform-key']\");"
                     "const bpm = document.querySelector(\"[data-testid='" + row_testid + "-waveform-bpm']\");"
                     "const probe = document.createElement('span');"
-                    "probe.style.fontSize = '12px'; probe.textContent = '0'; document.body.appendChild(probe);"
+                    "probe.style.fontSize = '12px'; probe.style.fontWeight = '600'; probe.textContent = '0'; document.body.appendChild(probe);"
                     "const ch = probe.getBoundingClientRect().width; probe.remove();"
                     "const r = (el) => { const b = el.getBoundingClientRect(); return {left: b.left, right: b.right, width: b.width, cx: b.left + b.width / 2}; };"
                     "const kt = key.firstElementChild.getBoundingClientRect();"
