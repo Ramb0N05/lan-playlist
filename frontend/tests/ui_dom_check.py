@@ -1167,18 +1167,29 @@ def main() -> int:
             set_daemon_playback(True, 1000)
             set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
             driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
-            try:
-                has("current-song", timeout=45.0)  # wait for current-song instead of fixed sleep (generous under CI load)
-            except Exception:
-                # transient backend stall during the reload -> one more full reload
-                driver.get(BACKEND_URL)
-                has("current-song", timeout=45.0)
-            if to_monitoring:
-                has("nav-admin").click()
-                time.sleep(0.8)
-                set_daemon_playback(True, 1000)  # keep the daemon report fresh for the monitoring fetch
-                has("tab-monitoring").click()
-                time.sleep(1.2)
+            # the SPA restores the last view from localStorage (App.tsx VIEW_KEY), so the reload
+            # may land directly on the restored admin monitoring page where no current-song
+            # element exists - accept both landing pages
+            deadline = time.time() + 45.0
+            while time.time() < deadline:
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-song']"):
+                    break
+                if to_monitoring and driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin']"):
+                    break
+                time.sleep(0.2)
+            if driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-song']"):
+                if to_monitoring:
+                    has("nav-admin").click()
+                    time.sleep(0.8)
+                    set_daemon_playback(True, 1000)  # keep the daemon report fresh for the monitoring fetch
+                    has("tab-monitoring").click()
+                    time.sleep(1.2)
+            else:
+                # landed on the restored monitoring page directly (or backend stall): make sure
+                # we really are on monitoring; otherwise one full reload to the public page
+                if not (to_monitoring and driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin']")):
+                    driver.get(BACKEND_URL)
+                    has("current-song", timeout=45.0)
 
         def assert_hint_for(val) -> None:
             if val in BADGE_TEXTS:
