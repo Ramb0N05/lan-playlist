@@ -139,83 +139,97 @@ async def add_song(
     overrides: set[str] | None = None,
     override_comment: str | None = None,
 ) -> Song:
-    """User/admin submission through the validation chain (ANF-036)."""
-    track = await get_track_metadata(db, spotify_client, track_id, admin_token)
-    state = None
-    if user is not None:
-        day_index = _current_day_index(db, event)
-        state = budget.ensure_state(db, event, config, user.id, day_index)
-    ctx = ChainContext(
-        event=event, config=config, state=state,
-        track_duration_ms=track.duration_ms,
-        duplicate=duplicate_in_playlist(db, event.id, track_id),
-        privileged=user is None,
-    )
-    try:
-        fired = run_chain(db, ctx, overrides=overrides if user is None or overrides else overrides)
-    except ChainViolation as exc:
-        db.rollback()
-        raise PlaylistError(exc.status, exc.code, exc.message, exc.details)
+    """User/admin submission through the validation chain (ANF-036).
 
-    if fired and not override_comment:
-        db.rollback()
-        raise PlaylistError(422, "comment_required", "Bei Grenzwert-Übergehung ist ein Kommentar Pflicht (ANF-034)")
+    D-567: the synchronous DB sections run via run_in_threadpool, never inline on the
+    event loop - adding a song must not block the main process (the UI stays fully
+    usable); the Spotify calls stay on the loop as before."""
+    from fastapi.concurrency import run_in_threadpool
+
+    track = await get_track_metadata(db, spotify_client, track_id, admin_token)
+
+    def _validate() -> tuple:
+        state = None
+        if user is not None:
+            day_index = _current_day_index(db, event)
+            state = budget.ensure_state(db, event, config, user.id, day_index)
+        ctx = ChainContext(
+            event=event, config=config, state=state,
+            track_duration_ms=track.duration_ms,
+            duplicate=duplicate_in_playlist(db, event.id, track_id),
+            privileged=user is None,
+        )
+        try:
+            fired = run_chain(db, ctx, overrides=overrides if user is None or overrides else overrides)
+        except ChainViolation as exc:
+            db.rollback()
+            raise PlaylistError(exc.status, exc.code, exc.message, exc.details)
+        if fired and not override_comment:
+            db.rollback()
+            raise PlaylistError(422, "comment_required", "Bei Grenzwert-Übergehung ist ein Kommentar Pflicht (ANF-034)")
+        return state, fired
+
+    state, fired = await run_in_threadpool(_validate)
 
     response = await spotify_client.add_items(event.active_playlist_id, [f"spotify:track:{track_id}"], admin_token)
     snapshot = (response or {}).get("snapshot_id")
-    if snapshot:
-        _store_snapshot(db, event.id, snapshot)
-    # D-559: the position follows the configured add_mode (decision tree); after the
-    # Spotify append the DB positions are adjusted (renumber pattern) and the sync-pending
-    # marker is set so the watchdog transfers the order - no extra Spotify calls per position
-    position = _compute_add_position(db, event, config, track_id)
-    _set_sync_pending(db, event.id)  # D-101/D-559: next tick reconciles the new order once
-    song = Song(
-        event_id=event.id,
-        spotify_track_id=track_id,
-        title=track.title,
-        artist=track.artist,
-        duration_ms=track.duration_ms,
-        added_by_user_id=user.id if user else None,
-        added_at=utcnow_iso(),
-        position_in_playlist=position,
-    )
-    db.add(song)
-    db.flush()
-    # D-559: an insert position <= song count shifts the existing songs right (no collision
-    # before renumber_positions, which sorts by position then id)
-    count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
-    if position <= count - 1:
-        for s in db.execute(select(Song).where(Song.event_id == event.id, Song.id != song.id)).scalars().all():
-            if s.position_in_playlist >= position:
-                s.position_in_playlist += 1
-    if user is not None and state is not None:
-        state.budget_remaining_sec -= track.duration_ms // 1000
-    action = "song_add_override" if fired else "song_add"
-    audit.log_action(
-        db, action,
-        {  # MOD-140: concrete details at write time (revert keys song_id/event_id/user_id unchanged)
-            "event_id": event.id, "song_id": None, "spotify_track_id": track_id,
-            "user_id": user.id if user else None,
-            "added_by_user_id": user.id if user else None,
-            "added_by": display_name_of(user) if user else None,
-            "title": track.title, "artist": track.artist,
-            "overridden_steps": fired,
-        },
-        actor_user_id=user.id if user else None,
-        spotify_snapshot_id=snapshot,
-        comment=override_comment,
-    )
-    song_id_holder = song
-    db.flush()
-    # patch payload with real song id
-    entry = db.execute(select(__import__("app.models", fromlist=["AuditLog"]).AuditLog).order_by(__import__("app.models", fromlist=["AuditLog"]).AuditLog.id.desc())).scalars().first()
-    payload = json.loads(entry.payload_json)
-    payload["song_id"] = song_id_holder.id
-    entry.payload_json = json.dumps(payload, ensure_ascii=False)
-    renumber_positions(db, event.id)
-    db.commit()
-    return song
+
+    def _persist() -> Song:
+        if snapshot:
+            _store_snapshot(db, event.id, snapshot)
+        # D-559: the position follows the configured add_mode (decision tree); after the
+        # Spotify append the DB positions are adjusted (renumber pattern) and the sync-pending
+        # marker is set so the watchdog transfers the order - no extra Spotify calls per position
+        position = _compute_add_position(db, event, config, track_id)
+        _set_sync_pending(db, event.id)  # D-101/D-559: next tick reconciles the new order once
+        song = Song(
+            event_id=event.id,
+            spotify_track_id=track_id,
+            title=track.title,
+            artist=track.artist,
+            duration_ms=track.duration_ms,
+            added_by_user_id=user.id if user else None,
+            added_at=utcnow_iso(),
+            position_in_playlist=position,
+        )
+        db.add(song)
+        db.flush()
+        # D-559: an insert position <= song count shifts the existing songs right (no collision
+        # before renumber_positions, which sorts by position then id)
+        count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
+        if position <= count - 1:
+            for s in db.execute(select(Song).where(Song.event_id == event.id, Song.id != song.id)).scalars().all():
+                if s.position_in_playlist >= position:
+                    s.position_in_playlist += 1
+        if user is not None and state is not None:
+            state.budget_remaining_sec -= track.duration_ms // 1000
+        action = "song_add_override" if fired else "song_add"
+        audit.log_action(
+            db, action,
+            {  # MOD-140: concrete details at write time (revert keys song_id/event_id/user_id unchanged)
+                "event_id": event.id, "song_id": None, "spotify_track_id": track_id,
+                "user_id": user.id if user else None,
+                "added_by_user_id": user.id if user else None,
+                "added_by": display_name_of(user) if user else None,
+                "title": track.title, "artist": track.artist,
+                "overridden_steps": fired,
+            },
+            actor_user_id=user.id if user else None,
+            spotify_snapshot_id=snapshot,
+            comment=override_comment,
+        )
+        song_id_holder = song
+        db.flush()
+        # patch payload with real song id
+        entry = db.execute(select(__import__("app.models", fromlist=["AuditLog"]).AuditLog).order_by(__import__("app.models", fromlist=["AuditLog"]).AuditLog.id.desc())).scalars().first()
+        payload = json.loads(entry.payload_json)
+        payload["song_id"] = song_id_holder.id
+        entry.payload_json = json.dumps(payload, ensure_ascii=False)
+        renumber_positions(db, event.id)
+        db.commit()
+        return song
+
+    return await run_in_threadpool(_persist)
 
 
 def _playlist_entry_track(entry: dict) -> dict | None:
@@ -592,21 +606,31 @@ async def ensure_playlist_synced(db: Session, spotify_client, event: Event, admi
     """
     if not admin_token:
         return {"synced": False, "reason": "no admin token"}
+    from fastapi.concurrency import run_in_threadpool
+
     playlist = await spotify_client.get_playlist(event.active_playlist_id, admin_token)
     snapshot = playlist.get("snapshot_id")
-    stored = _get_stored_snapshot(db, event.id)
-    song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
+    # D-567: the synchronous DB reads/writes run in the threadpool, not on the event loop
+    stored, song_count, initial_done = await run_in_threadpool(
+        lambda: (_get_stored_snapshot(db, event.id),
+                 db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one(),
+                 _get_initial_sync_done(db, event.id))
+    )
     if snapshot is not None and snapshot == stored and song_count > 0:
         return {"synced": True, "skipped": True, "snapshot_id": snapshot, "songs": song_count}
-    if song_count == 0 and _get_initial_sync_done(db, event.id):
+    if song_count == 0 and initial_done:
         # initial sync already ran once for this event (playlist may legitimately stay empty)
         return {"synced": True, "skipped": True, "snapshot_id": snapshot, "songs": 0}
     result = await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
-    if song_count == 0:
-        _set_initial_sync_done(db, event.id)
-    if snapshot is not None:
-        _store_snapshot(db, event.id, snapshot)
+
+    def _finish() -> None:
+        if song_count == 0:
+            _set_initial_sync_done(db, event.id)
+        if snapshot is not None:
+            _store_snapshot(db, event.id, snapshot)
         db.commit()
+
+    await run_in_threadpool(_finish)
     return result
 
 
@@ -659,8 +683,11 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
     # Phase 2: the complete reconcile in one short write transaction - this helper
     # is fully synchronous (no await), so the write lock is never held across an
     # await point and parallel writers (metrics upsert, other sessions) never
-    # hit "database is locked" while the sync is running
-    return _reconcile_playlist_sync(db, event, entries, raw_items, raw_total, first_raw)
+    # hit "database is locked" while the sync is running. D-567: the synchronous
+    # reconcile runs in the threadpool, not inline on the event loop.
+    from fastapi.concurrency import run_in_threadpool
+
+    return await run_in_threadpool(_reconcile_playlist_sync, db, event, entries, raw_items, raw_total, first_raw)
 
 
 def _reconcile_playlist_sync(db: Session, event: Event, entries: list[tuple[str, dict]], raw_items: int, raw_total, first_raw: dict | None = None) -> dict:
@@ -773,11 +800,17 @@ async def sync_event_playlist(db: Session, spotify_client, event: Event, admin_t
     }
     result = await sync_playlist_from_spotify(db, spotify_client, event, admin_token)
     # D-529: meta + snapshot are stored in ONE short write transaction AFTER the
-    # item pagination - no write lock is held across the network awaits above
-    _store_playlist_meta(db, event.id, meta)
-    if snapshot is not None:
-        _store_snapshot(db, event.id, snapshot)
-    db.commit()
+    # item pagination - no write lock is held across the network awaits above.
+    # D-567: the synchronous write runs in the threadpool, not inline on the event loop
+    from fastapi.concurrency import run_in_threadpool
+
+    def _finish() -> None:
+        _store_playlist_meta(db, event.id, meta)
+        if snapshot is not None:
+            _store_snapshot(db, event.id, snapshot)
+        db.commit()
+
+    await run_in_threadpool(_finish)
     return result
 
 

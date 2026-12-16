@@ -8,6 +8,7 @@ heartbeat route directly with a waveform_samples payload.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -2575,3 +2576,95 @@ def test_d563_reset_recording_clears_noise_pending_count(db, event, song):
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row.noise_pending_count == 0
     assert row.recording_plays == 0 and row.revalidation_pending == 0
+
+
+# --- D-567: heartbeat waveform merges run parallel to a playlist sync, no lock errors ---
+
+
+async def test_d567_heartbeat_waveform_merge_parallel_to_sync(file_db, monkeypatch):
+    """D-567: heartbeats carrying waveform_samples run while a playlist sync is parked
+    between page fetches - no 'database is locked', the heartbeat answers fast with the
+    waveform_ack, the merges land in the recording row, and the SSE blocks delta is
+    published (parallel to the sync, after the commit)."""
+    import threading
+    import time
+
+    from sqlalchemy import select
+
+    from app.models import Event, PlaybackDevice, Song
+    from app.services import live as live_hub
+    from app.services.playback import hash_token
+    from app.services.playlist import sync_playlist_from_spotify
+    from tests.conftest import GatedPagesClient
+
+    _daemon_mode(monkeypatch)
+    session, session_factory, event = file_db
+    seed = session_factory()
+    seed.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), restart_on_exit=1, created_at=to_iso(datetime.now(timezone.utc))))
+    seed.add(Song(event_id=event.id, spotify_track_id="trk-rec", title="Testlied", artist="Künstler",
+                  duration_ms=200000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    seed.commit()
+    seed.close()
+
+    published: list[tuple[str, dict]] = []
+    monkeypatch.setattr(live_hub, "publish", lambda kind, payload: published.append((kind, payload)))
+
+    errors: list[str] = []
+    hb_secs: list[float] = []
+    acks: list = []
+
+    def run_heartbeat(samples):
+        s2 = session_factory()
+        try:
+            payload = {
+                "spotify_process_status": "running",
+                "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 3000},
+                "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}],
+                "waveform_samples": samples,
+            }
+            t0 = time.monotonic()
+            res = device_routes.heartbeat(payload, db=s2, x_device_token="tok")
+            hb_secs.append(time.monotonic() - t0)
+            acks.append(res.get("waveform_ack"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"heartbeat: {exc!r}")
+        finally:
+            s2.close()
+
+    def _item(tid):
+        return {"item": {"id": tid, "type": "track", "name": f"Song {tid}", "artists": [{"name": "K"}],
+                         "duration_ms": 1000, "album": {"images": []}}}
+
+    items = [_item("trk-rec")] + [_item(f"{i:022d}") for i in range(250)]
+    client = GatedPagesClient(items, gate_after_call=2)
+    sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
+    await asyncio.sleep(0.1)
+    assert client.calls == 2  # sync parked between pages
+
+    threads = [
+        threading.Thread(target=run_heartbeat, args=([[0, [0.5, 0.5]], [1, [0.6, 0.6]]],)),
+        threading.Thread(target=run_heartbeat, args=([[2, [0.7, 0.7]], [3, [0.8, 0.8]]],)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    client.gate.set()
+    result = await sync_task
+
+    assert result["synced"] is True
+    assert not errors, errors
+    assert not any("database is locked" in e for e in errors)
+    assert hb_secs and max(hb_secs) < 5.0, f"heartbeat must answer fast: {hb_secs}"
+    assert all(a is not None and a >= 0 for a in acks), f"waveform_ack missing: {acks}"
+    # the merges landed despite the parallel sync
+    row = session.execute(
+        select(TrackWaveformRecording).where(TrackWaveformRecording.event_id == event.id, TrackWaveformRecording.spotify_track_id == "trk-rec")
+    ).scalar_one_or_none()
+    assert row is not None
+    blocks = wr._load_blocks(row)
+    assert set(blocks) >= {0, 1, 2, 3}, f"merged blocks missing: {sorted(blocks)}"
+    # the SSE blocks delta was published (parallel to the sync, after the commit)
+    block_events = [p for k, p in published if k == "blocks"]
+    assert block_events, "SSE blocks delta must be published"
+    assert any(ev.get("blocks_collected") == 4 for ev in block_events), block_events

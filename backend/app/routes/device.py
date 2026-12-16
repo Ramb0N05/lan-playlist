@@ -93,8 +93,288 @@ def _end_wf_play(db: Session, event_id: int, track_id: str, duration_ms: int, fi
     waveform_recording.finalize_recording(db, event_id, track_id, duration_ms)
 
 
+def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
+    """D-567: the heavy write side of a heartbeat (daemon log insert, play observation,
+    confirmed seconds, waveform session updates + merges, final_analysis/
+    apply_revalidation) in short BEGIN IMMEDIATE transactions via db.write_txn, so a
+    concurrent watchdog tick, playlist sync or add_song can never make the heartbeat
+    fail with "database is locked". Runs on its own short session in a background task
+    on the main loop in production, or inline on the request session in tests (no main
+    loop). Returns the SSE "blocks" delta to publish after the commit (None = no delta)."""
+    from ..db import write_txn
+    from ..scheduler.jobs import record_daemon_play_seconds, record_play_observation
+    from ..services import waveform_recording
+
+    # MOD-130: daemon log entries (dedup by boot_id+seq) - own short write transaction
+    log_work = work.get("log")
+    if log_work is not None:
+        write_txn(db, lambda s: logstore.record_daemon_logs(log_work["device_id"], log_work["entries"]))
+    # C1/E2: daemon-primary play counting + confirmed seconds
+    play = work.get("play")
+    if play:
+        def _play_writes(s: Session) -> None:
+            if play.get("song_changed"):
+                record_play_observation(s, play["event_id"], play["track_id"], observed_via="daemon")
+            prev_pos = play["prev_pos"] if play["same_track"] else 0
+            record_daemon_play_seconds(s, play["event_id"], play["track_id"], prev_pos, play["position_ms"])
+
+        write_txn(db, _play_writes)
+    # D-472/D-545/D-524: daemon-recorded waveform bookkeeping (mode "daemon" only)
+    wf = work.get("waveform")
+    if wf is None:
+        return None
+
+    def _wf_writes(s: Session) -> dict | None:
+        delta = None
+        wf_event_id = wf["event_id"]
+        prev_playback = wf["prev_playback"]
+        new_playback = wf["new_playback"]
+        waveform_samples = wf["waveform_samples"]
+        waveform_samples_prev = wf["waveform_samples_prev"]
+        hb_final_analysis = wf["final_analysis"]
+        hb_track_key, hb_track_mode, hb_bpm = wf["track_key"], wf["track_mode"], wf["bpm"]
+        song_changed = wf["song_changed"]
+        if isinstance(waveform_samples_prev, list) and waveform_samples_prev and prev_playback.get("title"):
+            # D-545: the previous track's pending end blocks (waveform_samples_prev) are
+            # assigned via the previous playback report (same matching as final_analysis)
+            # and merged into the PREVIOUS track's row HERE - before the
+            # "song_changed or not playing" branch below calls _end_wf_play for that track,
+            # so the tail counts for the A3 evaluation, apply_revalidation, play counting
+            # and finalize (a full raster can reach "complete" thanks to the tail)
+            prev_matched = match_daemon_track(s, wf_event_id, prev_playback.get("title"), prev_playback.get("artist"))
+            if prev_matched is not None:
+                prev_track = prev_matched.spotify_track_id
+                prev_duration = _track_duration_ms(s, prev_matched)
+                prev_row = waveform_recording.get_recording(s, wf_event_id, prev_track)
+                grid = prev_row.block_ms if prev_row is not None and prev_row.block_ms else waveform_recording.BLOCK_MS
+                expected = waveform_recording.expected_block_count(prev_duration, grid)
+                prev_sess = _wf_sessions.get((wf_event_id, prev_track))
+                prev_filtered: list = []
+                for idx, pair in waveform_recording.parse_samples(waveform_samples_prev):
+                    if expected > 0 and not 0 <= idx < expected:
+                        continue  # anchor extrapolation beyond the song end / silence / next track's start - dropped, must not extend the stored wave
+                    prev_filtered.append([idx, pair])
+                    if prev_sess is not None:
+                        prev_sess["levels"][idx] = waveform_recording.block_level(pair)
+                        if prev_sess.get("mode") == "full_revalidation":
+                            # dedup per block index: a re-delivery after a lost beat must not
+                            # enter the measurement history twice
+                            if all(sx[0] != idx for sx in prev_sess["samples"]):
+                                prev_sess["samples"].append([idx, pair])
+                        if idx not in prev_sess["existing"]:
+                            prev_sess["new"].add(idx)
+                        prev_sess["frontier"] = max(prev_sess["frontier"], idx + 1)
+                if prev_filtered:
+                    # upsert semantics of merge_samples unchanged (first write wins); NO SSE
+                    # "blocks" delta for prev samples - the frontend would patch them into the
+                    # live override of the NEW current song; the updated wave of the
+                    # previous song reaches the UI via the stored values on the next refetch
+                    waveform_recording.merge_samples(s, wf_event_id, prev_track, prev_duration, prev_filtered)
+        if isinstance(hb_final_analysis, dict) and prev_playback.get("title"):
+            # D-524/D-535: the daemon's final values land on the PREVIOUS song's recording row;
+            # the per-mode lifecycle (initial stores, partial_refetch ignores, full_revalidation
+            # compares against the pre-play baseline snapshot) decides what happens to them
+            prev_matched = match_daemon_track(s, wf_event_id, prev_playback.get("title"), prev_playback.get("artist"))
+            if prev_matched is not None:
+                prev_sess = _wf_sessions.get((wf_event_id, prev_matched.spotify_track_id))
+                prev_row = waveform_recording.get_recording(s, wf_event_id, prev_matched.spotify_track_id)
+                prev_mode = prev_sess.get("mode") if prev_sess is not None else waveform_recording.recording_mode(prev_row)
+                baseline = prev_sess.get("baseline") if prev_sess is not None else None
+                waveform_recording.apply_final_analysis(
+                    s, wf_event_id, prev_matched.spotify_track_id, hb_final_analysis, prev_mode, baseline,
+                )
+        wf_song = None
+        if new_playback.get("title"):
+            wf_song = match_daemon_track(s, wf_event_id, new_playback.get("title"), new_playback.get("artist"))
+        if wf_song is not None:
+            wf_duration = _track_duration_ms(s, wf_song)
+            wf_track = wf_song.spotify_track_id
+            wf_row = waveform_recording.get_recording(s, wf_event_id, wf_track)
+            wf_mode = waveform_recording.recording_mode(wf_row)
+            # D-508: a seamless repeat of the same song keeps the (playing, title,
+            # artist) key unchanged, so song_changed stays False - detect it via the
+            # position jump back (> REPEAT_JUMP_BACK_MS) and reset the play frontier
+            repeat_play = False
+            if not song_changed and new_playback.get("playing") and prev_playback.get("playing") and prev_playback.get("title"):
+                same_track = (prev_playback.get("title"), prev_playback.get("artist")) == (new_playback.get("title"), new_playback.get("artist"))
+                if same_track:
+                    try:
+                        jump_back = float(prev_playback.get("position_ms") or 0) - float(new_playback.get("position_ms") or 0)
+                    except (TypeError, ValueError):
+                        jump_back = 0.0
+                    repeat_play = jump_back > REPEAT_JUMP_BACK_MS
+            if (song_changed or repeat_play) and new_playback.get("playing"):
+                if repeat_play:
+                    # D-508: the previous play of this track ends before the repeat starts
+                    _end_wf_play(s, wf_event_id, wf_track, wf_duration, final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
+                if wf_row is not None and wf_row.status == "invalidated":
+                    # D-522: a new recording of an invalidated song begins -> the old wave
+                    # is dropped NOW (recordings_map/live_waveform stop serving it), the
+                    # card shows only the new blocks from the next status read on
+                    waveform_recording.reset_recording_for_rerecord(s, wf_event_id, wf_track)
+                # D-497: a new play of this track begins -> open its recording session
+                # D-503: "frontier" tracks the highest block index delivered in THIS
+                # play + 1 - the position floor of the status endpoint is derived from
+                # it, not from the length of the whole stored row
+                # D-535: "baseline" snapshots track_key/track_mode/bpm at session opening -
+                # the pre-play values the full_revalidation play-end comparison runs against
+                # (live values overwrite the row during the play)
+                _wf_sessions[(wf_event_id, wf_track)] = {
+                    "mode": wf_mode,
+                    "existing": waveform_recording.block_indices(wf_row),
+                    "new": set(),
+                    "levels": {},
+                    "samples": [],
+                    "frontier": 0,
+                    "baseline": {
+                        "track_key": wf_row.track_key if wf_row is not None else None,
+                        "track_mode": wf_row.track_mode if wf_row is not None else None,
+                        "bpm": wf_row.bpm if wf_row is not None else None,
+                    },
+                }
+            elif new_playback.get("playing") and (wf_event_id, wf_track) not in _wf_sessions:
+                # D-531: backend restart (or any lost session) mid-play - the first beat
+                # of the still-running play rebuilds the session from the row state, so
+                # frontier/blocks_collected, the SSE blocks delta, play counting and the
+                # A3 silence/noise evaluation keep working for the rest of the play;
+                # D-535: the baseline snapshot is rebuilt from the row state as well
+                _wf_sessions[(wf_event_id, wf_track)] = {
+                    "mode": wf_mode,
+                    "existing": waveform_recording.block_indices(wf_row),
+                    "new": set(),
+                    "levels": {},
+                    "samples": [],
+                    "frontier": 0,
+                    "baseline": {
+                        "track_key": wf_row.track_key if wf_row is not None else None,
+                        "track_mode": wf_row.track_mode if wf_row is not None else None,
+                        "bpm": wf_row.bpm if wf_row is not None else None,
+                    },
+                }
+            if isinstance(waveform_samples, list) and waveform_samples:
+                sess = _wf_sessions.get((wf_event_id, wf_track))
+                if sess is not None:
+                    for idx, pair in waveform_recording.parse_samples(waveform_samples):
+                        if idx not in sess["existing"]:
+                            sess["new"].add(idx)
+                        if sess["mode"] == "full_revalidation":
+                            # D-497: additionally hold the raw samples; they are compared
+                            # against the stored values block-by-block at play end
+                            sess["samples"].append([idx, pair])
+                        sess["levels"][idx] = waveform_recording.block_level(pair)
+                        sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
+                # D-522: EVERY mode merges into the row immediately and acks - live wave
+                # grows during the play, the SSE blocks delta is published and the daemon
+                # deletes confirmed samples (full_revalidation previously held everything
+                # in the session only: no merge, no ack, no delta until play end)
+                waveform_recording.merge_samples(s, wf_event_id, wf_track, wf_duration, waveform_samples)
+                if sess is not None:
+                    delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
+            if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
+                sess = _wf_sessions.get((wf_event_id, wf_track))
+                sess_mode = sess.get("mode") if sess is not None else wf_mode
+                if sess_mode == "partial_refetch":
+                    # D-535: a partial_refetch (or gap refetch) play must change NEITHER
+                    # the stored tonality/BPM NOR the published SSE delta - the display
+                    # keeps the stored values; only the blocks delta (samples) goes out
+                    if delta is None:
+                        delta = {
+                            "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                            "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                        }
+                else:
+                    # D-519: store the daemon-reported evaluated values on the recording row
+                    # and publish them with the blocks delta so the frontend updates live
+                    waveform_recording.set_analysis(s, wf_event_id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
+                    delta = {
+                        "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                        "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                        "track_key": hb_track_key,
+                        "track_mode": hb_track_mode,
+                        "bpm": hb_bpm,
+                    }
+            if song_changed or not new_playback.get("playing"):
+                prev_song = None
+                if prev_playback.get("title"):
+                    prev_song = match_daemon_track(s, wf_event_id, prev_playback.get("title"), prev_playback.get("artist"))
+                if prev_song is not None and prev_song.spotify_track_id != wf_song.spotify_track_id:
+                    # D-560: the final_analysis of the previous track feeds its R1 pending gate
+                    _end_wf_play(s, wf_event_id, prev_song.spotify_track_id, _track_duration_ms(s, prev_song),
+                                 final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
+                if not new_playback.get("playing"):
+                    _end_wf_play(s, wf_event_id, wf_song.spotify_track_id, wf_duration,
+                                 final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
+        return delta
+
+    return write_txn(db, _wf_writes)
+
+
+# D-567: bounded wait of the heartbeat worker thread on its background write task. The
+# wait itself never blocks the main loop (the sync DB work runs via run_in_threadpool
+# inside the task); the bound is only a backstop against a dead/stuck loop - on timeout
+# the heartbeat still answers, the task keeps running in the background.
+_HEARTBEAT_BG_WAIT_SEC = 30
+
+
+def _dispatch_heartbeat_writes(db: Session, work: dict) -> None:
+    """D-567: run the heavy heartbeat writes off the request path with their own short
+    session - on the main loop as a background task (the sync DB sections run via
+    run_in_threadpool, so the main loop stays free for GET endpoints and the SSE stream),
+    or inline on the request session when no main loop runs (tests). Either way the
+    writes use short BEGIN IMMEDIATE transactions (db.write_txn), so a concurrent
+    watchdog tick, playlist sync or add_song can never make the heartbeat fail with
+    "database is locked"."""
+    import asyncio
+    import concurrent.futures
+    import logging
+
+    from fastapi.concurrency import run_in_threadpool
+
+    from ..scheduler import jobs as jobs_mod
+
+    logger = logging.getLogger("lan-playlist")
+    if jobs_mod.main_loop_running():
+        loop = jobs_mod.main_loop()
+
+        async def _bg() -> None:
+            # the request session is handed off: the calling worker thread is parked in
+            # .result() below, so the session is never used concurrently; the sync DB
+            # work itself runs in the threadpool and never blocks the main loop
+            try:
+                delta = await run_in_threadpool(_process_heartbeat_writes, db, work)
+                if delta is not None:
+                    from ..services import live as live_hub
+
+                    try:
+                        live_hub.publish("blocks", delta)
+                    except Exception:
+                        pass  # never let the live stream break the background task
+            except Exception:
+                logger.exception("heartbeat background writes failed")
+
+        try:
+            asyncio.run_coroutine_threadsafe(_bg(), loop).result(timeout=_HEARTBEAT_BG_WAIT_SEC)
+        except concurrent.futures.TimeoutError:
+            logger.warning("heartbeat background writes did not finish within %ss - answering anyway", _HEARTBEAT_BG_WAIT_SEC)
+        except Exception:
+            logger.exception("heartbeat background write task failed")
+    else:
+        wf_delta = _process_heartbeat_writes(db, work)
+        if wf_delta is not None:
+            from ..services import live as live_hub
+
+            try:
+                live_hub.publish("blocks", wf_delta)
+            except Exception:
+                pass  # never let the live stream break the heartbeat
+
+
 @router.post("/heartbeat")
 def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str | None = Header(default=None)):
+    # D-567: the heartbeat answers immediately - only cheap reads and one short
+    # device-row write (BEGIN IMMEDIATE + retry) run on the request session; all heavy
+    # writes (daemon logs, play observation, confirmed seconds, waveform merges,
+    # final_analysis) are dispatched via _dispatch_heartbeat_writes
     if not x_device_token:
         raise HTTPException(401, {"error": {"code": "no_token", "message": "Device-Token fehlt"}})
     token_hash = hash_token(x_device_token)
@@ -104,16 +384,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     if "playback" not in payload:
         raise HTTPException(422, {"error": {"code": "missing_playback", "message": "Heartbeat ohne playback-Feld (leichtes Payload muss playback enthalten)"}})
     received_at = datetime.now(timezone.utc)
-    device.last_seen = utcnow_iso()
-    device.spotify_process_status = payload.get("spotify_process_status")
-    if payload.get("daemon_version"):
-        device.daemon_version = str(payload["daemon_version"])  # D-500: persists, shown even when offline
-    # MOD-130: daemon log entries are stored separately (dedup by boot_id+seq),
-    # NOT merged into last_report_json (no keep-last-known for logs)
+    # MOD-130: daemon log entries are stored separately (dedup by boot_id+seq), NOT
+    # merged into last_report_json (no keep-last-known for logs); the insert happens in
+    # the background write, the ack is computed from the payload itself (the same value
+    # record_daemon_logs returns: the highest integer seq of the batch)
     log_entries = payload.pop("log", None)
     log_ack = None
     if isinstance(log_entries, list) and log_entries:
-        log_ack = logstore.record_daemon_logs(device.id, log_entries)
+        log_ack = max((e.get("seq") for e in log_entries if isinstance(e, dict) and isinstance(e.get("seq"), int)), default=0)
     # D-472: waveform samples travel like the log entries - popped before the
     # keep-last-known merge so they never land in last_report_json
     waveform_samples = payload.pop("waveform_samples", None)
@@ -149,109 +427,48 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         except Exception:
             previous = {}
     merged = {**previous, **payload}
-    device.last_report_json = json.dumps(merged, ensure_ascii=False)
-    if payload.get("listener_address"):
-        device.listener_address = payload["listener_address"]
     new_playback = payload.get("playback") or {}
     prev_playback = previous.get("playback") or {}
     song_changed = bool(new_playback.get("title")) and (
         new_playback.get("title"), new_playback.get("artist"), bool(new_playback.get("playing"))
     ) != (prev_playback.get("title"), prev_playback.get("artist"), bool(prev_playback.get("playing")))
-    # C1: daemon-primary play counting - a fresh heartbeat with playing=true and a song
-    # change records the playback start server-side (observed_via="daemon"), before the
-    # commit; the marker last_play_start_{event_id} in record_play_observation keeps the
-    # web_api fallback in watchdog_tick from double-counting the same start
+    # C1: daemon-primary play counting - the record_play_observation /
+    # record_daemon_play_seconds writes move to the background task (D-567)
     hb_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
     # D-509: matched Song of the current playback (also while paused), used for the
     # track identity of the SSE position events
     hb_song = None
     if hb_event is not None and new_playback.get("title"):
         hb_song = match_daemon_track(db, hb_event.id, new_playback.get("title"), new_playback.get("artist"))
-    if new_playback.get("playing") and new_playback.get("title"):
-        from ..scheduler.jobs import record_daemon_play_seconds, record_play_observation
-
-        event = hb_event
-        if event is not None:
-            song = hb_song
-            if song is not None:
-                if song_changed:
-                    record_play_observation(db, event.id, song.spotify_track_id, observed_via="daemon")
-                # E2: only daemon reports confirm seconds; the covered song seconds of
-                # consecutive reports (same track, playing, advancing position_ms) are
-                # credited one by one to the current PlayHistory row
-                same_track = (prev_playback.get("title"), prev_playback.get("artist")) == (new_playback.get("title"), new_playback.get("artist"))
-                prev_pos = prev_playback.get("position_ms") if same_track and prev_playback.get("playing") else 0
-                record_daemon_play_seconds(db, event.id, song.spotify_track_id, prev_pos, new_playback.get("position_ms"))
-    # D-472: daemon-recorded waveform (mode "daemon" only) - merge samples, ack them,
-    # finalize on track change/stop, request recording when data is missing
+    # D-472: response-side waveform values - waveform_ack comes from the payload itself
+    # (highest parsed block index of the batch, exactly what merge_samples returns);
+    # record_request is read from the recording row - in production BEFORE the background
+    # merge runs (the response must not wait for it), in tests AFTER the inline merge
+    # (same order as the old single-transaction heartbeat)
     waveform_ack = None
     record_request = None
     wf_record_push = None  # D-516: (device_id, args) to push actively per /command on a play start
-    wf_delta = None  # D-506: (samples, frontier) published to the SSE stream after commit
+    wf_work: dict | None = None
     if get_settings().waveform_source == "daemon":
         from ..services import waveform_recording
 
         wf_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
-        if isinstance(waveform_samples_prev, list) and waveform_samples_prev and wf_event is not None and prev_playback.get("title"):
-            # D-545: the previous track's pending end blocks (waveform_samples_prev) are
-            # assigned via the previous playback report (same matching as final_analysis)
-            # and merged into the PREVIOUS track's row HERE - before the
-            # "song_changed or not playing" branch below calls _end_wf_play for that track,
-            # so the tail counts for the A3 evaluation, apply_revalidation, play counting
-            # and finalize (a full raster can reach "complete" thanks to the tail)
-            prev_matched = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
-            if prev_matched is not None:
-                prev_track = prev_matched.spotify_track_id
-                prev_duration = _track_duration_ms(db, prev_matched)
-                prev_row = waveform_recording.get_recording(db, wf_event.id, prev_track)
-                grid = prev_row.block_ms if prev_row is not None and prev_row.block_ms else waveform_recording.BLOCK_MS
-                expected = waveform_recording.expected_block_count(prev_duration, grid)
-                prev_sess = _wf_sessions.get((wf_event.id, prev_track))
-                prev_filtered: list = []
-                for idx, pair in waveform_recording.parse_samples(waveform_samples_prev):
-                    if expected > 0 and not 0 <= idx < expected:
-                        continue  # anchor extrapolation beyond the song end / silence / next track's start - dropped, must not extend the stored wave
-                    prev_filtered.append([idx, pair])
-                    if prev_sess is not None:
-                        prev_sess["levels"][idx] = waveform_recording.block_level(pair)
-                        if prev_sess.get("mode") == "full_revalidation":
-                            # dedup per block index: a re-delivery after a lost beat must not
-                            # enter the measurement history twice
-                            if all(s[0] != idx for s in prev_sess["samples"]):
-                                prev_sess["samples"].append([idx, pair])
-                        if idx not in prev_sess["existing"]:
-                            prev_sess["new"].add(idx)
-                        prev_sess["frontier"] = max(prev_sess["frontier"], idx + 1)
-                if prev_filtered:
-                    # upsert semantics of merge_samples unchanged (first write wins); NO SSE
-                    # "blocks" delta for prev samples - the frontend would patch them into
-                    # the live override of the NEW current song; the updated wave of the
-                    # previous song reaches the UI via the stored values on the next refetch
-                    waveform_recording.merge_samples(db, wf_event.id, prev_track, prev_duration, prev_filtered)
-        if isinstance(hb_final_analysis, dict) and wf_event is not None and prev_playback.get("title"):
-            # D-524/D-535: the daemon's final values land on the PREVIOUS song's recording row;
-            # the per-mode lifecycle (initial stores, partial_refetch ignores, full_revalidation
-            # compares against the pre-play baseline snapshot) decides what happens to them
-            prev_matched = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
-            if prev_matched is not None:
-                prev_sess = _wf_sessions.get((wf_event.id, prev_matched.spotify_track_id))
-                prev_row = waveform_recording.get_recording(db, wf_event.id, prev_matched.spotify_track_id)
-                prev_mode = prev_sess.get("mode") if prev_sess is not None else waveform_recording.recording_mode(prev_row)
-                baseline = prev_sess.get("baseline") if prev_sess is not None else None
-                waveform_recording.apply_final_analysis(
-                    db, wf_event.id, prev_matched.spotify_track_id, hb_final_analysis, prev_mode, baseline,
-                )
         wf_song = None
         if wf_event is not None and new_playback.get("title"):
             wf_song = match_daemon_track(db, wf_event.id, new_playback.get("title"), new_playback.get("artist"))
-        if wf_event is not None and wf_song is not None:
+        if isinstance(waveform_samples, list) and waveform_samples and wf_event is not None and wf_song is not None:
+            parsed = waveform_recording.parse_samples(waveform_samples)
+            waveform_ack = max((idx for idx, _ in parsed), default=-1)
+
+        def _compute_record_request() -> tuple[dict | None, tuple | None]:
+            """record_request + optional active push from the CURRENT row state (reads only)."""
+            if wf_event is None or wf_song is None:
+                return None, None
             wf_duration = _track_duration_ms(db, wf_song)
             wf_track = wf_song.spotify_track_id
             wf_row = waveform_recording.get_recording(db, wf_event.id, wf_track)
             wf_mode = waveform_recording.recording_mode(wf_row)
-            # D-508: a seamless repeat of the same song keeps the (playing, title,
-            # artist) key unchanged, so song_changed stays False - detect it via the
-            # position jump back (> REPEAT_JUMP_BACK_MS) and reset the play frontier
+            # D-508: seamless-repeat detection via the position jump back (> REPEAT_JUMP_BACK_MS)
             repeat_play = False
             if not song_changed and new_playback.get("playing") and prev_playback.get("playing") and prev_playback.get("title"):
                 same_track = (prev_playback.get("title"), prev_playback.get("artist")) == (new_playback.get("title"), new_playback.get("artist"))
@@ -261,131 +478,99 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                     except (TypeError, ValueError):
                         jump_back = 0.0
                     repeat_play = jump_back > REPEAT_JUMP_BACK_MS
-            if (song_changed or repeat_play) and new_playback.get("playing"):
-                if repeat_play:
-                    # D-508: the previous play of this track ends before the repeat starts
-                    _end_wf_play(db, wf_event.id, wf_track, wf_duration, final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
-                if wf_row is not None and wf_row.status == "invalidated":
-                    # D-522: a new recording of an invalidated song begins -> the old wave
-                    # is dropped NOW (recordings_map/live_waveform stop serving it), the
-                    # card shows only the new blocks from the next status read on
-                    waveform_recording.reset_recording_for_rerecord(db, wf_event.id, wf_track)
-                # D-497: a new play of this track begins -> open its recording session
-                # D-503: "frontier" tracks the highest block index delivered in THIS
-                # play + 1 - the position floor of the status endpoint is derived from
-                # it, not from the length of the whole stored row
-                # D-535: "baseline" snapshots track_key/track_mode/bpm at session opening -
-                # the pre-play values the full_revalidation play-end comparison runs against
-                # (live values overwrite the row during the play)
-                _wf_sessions[(wf_event.id, wf_track)] = {
-                    "mode": wf_mode,
-                    "existing": waveform_recording.block_indices(wf_row),
-                    "new": set(),
-                    "levels": {},
-                    "samples": [],
-                    "frontier": 0,
-                    "baseline": {
-                        "track_key": wf_row.track_key if wf_row is not None else None,
-                        "track_mode": wf_row.track_mode if wf_row is not None else None,
-                        "bpm": wf_row.bpm if wf_row is not None else None,
-                    },
-                }
-            elif new_playback.get("playing") and (wf_event.id, wf_track) not in _wf_sessions:
-                # D-531: backend restart (or any lost session) mid-play - the first beat
-                # of the still-running play rebuilds the session from the row state, so
-                # frontier/blocks_collected, the SSE blocks delta, play counting and the
-                # A3 silence/noise evaluation keep working for the rest of the play;
-                # D-535: the baseline snapshot is rebuilt from the row state as well
-                _wf_sessions[(wf_event.id, wf_track)] = {
-                    "mode": wf_mode,
-                    "existing": waveform_recording.block_indices(wf_row),
-                    "new": set(),
-                    "levels": {},
-                    "samples": [],
-                    "frontier": 0,
-                    "baseline": {
-                        "track_key": wf_row.track_key if wf_row is not None else None,
-                        "track_mode": wf_row.track_mode if wf_row is not None else None,
-                        "bpm": wf_row.bpm if wf_row is not None else None,
-                    },
-                }
-            if isinstance(waveform_samples, list) and waveform_samples:
-                sess = _wf_sessions.get((wf_event.id, wf_track))
-                if sess is not None:
-                    for idx, pair in waveform_recording.parse_samples(waveform_samples):
-                        if idx not in sess["existing"]:
-                            sess["new"].add(idx)
-                        if sess["mode"] == "full_revalidation":
-                            # D-497: additionally hold the raw samples; they are compared
-                            # against the stored values block-by-block at play end
-                            sess["samples"].append([idx, pair])
-                        sess["levels"][idx] = waveform_recording.block_level(pair)
-                        sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
-                # D-522: EVERY mode merges into the row immediately and acks - live wave
-                # grows during the play, the SSE blocks delta is published and the daemon
-                # deletes confirmed samples (full_revalidation previously held everything
-                # in the session only: no merge, no ack, no delta until play end)
-                waveform_ack = waveform_recording.merge_samples(db, wf_event.id, wf_track, wf_duration, waveform_samples)
-                if sess is not None:
-                    wf_delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
-            if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
-                sess = _wf_sessions.get((wf_event.id, wf_track))
-                sess_mode = sess.get("mode") if sess is not None else wf_mode
-                if sess_mode == "partial_refetch":
-                    # D-535: a partial_refetch (or gap refetch) play must change NEITHER
-                    # the stored tonality/BPM NOR the published SSE delta - the display
-                    # keeps the stored values; only the blocks delta (samples) goes out
-                    if wf_delta is None:
-                        wf_delta = {
-                            "samples": waveform_samples if isinstance(waveform_samples, list) else [],
-                            "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
-                        }
-                else:
-                    # D-519: store the daemon-reported evaluated values on the recording row
-                    # and publish them with the blocks delta so the frontend updates live
-                    waveform_recording.set_analysis(db, wf_event.id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
-                    wf_delta = {
-                        "samples": waveform_samples if isinstance(waveform_samples, list) else [],
-                        "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
-                        "track_key": hb_track_key,
-                        "track_mode": hb_track_mode,
-                        "bpm": hb_bpm,
-                    }
-            if song_changed or not new_playback.get("playing"):
-                prev_song = None
-                if prev_playback.get("title"):
-                    prev_song = match_daemon_track(db, wf_event.id, prev_playback.get("title"), prev_playback.get("artist"))
-                if prev_song is not None and prev_song.spotify_track_id != wf_song.spotify_track_id:
-                    # D-560: the final_analysis of the previous track feeds its R1 pending gate
-                    _end_wf_play(db, wf_event.id, prev_song.spotify_track_id, _track_duration_ms(db, prev_song),
-                                 final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
-                if not new_playback.get("playing"):
-                    _end_wf_play(db, wf_event.id, wf_song.spotify_track_id, wf_duration,
-                                 final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
-            if waveform_recording.needs_recording(db, wf_event.id, wf_track):
-                # D-497: the request carries the recording mode (initial |
-                # full_revalidation | partial_refetch); D-493: only in partial_refetch
-                # mode it also carries the missing block indices of the window
-                # [current_block, current_block + 100] so the daemon captures exactly
-                # those blocks; refreshed with every heartbeat
-                try:
-                    cur_block = max(0, int(float(new_playback.get("position_ms") or 0) // 100))
-                except (TypeError, ValueError):
-                    cur_block = 0
-                record_request = {
-                    "spotify_track_id": wf_track,
-                    "duration_ms": wf_duration,
-                    "mode": wf_mode,
-                }
-                if wf_mode == "partial_refetch":
-                    record_request["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)
-                if song_changed or repeat_play:
-                    # D-516: a play start with a recording-needed waveform -> push the
-                    # record request actively to the daemon (fire-and-forget after commit)
-                    wf_record_push = (device.id, dict(record_request))
-    db.commit()
-    # D-506: publish live events to all open SSE connections (thread-safe; the route
-    # runs in a worker thread, the stream generators live on the event loop)
+            if not waveform_recording.needs_recording(db, wf_event.id, wf_track):
+                return None, None
+            # D-497: the request carries the recording mode (initial |
+            # full_revalidation | partial_refetch); D-493: only in partial_refetch
+            # mode it also carries the missing block indices of the window
+            # [current_block, current_block + 100] so the daemon captures exactly
+            # those blocks; refreshed with every heartbeat
+            try:
+                cur_block = max(0, int(float(new_playback.get("position_ms") or 0) // 100))
+            except (TypeError, ValueError):
+                cur_block = 0
+            req = {
+                "spotify_track_id": wf_track,
+                "duration_ms": wf_duration,
+                "mode": wf_mode,
+            }
+            if wf_mode == "partial_refetch":
+                req["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)
+            push = None
+            if song_changed or repeat_play:
+                # D-516: a play start with a recording-needed waveform -> push the
+                # record request actively to the daemon (fire-and-forget after commit)
+                push = (device.id, dict(req))
+            return req, push
+
+        if wf_event is not None and wf_song is not None:
+            wf_work = {
+                "event_id": wf_event.id,
+                "prev_playback": prev_playback,
+                "new_playback": new_playback,
+                "waveform_samples": waveform_samples,
+                "waveform_samples_prev": waveform_samples_prev,
+                "final_analysis": hb_final_analysis,
+                "track_key": hb_track_key,
+                "track_mode": hb_track_mode,
+                "bpm": hb_bpm,
+                "song_changed": song_changed,
+            }
+            from ..scheduler import jobs as jobs_mod
+
+            if jobs_mod.main_loop_running():
+                # production: answer from the pre-merge row state, the merge runs in the
+                # background task - the heartbeat response never waits for it
+                record_request, wf_record_push = _compute_record_request()
+    # the heavy writes (daemon logs, play observation, seconds, waveform merges) - own
+    # short transactions, dispatched off the request path (D-567)
+    work: dict = {}
+    if isinstance(log_entries, list) and log_entries:
+        work["log"] = {"device_id": device.id, "entries": log_entries}
+    if new_playback.get("playing") and new_playback.get("title") and hb_event is not None and hb_song is not None:
+        # E2: only daemon reports confirm seconds; the covered song seconds of
+        # consecutive reports (same track, playing, advancing position_ms) are
+        # credited one by one to the current PlayHistory row
+        same_track = (prev_playback.get("title"), prev_playback.get("artist")) == (new_playback.get("title"), new_playback.get("artist"))
+        prev_pos = prev_playback.get("position_ms") if same_track and prev_playback.get("playing") else 0
+        work["play"] = {
+            "event_id": hb_event.id,
+            "track_id": hb_song.spotify_track_id,
+            "song_changed": song_changed,
+            "same_track": same_track,
+            "prev_pos": prev_pos,
+            "position_ms": new_playback.get("position_ms"),
+        }
+    if wf_work is not None:
+        work["waveform"] = wf_work
+
+    # D-567: one short device-row write (BEGIN IMMEDIATE + bounded retry) on the request
+    # session - the rollback inside write_txn first ends the read snapshot of the
+    # lookups above, so the session never upgrades a read into a write transaction
+    from ..db import write_txn
+
+    def _device_write(s: Session) -> None:
+        dev = s.execute(select(PlaybackDevice).where(PlaybackDevice.device_token_hash == token_hash)).scalar_one()
+        dev.last_seen = utcnow_iso()
+        dev.spotify_process_status = payload.get("spotify_process_status")
+        if payload.get("daemon_version"):
+            dev.daemon_version = str(payload["daemon_version"])  # D-500: persists, shown even when offline
+        dev.last_report_json = json.dumps(merged, ensure_ascii=False)
+        if payload.get("listener_address"):
+            dev.listener_address = payload["listener_address"]
+
+    write_txn(db, _device_write)
+    # heavy writes: background task on the main loop (production) or inline (tests)
+    if work:
+        _dispatch_heartbeat_writes(db, work)
+    if wf_work is not None and record_request is None and not jobs_mod.main_loop_running():
+        # tests (no main loop): the heavy writes ran inline above, so the record request
+        # is computed from the post-merge row state - same order as the old
+        # single-transaction heartbeat
+        record_request, wf_record_push = _compute_record_request()
+    # D-506: publish the position event to all open SSE connections (thread-safe; the
+    # route runs in a worker thread, the stream generators live on the event loop); the
+    # waveform "blocks" delta is published by the write task after its commit
     from ..services import live as live_hub
 
     try:
@@ -402,8 +587,6 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             # fixed lead with the smoothed value (EWMA, clamp 0..3000 ms)
             "latency_ms": _last_latency_ms.get(device.id),
         })
-        if wf_delta is not None:
-            live_hub.publish("blocks", wf_delta)
     except Exception:
         pass  # never let the live stream break the heartbeat
     # MOD-357: a changed playback title/artist (song change) triggers an immediate

@@ -109,6 +109,9 @@ def _log_session():
         def _wal(dbapi_connection, _record):
             cur = dbapi_connection.cursor()
             cur.execute("PRAGMA journal_mode=WAL")
+            # D-567: per-connection busy timeout so a log write waits for the SQLite
+            # write lock instead of failing with "database is locked"
+            cur.execute("PRAGMA busy_timeout=10000")
             cur.close()
 
         _log_session_factory = sessionmaker(bind=_log_engine, autoflush=False, expire_on_commit=False)

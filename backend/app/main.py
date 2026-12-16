@@ -60,6 +60,8 @@ async def _run_watchdog() -> None:
     factory = get_session_factory()
     db = factory()
     try:
+        # D-567: watchdog_tick offloads its synchronous DB sections via
+        # run_in_threadpool internally, so the event loop is never blocked by them
         await jobs.watchdog_tick(db, SpotifyClient())
     except Exception:
         logger.exception("watchdog tick failed")
@@ -68,16 +70,21 @@ async def _run_watchdog() -> None:
 
 
 async def _run_resets() -> None:
+    from fastapi.concurrency import run_in_threadpool
+
     from .spotify.client import SpotifyClient
 
     factory = get_session_factory()
     db = factory()
     try:
         await jobs.apply_due_resets(db, SpotifyClient())
-        event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        # D-567: the sync DB read + commit run in the threadpool, not on the event loop
+        event = await run_in_threadpool(
+            lambda: db.execute(select(Event).where(Event.status == "active")).scalars().first()
+        )
         if event is not None:
             await jobs.ensure_sunrise_times(db, event)
-            db.commit()
+            await run_in_threadpool(db.commit)
     except Exception:
         logger.exception("sunrise job failed")
     finally:
@@ -85,6 +92,8 @@ async def _run_resets() -> None:
 
 
 def _run_event_window() -> None:
+    # D-567: this job is a plain sync function - the AsyncIOScheduler runs it in its
+    # threadpool executor, so its DB work never blocks the event loop
     factory = get_session_factory()
     db = factory()
     try:

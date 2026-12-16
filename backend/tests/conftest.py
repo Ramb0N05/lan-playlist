@@ -91,7 +91,12 @@ def seed_roles(session):
 
 @pytest.fixture()
 def db():
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    # D-567: StaticPool shares the single in-memory connection across threads, so
+    # sync DB work offloaded via run_in_threadpool sees the same database (a default
+    # pool would give every thread its own empty :memory: database)
+    from sqlalchemy.pool import StaticPool
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()

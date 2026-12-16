@@ -10,7 +10,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -214,3 +214,108 @@ async def test_run_bg_watchdog_tick_during_running_sync_no_timeout(file_db, monk
     client.gate.set()
     result = await sync_task
     assert result["synced"] is True and result["total"] == 150
+
+
+# --- D-567: concurrent heartbeat + sync + add_song must never hit "database is locked" ---
+
+
+def _d567_beat(pos):
+    return {
+        "spotify_process_status": "running",
+        "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": pos},
+        "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}],
+        "default_device": "d1",
+    }
+
+
+class _D567AddClient:
+    """Fake Spotify client for add_song (S-03: no real call)."""
+
+    async def get_track(self, tid, token):
+        return {"name": f"Song {tid}", "artists": [{"name": "A"}], "duration_ms": 5000, "album": {"images": []}}
+
+    async def add_items(self, playlist_id, uris, token):
+        return {"snapshot_id": "snap-add"}
+
+
+async def test_d567_concurrent_heartbeat_sync_add_song_no_lock_errors(file_db):
+    """D-567: heartbeat + playlist sync + add_song in parallel on a file-backed WAL DB
+    - no OperationalError 'database is locked' anywhere, the heartbeat answers fast,
+    and all three land their writes."""
+    import threading
+    import time
+
+    from app.models import Event, EventConfig, PlaybackDevice
+    from app.routes import device as device_routes
+    from app.services.playback import hash_token
+    from app.services.playlist import add_song
+    from tests.conftest import GatedPagesClient
+
+    session, session_factory, event = file_db
+    seed = session_factory()
+    seed.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), restart_on_exit=1, created_at=to_iso(datetime.now(timezone.utc))))
+    seed.add(Song(event_id=event.id, spotify_track_id="trk-cur", title="Testlied", artist="Künstler",
+                  duration_ms=200000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=1))
+    seed.commit()
+    seed.close()
+
+    errors: list[str] = []
+    hb_secs: list[float] = []
+
+    def run_heartbeat(pos):
+        s2 = session_factory()
+        try:
+            t0 = time.monotonic()
+            res = device_routes.heartbeat(_d567_beat(pos), db=s2, x_device_token="tok")
+            hb_secs.append(time.monotonic() - t0)
+            assert res.get("ok") is True
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"heartbeat: {exc!r}")
+        finally:
+            s2.close()
+
+    def run_add_song():
+        s2 = session_factory()
+        try:
+            ev2 = s2.get(Event, event.id)
+            config = s2.get(EventConfig, event.id)
+            asyncio.run(add_song(s2, _D567AddClient(), ev2, config, "d" * 22, "tok", user=None))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"add_song: {exc!r}")
+        finally:
+            s2.close()
+
+    # trk-cur is part of the synced playlist so the heartbeat's song survives the reconcile
+    items = [_item("trk-cur", name="Testlied", artist="Künstler", duration_ms=200000)] + [_item(f"{i:022d}") for i in range(250)]  # 3 pages, parked on page 2
+    client = GatedPagesClient(items, gate_after_call=2)
+    sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
+    await asyncio.sleep(0.1)
+    assert client.calls == 2  # sync parked between page fetches
+
+    threads = [
+        threading.Thread(target=run_heartbeat, args=(3000,)),
+        threading.Thread(target=run_heartbeat, args=(4000,)),
+        threading.Thread(target=run_add_song),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    client.gate.set()
+    result = await sync_task
+
+    assert result["synced"] is True and result["total"] == 251
+    assert not errors, errors
+    assert not any("database is locked" in e for e in errors)
+    assert hb_secs and max(hb_secs) < 5.0, f"heartbeat must answer fast, took {hb_secs}"
+    # all writes landed: the sync reconciled all 250 songs and the heartbeat's play
+    # observation was recorded (the concurrently added song may legitimately be
+    # removed again by the sync, depending on thread order - not asserted here)
+    check = session_factory()
+    try:
+        from app.models import PlayHistory
+
+        assert check.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one() >= 251
+        assert check.execute(select(func.count(PlayHistory.id)).where(PlayHistory.event_id == event.id)).scalar_one() >= 1
+    finally:
+        check.close()

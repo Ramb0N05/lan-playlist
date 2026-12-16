@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import get_settings
@@ -30,6 +32,9 @@ def _make_engine() -> "sessionmaker":
     def _set_sqlite_wal(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
+        # D-567: per-connection busy timeout - a writer waiting for the SQLite write
+        # lock now blocks up to 10 s instead of failing immediately with SQLITE_BUSY
+        cursor.execute("PRAGMA busy_timeout=10000")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
@@ -287,3 +292,40 @@ def get_db() -> Generator[Session, None, None]:
         yield session
     finally:
         session.close()
+
+
+# D-567: bounded write-transaction helper. SQLITE_BUSY ("database is locked") is not
+# retried by busy_timeout when a connection tries to UPGRADE an open read snapshot into
+# a write transaction (WAL snapshot semantics) - that upgrade is exactly what made the
+# heartbeat fail with a 500 while the watchdog/sync/add_song held the write lock. The
+# helper therefore rolls the session back first (no read snapshot survives into the write)
+# and opens the transaction explicitly with BEGIN IMMEDIATE, so the write lock is acquired
+# up front; a remaining lock conflict is retried a bounded number of times with a short
+# backoff before the error is raised.
+WRITE_TXN_RETRY_ATTEMPTS = 5
+WRITE_TXN_RETRY_BACKOFF_SEC = 0.05
+
+
+def is_locked_error(exc: Exception) -> bool:
+    """D-567: True for SQLITE_BUSY 'database is locked' OperationalErrors."""
+    return isinstance(exc, OperationalError) and "database is locked" in str(exc).lower()
+
+
+def write_txn(session: Session, fn, *, attempts: int = WRITE_TXN_RETRY_ATTEMPTS, backoff: float = WRITE_TXN_RETRY_BACKOFF_SEC):
+    """D-567: run fn(session) in one short BEGIN IMMEDIATE write transaction with a
+    bounded retry on 'database is locked'. The session is rolled back before BEGIN, so
+    a previously opened read snapshot is never upgraded into a write transaction.
+    Returns fn's result."""
+    for attempt in range(1, attempts + 1):
+        try:
+            session.rollback()  # end any open read snapshot before taking the write lock
+            session.execute(text("BEGIN IMMEDIATE"))
+            result = fn(session)
+            session.commit()
+            return result
+        except Exception as exc:
+            session.rollback()
+            if is_locked_error(exc) and attempt < attempts:
+                time.sleep(backoff * attempt)
+                continue
+            raise

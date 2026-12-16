@@ -14,6 +14,7 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone
 
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -217,6 +218,17 @@ def set_main_loop(loop: asyncio.AbstractEventLoop | None) -> None:
     _main_loop = loop
 
 
+def main_loop() -> asyncio.AbstractEventLoop | None:
+    """D-567: the captured main loop (None before the lifespan ran)."""
+    return _main_loop
+
+
+def main_loop_running() -> bool:
+    """D-567: True when the main uvicorn loop is captured AND running - background
+    work spawned from worker threads can then be scheduled on it fire-and-forget."""
+    return _main_loop is not None and _main_loop.is_running()
+
+
 # D-530: safety bound for waiting on a background job scheduled on the main loop.
 # The playlist sync no longer blocks the main loop (its DB reconcile runs in one
 # short write transaction without awaits, the network pagination yields), so a
@@ -391,43 +403,53 @@ async def apply_due_resets(db: Session, spotify_client=None, now: datetime | Non
     """Apply sunrise resets whose time has passed (ANF-012, ANF-015). Returns applied day indexes.
 
     MOD-399 (D-089): after a due reset of an event with auto_shuffle=1 the playlist is
-    shuffled exactly once per applied day via shuffle_playlist (admin token like the watchdog)."""
+    shuffled exactly once per applied day via shuffle_playlist (admin token like the watchdog).
+    D-567: the synchronous DB phase runs via run_in_threadpool, never inline on the
+    event loop; only the Spotify auto-shuffle calls stay on the loop."""
     now = now or datetime.now(timezone.utc)
-    applied: list[int] = []
-    active = db.execute(select(Event).where(Event.status == "active")).scalars().all()
-    for event in active:
-        config = db.get(EventConfig, event.id)
-        last_applied = int(_get_setting(db, f"sunrise_applied_{event.id}") or 0)
-        due = db.execute(
-            select(SunriseTime)
-            .where(SunriseTime.event_id == event.id, SunriseTime.day_index > last_applied)
-            .order_by(SunriseTime.day_index)
-        ).scalars().all()
-        event_applied: list[int] = []
-        for row in due:
-            if parse_iso(row.sunrise_ts) <= now:
-                budget.apply_reset(db, event, config, row)
-                last_applied = row.day_index
-                applied.append(row.day_index)
-                event_applied.append(row.day_index)
-                audit.log_action(db, "config_change", {"reset_day_index": row.day_index, "source": row.source, "key": f"sunrise_applied_{event.id}", "old_value": None, "new_value": row.day_index}, actor_user_id=None)  # MOD-140
-        _set_setting(db, f"sunrise_applied_{event.id}", str(last_applied))
-        if event_applied and config is not None and config.auto_shuffle == 1:
-            # auto-shuffle exactly once per applied (due) day
-            try:
-                from ..services.playback import get_valid_token
-                from ..services.playlist import shuffle_playlist
 
-                if spotify_client is None:
-                    from ..spotify.client import SpotifyClient
+    def _sync_phase() -> tuple[list[int], list[Event]]:
+        applied: list[int] = []
+        shuffle_events: list[Event] = []
+        active = db.execute(select(Event).where(Event.status == "active")).scalars().all()
+        for event in active:
+            config = db.get(EventConfig, event.id)
+            last_applied = int(_get_setting(db, f"sunrise_applied_{event.id}") or 0)
+            due = db.execute(
+                select(SunriseTime)
+                .where(SunriseTime.event_id == event.id, SunriseTime.day_index > last_applied)
+                .order_by(SunriseTime.day_index)
+            ).scalars().all()
+            event_applied: list[int] = []
+            for row in due:
+                if parse_iso(row.sunrise_ts) <= now:
+                    budget.apply_reset(db, event, config, row)
+                    last_applied = row.day_index
+                    applied.append(row.day_index)
+                    event_applied.append(row.day_index)
+                    audit.log_action(db, "config_change", {"reset_day_index": row.day_index, "source": row.source, "key": f"sunrise_applied_{event.id}", "old_value": None, "new_value": row.day_index}, actor_user_id=None)  # MOD-140
+            _set_setting(db, f"sunrise_applied_{event.id}", str(last_applied))
+            if event_applied and config is not None and config.auto_shuffle == 1:
+                shuffle_events.append(event)
+        db.commit()
+        return applied, shuffle_events
 
-                    spotify_client = SpotifyClient()
-                admin_token = await get_valid_token(db, "admin", spotify_client)
-                if admin_token:
-                    await shuffle_playlist(db, spotify_client, event, admin_token, None)
-            except Exception:
-                logger.exception("auto-shuffle after reset failed for event %s", event.id)
-    db.commit()
+    applied, shuffle_events = await run_in_threadpool(_sync_phase)
+    for event in shuffle_events:
+        # auto-shuffle exactly once per applied (due) day
+        try:
+            from ..services.playback import get_valid_token
+            from ..services.playlist import shuffle_playlist
+
+            if spotify_client is None:
+                from ..spotify.client import SpotifyClient
+
+                spotify_client = SpotifyClient()
+            admin_token = await get_valid_token(db, "admin", spotify_client)
+            if admin_token:
+                await shuffle_playlist(db, spotify_client, event, admin_token, None)
+        except Exception:
+            logger.exception("auto-shuffle after reset failed for event %s", event.id)
     return applied
 
 
@@ -529,22 +551,19 @@ async def _evaluate_playlist_sync(db: Session, spotify_client, event: Event, adm
         await resume_pending_shuffle(db, spotify_client, event, admin_token)
         if _get_sync_pending(db, event.id):
             await sync_event_playlist(db, spotify_client, event, admin_token)
-            _clear_sync_pending(db, event.id)
-            db.commit()
+            await run_in_threadpool(_clear_sync_pending_commit, db, event.id)
         _desync_b_reset(event.id)  # D-468: rebuild the expectation from the new positions
         return warnings
     if _get_sync_pending(db, event.id):
         await sync_event_playlist(db, spotify_client, event, admin_token)
-        _clear_sync_pending(db, event.id)
-        db.commit()
+        await run_in_threadpool(_clear_sync_pending_commit, db, event.id)
         _desync_b_reset(event.id)  # D-468: positions retransmitted -> rebuild expectation
         return warnings
     song_count = db.execute(select(func.count(Song.id)).where(Song.event_id == event.id)).scalar_one()
     if song_count == 0:
         if not _get_initial_sync_done(db, event.id):
             await sync_event_playlist(db, spotify_client, event, admin_token)  # initial sync, once per event
-            _set_initial_sync_done(db, event.id)
-            db.commit()
+            await run_in_threadpool(_initial_sync_done_commit, db, event.id)
         _desync_b_reset(event.id)
         return warnings
     state = state or {}
@@ -802,6 +821,32 @@ def play_confirmation(db: Session, play_history_id: int, duration_ms: int) -> tu
     return confirmed, is_full, is_partial
 
 
+
+def _clear_sync_pending_commit(db: Session, event_id: int) -> None:
+    """D-567: clear the sync-pending marker + commit (sync DB write - callers run it
+    via run_in_threadpool so the event loop is never blocked by it)."""
+    from ..services.playlist import _clear_sync_pending
+
+    _clear_sync_pending(db, event_id)
+    db.commit()
+
+
+def _initial_sync_done_commit(db: Session, event_id: int) -> None:
+    """D-567: mark the initial sync done + commit (sync DB write - callers run it via
+    run_in_threadpool so the event loop is never blocked by it)."""
+    from ..services.playlist import _set_initial_sync_done
+
+    _set_initial_sync_done(db, event_id)
+    db.commit()
+
+
+def _store_watchdog_last(db: Session, result: dict) -> None:
+    """D-567: persist the watchdog snapshot (sync DB write - callers run it via
+    run_in_threadpool so the event loop is never blocked by it)."""
+    _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
+    db.commit()
+
+
 async def watchdog_tick(
     db: Session,
     spotify_client,
@@ -814,8 +859,7 @@ async def watchdog_tick(
     playback = db.execute(select(SpotifyAccount).where(SpotifyAccount.account == "playback")).scalar_one_or_none()
     if event is None or playback is None or not playback.access_token:
         result["warnings"].append({"code": "no_active_event_or_token", "message": "Kein aktives Event oder kein Playback-Token"})
-        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
-        db.commit()
+        await run_in_threadpool(_store_watchdog_last, db, result)
         return result
 
     # MOD-384: always use a valid token (refresh before expiry) - the raw stored token
@@ -825,8 +869,7 @@ async def watchdog_tick(
     token = await get_valid_token(db, "playback", spotify_client)
     if token is None:
         result["warnings"].append({"code": "no_active_event_or_token", "message": "Kein aktives Event oder kein Playback-Token"})
-        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
-        db.commit()
+        await run_in_threadpool(_store_watchdog_last, db, result)
         return result
 
     try:
@@ -839,8 +882,7 @@ async def watchdog_tick(
             "code": "quota_cooldown",
             "message": f"Spotify-Quote erschöpft ({exc.family}) – pausiert für ca. {minutes} Min.",
         })
-        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
-        db.commit()
+        await run_in_threadpool(_store_watchdog_last, db, result)
         return result
     except ThrottleActiveError as exc:
         # WP-3 (D-081): local family rate limit -> same warning shape, no crash
@@ -849,13 +891,11 @@ async def watchdog_tick(
             "code": "local_throttle",
             "message": f"Lokales Rate-Limit für {exc.family} - pausiert für ca. {minutes} Min.",
         })
-        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
-        db.commit()
+        await run_in_threadpool(_store_watchdog_last, db, result)
         return result
     except Exception as exc:
         result["warnings"].append({"code": "watchdog_error", "message": str(exc)})
-        _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
-        db.commit()
+        await run_in_threadpool(_store_watchdog_last, db, result)
         return result
 
     if state is None or not state.get("is_playing") and not state.get("device"):
@@ -936,7 +976,7 @@ async def watchdog_tick(
                 except Exception as exc:
                     logger.warning("cover fallback get_track failed for %s: %s", fallback_track_id, exc)
         if state.get("is_playing"):
-            record_play_observation(db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
+            await run_in_threadpool(record_play_observation, db, event.id, currently.get("id"), observed_via="web_api", started_at=to_iso(now))
     # D-101: playlist syncs are strictly event-driven - no unconditional
     # playlists-family call per tick anymore (steady state = 0 such calls)
     try:
@@ -961,8 +1001,7 @@ async def watchdog_tick(
     except Exception as exc:
         logger.warning("auto-disable shuffle failed: %s", exc)
 
-    _set_setting(db, "watchdog_last", json.dumps(result, ensure_ascii=False))
-    db.commit()
+    await run_in_threadpool(_store_watchdog_last, db, result)
     return result
 
 
