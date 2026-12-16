@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
+import { statusRefetchInterval, usePollingQuery } from "../hooks/polling";
+import { usePlayhead } from "../hooks/playhead";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
@@ -144,8 +145,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       }
     );
   };
-  // block 8: frame-accurate local progress (rAF) - polls only correct the base value
-  const progressMs = useSmoothProgress(s?.current ?? null);
+  // block 8 + D-565: frame-accurate local progress (rAF) via the shared usePlayhead hook -
+  // polls only correct the base value; progressMs stays available for the time display
+  const { progressMs } = usePlayhead(s?.current ?? null);
 
   // one-shot refetch at the expected song end (or after 30 s at the latest), re-planned
   // after each refetch; based on the server position so the rAF progress tick (block 8)

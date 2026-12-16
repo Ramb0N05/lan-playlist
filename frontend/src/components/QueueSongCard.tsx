@@ -5,6 +5,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
+import { Playhead } from "./Playhead";
 import { WaveformDisplay } from "./WaveformDisplay";
 import type { Tonality } from "../lib/tonality";
 
@@ -156,13 +157,8 @@ export const QueueSongCard = memo(function QueueSongCard({
           Vollständig
         </span>
       )}
-      {isCurrent && (
-        <span
-          className="absolute inset-y-0 left-0 bg-emerald-800/40 animate-[queue-wipe-in_300ms_ease-out]"
-          style={{ width: `${qProgress}%` }}
-          data-testid={testIds.bar}
-        />
-      )}
+      {/* D-565: the current row's fill bar is the shared "bar" playhead variant */}
+      {isCurrent && <Playhead variant="bar" percent={qProgress} testId={testIds.bar} />}
       {/* block 8: wipe-out copy of the previous current row's fill for 300 ms after a song change */}
       {wipeOutWidthPct !== null && !isCurrent && (
         <span

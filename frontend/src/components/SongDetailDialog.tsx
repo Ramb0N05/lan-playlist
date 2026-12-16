@@ -11,10 +11,11 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
-import { useSmoothProgress } from "../hooks/polling";
+import { usePlayhead } from "../hooks/playhead";
 import { cardWaveform, useWaveforms, WAVEFORM_BLOCK_MS } from "../hooks/waveforms";
 import { currentDbfs, medianDbfs } from "../lib/dbfs";
 import { Button, Card, formatDuration } from "./ui";
+import { Playhead } from "./Playhead";
 import { WaveformDisplay } from "./WaveformDisplay";
 import { copyText } from "../lib/clipboard";
 import { formatDateTime } from "../lib/datetime";
@@ -76,7 +77,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   const wf = song.spotify_track_id
     ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null)
     : null;
-  const progressMs = useSmoothProgress(statusData?.current ?? null);
+  // D-565: shared playhead hook - same rAF animation as the queue cards (useSmoothProgress inside)
+  const { progressMs, percent: playheadPercentValue } = usePlayhead(statusData?.current ?? null);
   const isCurrent = !!statusData?.current && statusData.current.spotify_track_id === song.spotify_track_id;
   // D-499: total BPM of the song - live value for the currently playing song, else the
   // stored BPM from the waveforms endpoint's bpms map (daemon mode)
@@ -112,8 +114,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
         ? (statusData?.current?.waveform_energy ?? null)
         : (waveforms.data?.energies?.[song.spotify_track_id ?? ""] ?? null)
       : null;
-  const playheadPct =
-    isCurrent && song.duration_ms > 0 ? Math.min(100, (progressMs / song.duration_ms) * 100) : null;
+  // D-565: percent comes from the shared usePlayhead hook (playheadPercent, clamped 0..100)
+  const playheadPct = isCurrent && song.duration_ms > 0 ? playheadPercentValue : null;
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
   // shared helper, one bullet per timestamp
   const lastPlays = (playInfo.data?.last_plays ?? []).map((t) => formatDateTime(t));
@@ -187,9 +189,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                   Vollständig
                 </span>
               )}
-              {playheadPct !== null && (
-                <span className="absolute inset-y-0 w-0.5 bg-emerald-400" style={{ left: `${playheadPct}%` }} data-testid="song-detail-playhead" />
-              )}
+              {playheadPct !== null && <Playhead variant="line" percent={playheadPct} testId="song-detail-playhead" />}
             </div>
           )}
           <div data-testid="song-detail-artist">{song.artist}</div>

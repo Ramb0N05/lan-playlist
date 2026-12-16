@@ -426,6 +426,15 @@ def main() -> int:
     if _prog.returncode != 0:
         print(_prog.stderr.strip())
         raise SystemExit("progress_unit_check failed")
+    # D-565: playhead percent unit check (0..100 clamp, duration <= 0 -> 0) via plain Node
+    _ph = subprocess.run(
+        ["node", str(Path(__file__).parent / "playhead_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_ph.stdout.strip())
+    if _ph.returncode != 0:
+        print(_ph.stderr.strip())
+        raise SystemExit("playhead_unit_check failed")
     # D-543: dBFS unit check (block level, median, playhead window + clamping, initial
     # fallback, empty input, rounding/decimal comma) via plain Node
     _dbfs = subprocess.run(

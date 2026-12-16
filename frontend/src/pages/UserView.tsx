@@ -7,7 +7,8 @@ import { useDebouncedValue } from "../hooks/debounce";
 import { cardWaveform, useWaveforms, WAVEFORM_BLOCK_MS, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
 import { currentDbfs, medianDbfs } from "../lib/dbfs";
 import { useStatusStream } from "../hooks/liveStream";
-import { statusRefetchInterval, usePollingQuery, useSmoothProgress } from "../hooks/polling";
+import { statusRefetchInterval, usePollingQuery } from "../hooks/polling";
+import { usePlayhead } from "../hooks/playhead";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { resetModeLabel } from "../lib/resetModes";
@@ -34,7 +35,8 @@ export function UserView() {
   // D-506: live position + waveform blocks arrive via SSE in daemon mode (poll stays 5 s)
   useStatusStream(waveformMode === "daemon");
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
-  const progressMs = useSmoothProgress(status.data?.current ?? null);
+  // D-565: shared playhead hook (same rAF animation as PublicHome and the dialog)
+  const { progressMs } = usePlayhead(status.data?.current ?? null);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
   // D-486: on a song change (incl. "song playing" -> "no song") invalidate the shared
   // waveform queries so a finalized daemon recording shows without a reload (same prefix
