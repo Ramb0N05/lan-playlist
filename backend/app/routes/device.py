@@ -57,8 +57,10 @@ def _compute_latency_ms(position_ts, rtt_ms, offset_ms, received_at, get_state_m
 # A session opens when a matched track starts playing (song change to playing) and
 # closes on track change/stop; it accumulates the play's delivered block levels
 # (silence/noise evaluation, A3) and, for full_revalidation, the raw samples
-# (compared against the stored values at play end). Not restart-safe: after a
-# backend restart mid-play the samples merge directly and the play is not counted.
+# (compared against the stored values at play end). D-531 restart-safe: after a
+# backend restart mid-play the first beat of the still-running play rebuilds the
+# session from the row state (mode, existing blocks, frontier), so deltas,
+# frontier/blocks_collected, play counting and the A3 evaluation keep working.
 _wf_sessions: dict[tuple[int, str], dict] = {}
 
 
@@ -220,6 +222,19 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 # D-503: "frontier" tracks the highest block index delivered in THIS
                 # play + 1 - the position floor of the status endpoint is derived from
                 # it, not from the length of the whole stored row
+                _wf_sessions[(wf_event.id, wf_track)] = {
+                    "mode": wf_mode,
+                    "existing": waveform_recording.block_indices(wf_row),
+                    "new": set(),
+                    "levels": {},
+                    "samples": [],
+                    "frontier": 0,
+                }
+            elif new_playback.get("playing") and (wf_event.id, wf_track) not in _wf_sessions:
+                # D-531: backend restart (or any lost session) mid-play - the first beat
+                # of the still-running play rebuilds the session from the row state, so
+                # frontier/blocks_collected, the SSE blocks delta, play counting and the
+                # A3 silence/noise evaluation keep working for the rest of the play
                 _wf_sessions[(wf_event.id, wf_track)] = {
                     "mode": wf_mode,
                     "existing": waveform_recording.block_indices(wf_row),

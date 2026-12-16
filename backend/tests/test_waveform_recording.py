@@ -1516,3 +1516,100 @@ def test_d527_diagnose_endpoint_serves_report_and_requires_permission(api_client
     # direct route call agrees
     res = asyncio.run(ap.diagnose_waveform_recordings(db=db, actor=_actor(db)))
     assert res["recordings"] == body["recordings"]
+
+
+# --- D-531: waveform recording lifecycle fixes (frozen rows re-record, key/BPM reset, restart mid-play) ---
+
+
+def _invalidated_row(db, event, track_id="trk-rec", plays=3):
+    row = TrackWaveformRecording(
+        event_id=event.id, spotify_track_id=track_id, seconds=json.dumps({"0": [0.5, 0.5], "1": [0.6, 0.6]}),
+        duration_ms=10000, status="invalidated", block_ms=100, recording_plays=plays, revalidation_pending=0,
+        track_key=4, track_mode=1, bpm=123.0,
+        created_at=to_iso(datetime.now(timezone.utc)), updated_at=to_iso(datetime.now(timezone.utc)),
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_d531_reset_clears_plays_pending_and_analysis_values(db, event, song):
+    """D-531 (Fehler 3+4): the rerecord reset must clear recording_plays and
+    revalidation_pending (so recording_mode is "initial" again, not frozen) and the
+    daemon-reported track_key/track_mode/bpm of the OLD wave."""
+    row = _invalidated_row(db, event, plays=3)
+    assert wr.recording_mode(row) == "initial"  # invalidated -> initial
+    assert wr.reset_recording_for_rerecord(db, event.id, "trk-rec") is True
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "growing" and row.seconds == "{}"
+    assert row.recording_plays == 0 and row.revalidation_pending == 0
+    assert wr.recording_mode(row) == "initial"  # not frozen despite the former plays=3
+    assert row.track_key is None and row.track_mode is None and row.bpm is None
+    # a non-invalidated row is not touched
+    row.status = "complete"
+    db.commit()
+    assert wr.reset_recording_for_rerecord(db, event.id, "trk-rec") is False
+
+
+def test_d531_invalidated_frozen_row_sends_initial_request_and_grows(db, event, song, device, monkeypatch):
+    """D-531 (Fehler 4): an invalidated row with recording_plays >= 3 used to stay
+    frozen after the reset (recording_mode None -> no record request). After the reset
+    the record request with mode "initial" goes out in the SAME beat and the new
+    recording grows from block 0."""
+    _daemon_mode(monkeypatch)
+    _invalidated_row(db, event, plays=3)
+    # while invalidated (before the first play) the old key/bpm stay served (D-495)
+    assert wr.recordings_keys(db, event.id, ["trk-rec"])["trk-rec"] == {"key": 4, "mode": 1}
+    assert wr.recordings_bpm(db, event.id, ["trk-rec"])["trk-rec"] == 123.0
+    # play start of the invalidated song (first beat: song_changed vs empty previous report)
+    res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    req = res["waveform_record_requested"]
+    assert req["spotify_track_id"] == "trk-rec" and req["mode"] == "initial"
+    db.expire_all()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "growing" and row.seconds == "{}"
+    assert row.recording_plays == 0 and row.revalidation_pending == 0
+    # Fehler 3: old analysis values are gone after the first play, until the daemon re-estimates
+    assert row.track_key is None and row.track_mode is None and row.bpm is None
+    assert wr.recordings_keys(db, event.id, ["trk-rec"])["trk-rec"] is None
+    assert wr.live_waveform(db, event.id, "trk-rec")["bpm"] is None
+    # the recording grows with the new samples
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}, samples=[[50, [0.7, 0.7]], [51, [0.8, 0.8]]]), db=db, x_device_token="tok")
+    assert res["waveform_ack"] == 51
+    assert res["waveform_record_requested"]["mode"] == "initial"
+    db.expire_all()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr._load_blocks(row) == {50: [0.7, 0.7], 51: [0.8, 0.8]}
+    assert row.status == "growing"
+
+
+def test_d531_restart_mid_play_rebuilds_session(db, event, song, device, monkeypatch):
+    """D-531 (Fehler 2): after a backend restart mid-play (_wf_sessions lost) the first
+    beat of the still-running play rebuilds the session - frontier/blocks_collected
+    follow again, the ack/delta path works and the play is counted at its end."""
+    _daemon_mode(monkeypatch)
+    # beat 1: play starts, session opens, blocks 0..9 delivered
+    res = device_routes.heartbeat(_beat(PLAYING, samples=[[b, [0.5, 0.5]] for b in range(10)]), db=db, x_device_token="tok")
+    assert res["waveform_ack"] == 9
+    assert res["waveform_record_requested"]["mode"] == "initial"
+    assert device_routes._wf_sessions[(event.id, "trk-rec")]["frontier"] == 10
+    # simulate the backend restart: in-memory sessions are gone, the DB row survives
+    device_routes._wf_sessions.clear()
+    # beat 2: same song still playing (no song change), new samples arrive -> the first
+    # beat rebuilds the session from the row state
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 2100}, samples=[[20, [0.6, 0.6]], [21, [0.7, 0.7]]]), db=db, x_device_token="tok")
+    assert res["waveform_ack"] == 21
+    sess = device_routes._wf_sessions[(event.id, "trk-rec")]
+    assert sess["frontier"] == 22  # rebuilt session tracks the play frontier again
+    assert sess["mode"] == "initial"
+    assert 20 in sess["new"] and 21 in sess["new"]
+    db.expire_all()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert wr._load_blocks(row)[20] == [0.6, 0.6] and wr._load_blocks(row)[21] == [0.7, 0.7]
+    # the play is counted when it ends (stop; A3: these levels are not silent)
+    device_routes.heartbeat(_beat({"playing": False, "title": "Testlied", "artist": "Künstler", "position_ms": 9000}), db=db, x_device_token="tok")
+    db.expire_all()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.recording_plays == 1
+    assert row.status in ("partial", "complete")  # finalized at play end

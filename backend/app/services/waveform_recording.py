@@ -484,10 +484,15 @@ def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str
 
 
 def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now: datetime | None = None) -> bool:
-    """D-522 (aendert D-487): a new recording of an invalidated song has STARTED - drop
-    the old stored wave immediately (not only on the first delivered sample), so the
-    old values stop being served by recordings_map/live_waveform from the next status
-    read on. Returns True when a row was reset."""
+    """D-522 (aendert D-487, D-531): a new recording of an invalidated song has STARTED -
+    drop the old stored wave immediately (not only on the first delivered sample), so
+    the old values stop being served by recordings_map/live_waveform from the next status
+    read on. The reset also clears recording_plays and revalidation_pending, so
+    recording_mode is "initial" again right after the reset - a frozen row (plays >= 3)
+    would otherwise stay frozen and the record request would never go out. The
+    daemon-reported analysis values track_key/track_mode/bpm belong to the OLD wave and
+    are cleared as well; the new estimate arrives via the daemon heartbeats
+    (set_analysis, D-519/D-524). Returns True when a row was reset."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
     if row is None or row.status != "invalidated":
@@ -495,6 +500,11 @@ def reset_recording_for_rerecord(db: Session, event_id: int, track_id: str, now:
     row.seconds = "{}"
     row.block_ms = BLOCK_MS
     row.status = "growing"
+    row.recording_plays = 0
+    row.revalidation_pending = 0
+    row.track_key = None
+    row.track_mode = None
+    row.bpm = None
     row.updated_at = to_iso(now)
     db.flush()
     return True
