@@ -1,0 +1,254 @@
+// D-541: shared waveform display - unifies the complete waveform rendering (bars plus the
+// badge row Dezibel/Tonart/BPM) that used to live in QueueSongCard (WaveformBackground +
+// inline badges) and SongDetailDialog. Used by both call sites with identical look; every
+// data-testid of the previous markup is unchanged (bars: testId, badges: keyTestId /
+// bpmTestId / dbTestId). NOT part of this component (stay at the call sites): position,
+// title, artist, position/duration, progress bar of the cards, the playhead marker and
+// the complete marker (D-536).
+//
+// Waveform bars: subtle background over the whole container (inset-0, behind the text,
+// low opacity). D-485: without data nothing is rendered at all (no placeholder); with
+// data the upper half (y 0..50) shows the left channel, the lower half (50..100) the right
+// channel, both over exactly the same columns. D-526: the geometry comes from
+// computeWaveformLayout in DEVICE pixels - the svg viewBox is "0 0 W_dev 100", every
+// column boundary is an integer device pixel. Both render paths (rects below
+// WAVEFORM_SVG_NODE_BUDGET, one path per channel half above) use the same layout.
+// Newly appearing bars grow in via the waveform-bar-in keyframe, unchanged bars do not
+// re-animate (stable keys), and the height/y transition smooths growing bars between
+// status polls.
+import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { computeWaveformLayout } from "../lib/waveformLayout";
+import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
+
+// D-504: SVG node budget per visible page - beyond 50,000 waveform bar nodes the bars
+// switch to path rendering (one path per channel half, same look, same testids)
+export const WAVEFORM_SVG_NODE_BUDGET = 50_000;
+
+// D-543: dBFS badge values (unit is dBFS throughout); null fields hide nothing by
+// themselves - the badge renders only when at least one of current/median is non-null
+export interface WaveformDbfs {
+  current: number | null;
+  median: number | null;
+}
+
+export const WaveformDisplay = memo(function WaveformDisplay({
+  values,
+  totalBlocks,
+  live = false,
+  testId,
+  tonality,
+  bpm,
+  dbfs,
+  badgesDesktopOnly,
+  pulse = false,
+  keyTestId,
+  bpmTestId,
+  dbTestId,
+}: {
+  values: ([number, number] | null)[] | null | undefined;
+  totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) - fixed bar positions
+  live?: boolean; // D-533: only the actively recording card renders individual rects (bar-in keyframes)
+  testId: string; // data-testid of the bars element
+  tonality: Tonality | null | undefined; // Camelot key badge (null -> no badge)
+  bpm: number | null | undefined; // BPM badge (null -> no badge)
+  dbfs: WaveformDbfs | null; // D-543: dBFS badge (null or both fields null -> no badge)
+  badgesDesktopOnly: boolean; // true -> badges hidden md:block (queue cards), false -> always visible (dialog)
+  pulse: boolean; // D-544: badges of the current song pulse while recording (initial/full_revalidation)
+  keyTestId: string;
+  bpmTestId: string;
+  dbTestId: string; // D-543
+}) {
+  const hasValues = values != null && values.length > 0;
+  const spanRef = useRef<HTMLSpanElement>(null);
+  // D-526: measured container size in CSS pixels + the current devicePixelRatio;
+  // ResizeObserver per instance + matchMedia for dpr changes, recompute on rAF
+  const [size, setSize] = useState<{ cssWidth: number; dpr: number }>({ cssWidth: 0, dpr: 1 });
+  useLayoutEffect(() => {
+    if (!hasValues) return undefined;
+    const el = spanRef.current;
+    if (!el) return undefined;
+    let raf = 0;
+    const update = () => {
+      const cssWidth = el.clientWidth;
+      const dpr = window.devicePixelRatio || 1;
+      setSize((prev) => (prev.cssWidth === cssWidth && prev.dpr === dpr ? prev : { cssWidth, dpr }));
+    };
+    update(); // synchronous first measurement (before paint)
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(update);
+    });
+    ro.observe(el);
+    const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    const onDprChange = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(update);
+    };
+    mq.addEventListener("change", onDprChange);
+    return () => {
+      ro.disconnect();
+      mq.removeEventListener("change", onDprChange);
+      cancelAnimationFrame(raf);
+    };
+  }, [hasValues]);
+  const layout = useMemo(
+    () => (values && size.cssWidth > 0 ? computeWaveformLayout(size.cssWidth, size.dpr, values, totalBlocks) : null),
+    [values, size, totalBlocks],
+  );
+  // D-461/D-485: values are 0..255, each half is 50 high - map to 0..50
+  // (h = max(0.5, v*50/255)); top half anchored at the midline growing up
+  // (y = 50 - h), bottom half anchored at the midline growing down (y = 50)
+  const cols = layout ? layout.columns : [];
+  // D-533 (render performance): one path string per channel half, computed once per
+  // layout (memoized) - static cards render exactly these two paths, the live recording
+  // card renders individual rects so each new bar can run the waveform-bar-in keyframe
+  const pathDs = useMemo(() => {
+    let topD = "";
+    let bottomD = "";
+    for (const col of cols) {
+      const v = col.value;
+      if (v === null) continue; // D-481: no column rendered
+      const hl = Math.max(0.5, (v[0] * 50) / 255);
+      const hr = Math.max(0.5, (v[1] * 50) / 255);
+      const x0 = col.x;
+      const x1 = col.x + col.width; // bar spans [x0, x1)
+      topD += `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`;
+      bottomD += `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`;
+    }
+    return { topD, bottomD };
+  }, [cols]);
+  const visCls = badgesDesktopOnly ? "hidden md:block" : "";
+  const dbVisible = dbfs != null && (dbfs.current != null || dbfs.median != null);
+  const showBadges = tonality != null || bpm != null || dbVisible;
+  if (!hasValues && !showBadges) return null; // D-485: no data -> no placeholder, render nothing
+  return (
+    <>
+      {hasValues && (
+        <WaveformBars
+          spanRef={spanRef}
+          testId={testId}
+          live={live}
+          values={values!}
+          layout={layout}
+          cols={cols}
+          pathDs={pathDs}
+          nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
+        />
+      )}
+      {/* D-541/D-515: badge row Dezibel/Tonart/BPM - each badge renders only when its
+          value is non-null; cards desktop-only (hidden md:block), dialog always visible */}
+      {dbVisible && (
+        <span data-testid={dbTestId} className={`absolute right-1 top-1/2 z-10 text-right text-xs font-semibold text-neutral-400 ${visCls}`}>
+          {dbfsText(dbfs!)}
+        </span>
+      )}
+      {tonality != null && (
+        // D-523: the Y centering comes ONLY from the inline transform (-50%) - Tailwind
+        // v4's -translate-y-1/2 sets the CSS `translate` property, which would ADD a
+        // second -50% Y shift on top of the inline transform; the horizontal
+        // calc(-100% - 52px) stays in the inline transform (D-542 replaces this with
+        // the fixed-width slot row)
+        <span
+          data-testid={keyTestId}
+          className={`absolute right-1 top-1/2 z-10 text-xs font-semibold ${visCls}`}
+          style={{ color: camelotColor(tonality), transform: "translate(calc(-100% - 52px), -50%)" }}
+          title={tonalityTitle(tonality)}
+        >
+          {camelotCode(tonality)}
+        </span>
+      )}
+      {bpm != null && (
+        <span data-testid={bpmTestId} className={`absolute right-1 top-1/2 z-10 -translate-y-1/2 text-xs text-neutral-400 ${visCls}`}>
+          {Math.round(bpm)} BPM
+        </span>
+      )}
+    </>
+  );
+});
+
+// D-543: badge text formats - current song "{current} dBFS (x̃ {median} dBFS)", every
+// other song "x̃ {median} dBFS" (x̃ = x + U+0303); a missing side falls back to the other
+const DBFS_X_TILDE = "x̃";
+function dbfsText(dbfs: WaveformDbfs): string {
+  const cur = dbfs.current != null ? `${formatDbfsValue(dbfs.current)} dBFS` : null;
+  const med = dbfs.median != null ? `${DBFS_X_TILDE} ${formatDbfsValue(dbfs.median)} dBFS` : null;
+  if (cur && med) return `${cur} (${med})`;
+  return cur ?? med ?? "";
+}
+
+// one decimal, German decimal comma, ASCII hyphen-minus (e.g. "-18,3")
+function formatDbfsValue(v: number): string {
+  return (Math.round(v * 10) / 10).toFixed(1).replace(".", ",");
+}
+
+// the bars element itself (two render paths, D-504/D-526/D-533); split out so the
+// display component stays readable - pure presentational, no own state
+function WaveformBars({
+  spanRef,
+  testId,
+  live,
+  values,
+  layout,
+  cols,
+  pathDs,
+  nodeBudget,
+}: {
+  spanRef: RefObject<HTMLSpanElement | null>;
+  testId: string;
+  live: boolean;
+  values: ([number, number] | null)[];
+  layout: ReturnType<typeof computeWaveformLayout> | null;
+  cols: ReturnType<typeof computeWaveformLayout>["columns"];
+  pathDs: { topD: string; bottomD: string };
+  nodeBudget: boolean;
+}) {
+  // D-533: static cards (no active recording) always render the memoized path pair;
+  // the live card renders rects, falling back to the same path geometry beyond the node
+  // budget (D-504/D-526: identical device-pixel geometry in both render paths)
+  if (!live || nodeBudget) {
+    return (
+      <span
+        ref={spanRef}
+        aria-hidden="true"
+        data-testid={testId}
+        // D-520: contrast raised from opacity-25 to opacity-50 (40..60%) so the wave is
+        // clearly visible in every design; still z-0 behind the text, text colors unchanged
+        className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50"
+      >
+        {layout && (
+        <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
+          <path className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" d={pathDs.topD} fill="currentColor" />
+          <path className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" d={pathDs.bottomD} fill="currentColor" />
+        </svg>
+        )}
+      </span>
+    );
+  }
+  return (
+    <span
+      ref={spanRef}
+      aria-hidden="true"
+      data-testid={testId}
+      // D-520: opacity-50 (40..60%) - clearly visible in every design, still behind the text
+      className="waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50"
+    >
+      {layout && (
+      <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
+        {cols.map((col) => {
+          const v = col.value;
+          if (v === null) return null; // D-481: no bar for an all-null column
+          const hl = Math.max(0.5, (v[0] * 50) / 255);
+          const hr = Math.max(0.5, (v[1] * 50) / 255);
+          return (
+            <g key={col.x}>
+              {/* D-526: bar spans [col.x, col.x + col.width) in device pixels */}
+              <rect className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill="currentColor" />
+              <rect className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill="currentColor" />
+            </g>
+          );
+        })}
+      </svg>
+      )}
+    </span>
+  );
+}

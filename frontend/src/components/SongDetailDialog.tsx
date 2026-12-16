@@ -14,10 +14,10 @@ import type { PublicStatus } from "../api/types";
 import { useSmoothProgress } from "../hooks/polling";
 import { cardWaveform, useWaveforms } from "../hooks/waveforms";
 import { Button, Card, formatDuration } from "./ui";
-import { WaveformBackground } from "./QueueSongCard";
+import { WaveformDisplay } from "./WaveformDisplay";
 import { copyText } from "../lib/clipboard";
 import { formatDateTime } from "../lib/datetime";
-import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
+import type { Tonality } from "../lib/tonality";
 
 export interface SongDetail {
   song_id: number | null;
@@ -134,11 +134,20 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
               position marker sits on the wave (no text) */}
           {waveformMode !== "off" && wf?.values && (
             <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
-              <WaveformBackground
-                buckets={wf.values}
+              {/* D-541: bars + badge row via the shared WaveformDisplay helper (same testids) */}
+              <WaveformDisplay
+                values={wf.values}
                 testId="song-detail-waveform-bars"
                 totalBlocks={wf.totalBlocks}
                 live={isCurrent && statusData?.current?.waveform_recording_status === "growing"}
+                tonality={key}
+                bpm={bpm}
+                dbfs={null}
+                badgesDesktopOnly={false}
+                pulse={false}
+                keyTestId="song-detail-waveform-key"
+                bpmTestId="song-detail-waveform-bpm"
+                dbTestId="song-detail-waveform-db"
               />
               {/* D-536: complete marker in the badge style of the key/BPM badges, top left of
                   the waveform area; only at coverage == 1.0 (daemon mode) */}
@@ -149,29 +158,6 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                   title="Aufnahme vollständig"
                 >
                   Vollständig
-                </span>
-              )}
-              {/* D-515: Camelot key badge BEFORE the BPM badge in the waveform area, on all
-                  viewports; own color per tonality, classic notation in the title */}
-              {key != null && (
-                <span
-                  data-testid="song-detail-waveform-key"
-                  className="absolute right-1 top-1/2 z-10 -translate-y-1/2 text-xs font-semibold"
-                  style={{ color: camelotColor(key), transform: "translate(calc(-100% - 52px), -50%)" }}
-                  title={tonalityTitle(key)}
-                >
-                  {camelotCode(key)}
-                </span>
-              )}
-              {/* D-512 (aendert D-499): the BPM badge lives in the waveform area (like the
-                  queue cards) and is visible on ALL viewports - no separate "BPM: ..." line;
-                  without waveform data there is no badge at all */}
-              {bpm != null && (
-                <span
-                  data-testid="song-detail-waveform-bpm"
-                  className="absolute right-1 top-1/2 z-10 -translate-y-1/2 text-xs text-neutral-300"
-                >
-                  {Math.round(bpm)} BPM
                 </span>
               )}
               {playheadPct !== null && (

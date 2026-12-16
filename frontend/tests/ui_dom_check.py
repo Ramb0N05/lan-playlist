@@ -4867,6 +4867,36 @@ def main() -> int:
                 set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
 
             check("d536-complete-marker-card-dialog-admin", c_d536_complete_marker_card_dialog_admin)
+
+            def c_d541_helper_uniform():
+                # D-541: the shared WaveformDisplay helper renders bars + badges with the
+                # unchanged testids on the queue card AND in the song detail dialog
+                set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # 8A
+                driver.get(daemon_url)
+                time.sleep(1.2)
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    time.sleep(0.25)
+                # card: bars + key + bpm badges of t2 (complete, bpm 86, key 8A)
+                has("queue-item-2-waveform")
+                assert text_of("queue-item-2-waveform-key") == "8A", f"D-541: card key badge: {text_of('queue-item-2-waveform-key')!r}"
+                assert text_of("queue-item-2-waveform-bpm") == "86 BPM", f"D-541: card bpm badge: {text_of('queue-item-2-waveform-bpm')!r}"
+                # dialog: same helper, same testids
+                has("cover-2").click()
+                has("song-detail-waveform-bars")
+                assert text_of("song-detail-waveform-key") == "8A", f"D-541: dialog key badge: {text_of('song-detail-waveform-key')!r}"
+                assert text_of("song-detail-waveform-bpm") == "86 BPM", f"D-541: dialog bpm badge: {text_of('song-detail-waveform-bpm')!r}"
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-close']").click()
+                time.sleep(0.5)
+                # api-mode instance (main backend): card testids unchanged there as well
+                driver.get(BACKEND_URL)
+                time.sleep(1.5)
+                has("queue-item-1-waveform")
+                has("queue-item-2-waveform")
+
+            check("d541-helper-uniform", c_d541_helper_uniform)
         finally:
             daemon_proc.terminate()
             off_proc.terminate()
