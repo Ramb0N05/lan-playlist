@@ -3550,69 +3550,6 @@ def main() -> int:
 
             check("d541-helper-uniform", c_d541_helper_uniform)
 
-            def c_d549_energy_badge():
-                # D-549: energy badge between the dBFS and the tonality badge, content
-                # "⚡ <score>" (U+26A1 + space + integer); live value for the current song
-                # (t1), energies map for finished recordings (t2); pulse only on the current
-                # song's badges while recording initial; dialog shows it on all viewports
-                set_recording_analysis(daemon_db, "t2", key=0, mode=1, bpm=86.0)  # C-Dur 8B (order assertions)
-                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, energy=55, plays=0)
-                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0, energy=73)
-                try:
-                    driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                    # wait until all four badges of the t2 card are rendered (they arrive with one waveforms response)
-                    deadline = time.time() + 8
-                    while time.time() < deadline and not all(
-                        driver.find_elements(By.CSS_SELECTOR, f"[data-testid='queue-item-2-waveform-{s}']")
-                        for s in ("db", "energy", "key", "bpm")
-                    ):
-                        time.sleep(0.25)
-                    # card t2 (complete): badge from the energies map
-                    assert text_of("queue-item-2-waveform-energy") == "⚡ 73", f"D-549: card energy badge: {text_of('queue-item-2-waveform-energy')!r}"
-                    # badge order inside the badge row: dBFS < energy < tonality < BPM (left edges)
-                    order = driver.execute_script(
-                        "const ids = ['queue-item-2-waveform-db', 'queue-item-2-waveform-energy', 'queue-item-2-waveform-key', 'queue-item-2-waveform-bpm'];"
-                        "return ids.map((id) => { const el = document.querySelector(\"[data-testid='\" + id + \"]\"); return el ? el.getBoundingClientRect().left : null; });"
-                    )
-                    assert all(v is not None for v in order), f"D-549: all four badges must render on the t2 card: {order}"
-                    assert order == sorted(order), f"D-549: badge order dBFS < energy < key < BPM violated: {order}"
-                    # current song t1 (growing): live energy from the status field
-                    assert text_of("queue-item-1-waveform-energy") == "⚡ 55", f"D-549: live card energy badge: {text_of('queue-item-1-waveform-energy')!r}"
-                    # pulse only on the current song (t1 growing, plays=0 -> record mode initial)
-                    pulse1 = driver.execute_script(
-                        "const row = document.querySelector(\"[data-testid='queue-item-1-waveform-energy']\");"
-                        "return row ? row.querySelectorAll('.waveform-badge-pulse').length : -1;"
-                    )
-                    pulse2 = driver.execute_script(
-                        "const row = document.querySelector(\"[data-testid='queue-item-2-waveform-energy']\");"
-                        "return row ? row.querySelectorAll('.waveform-badge-pulse').length : -1;"
-                    )
-                    assert pulse1 == 1, f"D-549/D-544: current song's energy badge must pulse while recording: {pulse1}"
-                    assert pulse2 == 0, f"D-549/D-544: non-current song's energy badge must not pulse: {pulse2}"
-                    # dialog (t2): energy badge in the waveform area, all viewports
-                    driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
-                    has("song-detail-dialog")
-                    dbadge = driver.execute_script(
-                        "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
-                        "const el = wf ? wf.querySelector(\"[data-testid='song-detail-waveform-energy']\") : null;"
-                        "return el ? {text: el.textContent, display: getComputedStyle(el).display} : null;"
-                    )
-                    assert dbadge and dbadge["text"] == "⚡ 73" and dbadge["display"] != "none", f"D-549: dialog energy badge: {dbadge}"
-                    dorder = driver.execute_script(
-                        "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
-                        "const e = wf.querySelector(\"[data-testid='song-detail-waveform-energy']\");"
-                        "const k = wf.querySelector(\"[data-testid='song-detail-waveform-key']\");"
-                        "return e && k ? e.getBoundingClientRect().right <= k.getBoundingClientRect().left + 1 : null;"
-                    )
-                    assert dorder is True, "D-549: dialog energy badge must sit before (left of) the key badge"
-                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                    time.sleep(0.5)
-                finally:
-                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0)
-                    set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
-                    set_recording_analysis(daemon_db, "t2", None, None)
-
-            check("d549-energy-badge", c_d549_energy_badge)
 
             def c_d494_dialog_waveform_live_playhead():
                 # D-494: the song detail dialog shows the full waveform (same pipeline as the
@@ -5212,6 +5149,52 @@ def main() -> int:
                 n = driver.execute_script("return document.querySelectorAll(\"[data-testid$='-waveform-db']\").length;")
                 assert n == 0, f"D-543: api mode must render no dBFS badge: {n}"
 
+            def c_d549_energy_badge():
+                # D-549: energy badge between the dBFS and the tonality badge, content
+                # "⚡ <score>" (U+26A1 + space + integer); live value for the current song
+                # (t1), energies map for finished recordings (t2); pulse only on the current
+                # song's badges while recording initial; dialog shows it on all viewports
+                set_recording_analysis(daemon_db, "t2", key=0, mode=1, bpm=86.0)  # C-Dur 8B (order assertions)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, energy=55, plays=0)
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0, energy=73)
+                try:
+                    driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
+                    # card t2 (complete): badge from the energies map
+                    assert text_of("queue-item-2-waveform-energy") == "⚡ 73", f"D-549: card energy badge: {text_of('queue-item-2-waveform-energy')!r}"
+                    # badge order inside the badge row: dBFS < energy < tonality < BPM (left edges,
+                    # via Selenium element rects - robust against re-renders between queries)
+                    def _lefts():
+                        return [has(f"queue-item-2-waveform-{s}").rect["x"] for s in ("db", "energy", "key", "bpm")]
+                    lefts = None
+                    deadline = time.time() + 10
+                    while time.time() < deadline:
+                        lefts = _lefts()  # has() waits per badge; raises only after its own timeout
+                        if lefts == sorted(lefts):
+                            break
+                        time.sleep(0.5)
+                    assert lefts is not None and lefts == sorted(lefts), f"D-549: badge order dBFS < energy < key < BPM violated: {lefts}"
+                    # current song t1 (growing): live energy from the status field
+                    assert text_of("queue-item-1-waveform-energy") == "⚡ 55", f"D-549: live card energy badge: {text_of('queue-item-1-waveform-energy')!r}"
+                    # pulse only on the current song (t1 growing, plays=0 -> record mode initial)
+                    pulse1 = driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-energy'] .waveform-badge-pulse")
+                    pulse2 = driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-energy'] .waveform-badge-pulse")
+                    assert len(pulse1) == 1, f"D-549/D-544: current song's energy badge must pulse while recording: {len(pulse1)}"
+                    assert len(pulse2) == 0, f"D-549/D-544: non-current song's energy badge must not pulse: {len(pulse2)}"
+                    # dialog (t2): energy badge in the waveform area, all viewports, before the key badge
+                    driver.execute_script("document.querySelector(\"[data-testid='cover-2']\").click();")
+                    has("song-detail-dialog")
+                    assert text_of("song-detail-waveform-energy") == "⚡ 73", f"D-549: dialog energy badge: {text_of('song-detail-waveform-energy')!r}"
+                    e_rect = has("song-detail-waveform-energy").rect
+                    k_rect = has("song-detail-waveform-key").rect
+                    assert e_rect["x"] + e_rect["width"] <= k_rect["x"] + 1, f"D-549: dialog energy badge must sit before (left of) the key badge: {e_rect} vs {k_rect}"
+                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                    time.sleep(0.5)
+                finally:
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0)
+                    set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
+                    set_recording_analysis(daemon_db, "t2", None, None)
+
+            check("d549-energy-badge", c_d549_energy_badge)
             check("d543-dbfs-badge", c_d543_dbfs_badge)
 
             def _pulse_state(driver, prefix):
