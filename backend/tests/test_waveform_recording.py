@@ -734,17 +734,22 @@ def test_d497_apply_revalidation_corrects_small_deviation(db, event, song):
     assert wr._load_history(row) == {"blocks": {}, "bpm": []}
 
 
-def test_d497_apply_revalidation_flags_large_deviation_and_missing_blocks(db, event, song):
+def test_d548_apply_revalidation_merges_large_deviation_and_flags_only_missing_raster(db, event, song):
+    """D-548 (aendert D-497/D-535): a block deviating by 0.5 no longer sets pending -
+    the value merges via the history (mean of stored+new here, coverage 1.0 then clears
+    the history); pending arises only from raster indices still missing after the play."""
     wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
     db.commit()
-    # one block deviates by 0.5 > 0.25 -> pending
-    pending = wr.apply_revalidation(db, event.id, "trk-rec", [[50, [1.0, 0.0]]] + [[i, [0.5, 0.5]] for i in range(99)])
+    # one block deviates by 0.5 (was > 0.25 threshold before D-548) -> merged, NOT pending
+    samples = [[50, [1.0, 0.0]]] + [[i, [0.5, 0.5]] for i in range(100) if i != 50]
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", samples)
     db.commit()
-    assert pending is True
-    assert wr.get_recording(db, event.id, "trk-rec").revalidation_pending == 1
-    # large deviation is NOT written into the stored values
-    assert wr.recording_values(wr.get_recording(db, event.id, "trk-rec"))[50] == [0.5, 0.5]
-    # missing blocks after the play -> pending even without deviation
+    assert pending is False
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.revalidation_pending == 0
+    assert wr.recording_values(row)[50] == [0.75, 0.25]  # mean of [0.5,0.5] and [1.0,0.0]
+    assert wr._load_history(row) == {"blocks": {}, "bpm": []}  # cleared at coverage 1.0
+    # missing blocks after the play -> pending even without any deviation
     wr.merge_samples(db, event.id, "trk-rec2", 10000, [[i, [0.5, 0.5]] for i in range(50)])
     db.commit()
     pending = wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.5, 0.5]] for i in range(50)])
@@ -1915,8 +1920,9 @@ def test_d535_initial_final_analysis_still_stored(db, event, song, device, monke
 
 
 def test_d535_apply_revalidation_mean_then_median_history(db, event, song):
-    """D-535: small block deviations merge via the per-block history - 2nd measurement
-    mean, 3rd median; history persists while coverage < 1.0, large deviations stay out."""
+    """D-535/D-548: block re-measurements merge via the per-block history - 2nd measurement
+    mean, 3rd median, a large deviation merges as well (D-548: no threshold anymore);
+    history persists while coverage < 1.0; pending comes from the still-missing raster."""
     wr.merge_samples(db, event.id, "trk-rec", 20000, [[i, [0.5, 0.5]] for i in range(100)])  # 100 of 200
     db.commit()
     wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.6, 0.6]] for i in range(100)])  # 2nd measurement
@@ -1931,13 +1937,13 @@ def test_d535_apply_revalidation_mean_then_median_history(db, event, song):
     assert wr.recording_values(row)[0] == [0.5, 0.5]  # median of 0.5, 0.6, 0.4
     hist = wr._load_history(row)
     assert len(hist["blocks"]["0"]) == 3
-    # large deviation: old value stays, no history entry, pending
+    # large deviation (0.5) merges as the 4th measurement too (D-548) -> median per channel
     wr.apply_revalidation(db, event.id, "trk-rec", [[0, [1.0, 0.0]]])
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec")
-    assert wr.recording_values(row)[0] == [0.5, 0.5]
-    assert row.revalidation_pending == 1
-    assert len(wr._load_history(row)["blocks"]["0"]) == 3  # unchanged
+    assert wr.recording_values(row)[0] == [0.55, 0.45]  # median of [0.5,0.6,0.4,1.0] / [0.5,0.6,0.4,0.0]
+    assert row.revalidation_pending == 1  # 100 of 200 raster still missing (not the deviation)
+    assert len(wr._load_history(row)["blocks"]["0"]) == 4
 
 
 def test_d535_history_cleared_on_complete_reset_and_discard(db, event, song):
@@ -2152,3 +2158,50 @@ def test_d547_bpm_median_convergence_without_pending(db, event, song):
     assert res == "ignored"
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row.track_key == 4 and abs(row.bpm - 170.0) < 1e-6 and row.revalidation_pending == 0
+
+
+# --- D-548: block values converge via the per-block history median, no hard threshold ---
+
+
+def test_d548_block_median_convergence_without_pending(db, event, song):
+    """D-548 (aendert D-497/D-535): a deviation of 0.4 (was > 0.25 before) -> no pending,
+    history [stored, new] -> mean; a third measurement -> median; a loudness-change
+    sequence converges against a stable median instead of looping pending."""
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])  # full raster
+    db.commit()
+    # deviation 0.4 on every block -> merged, NOT pending (full coverage)
+    pending = wr.apply_revalidation(db, event.id, "trk-rec", [[i, [0.9, 0.9]] for i in range(100)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert pending is False  # D-548: deviation no longer sets pending
+    assert row.revalidation_pending == 0
+    assert wr.recording_values(row)[0] == [0.7, 0.7]  # mean of [0.5,0.5] and [0.9,0.9]
+    # history dropped at coverage 1.0 - refill a partial row to check the median path
+    wr.merge_samples(db, event.id, "trk-rec2", 20000, [[i, [0.5, 0.5]] for i in range(100)])  # 100 of 200
+    db.commit()
+    wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.9, 0.9]] for i in range(100)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec2")
+    assert wr.recording_values(row)[0] == [0.7, 0.7]  # mean of [0.5,0.5] and [0.9,0.9]
+    assert wr._load_history(row)["blocks"]["0"] == [[0.5, 0.5], [0.9, 0.9]]  # seed + one measurement
+    assert row.revalidation_pending == 1  # ONLY because 100 of 200 raster are still missing
+    # third measurement -> median over all three
+    wr.apply_revalidation(db, event.id, "trk-rec2", [[i, [0.1, 0.1]] for i in range(100)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec2")
+    assert wr.recording_values(row)[0] == [0.5, 0.5]  # median(0.5, 0.9, 0.1)
+    assert len(wr._load_history(row)["blocks"]["0"]) == 3
+    # a loudness-change sequence converges against a stable median instead of looping pending
+    wr.apply_revalidation(db, event.id, "trk-rec2", [[0, [0.5, 0.5]]])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec2")
+    assert wr.recording_values(row)[0] == [0.5, 0.5]  # median(0.5,0.9,0.1,0.5) = 0.5, stable
+    # complete path unchanged: fill the raster -> coverage 1.0 -> not pending, history dropped
+    wr.merge_samples(db, event.id, "trk-rec2", 20000, [[i, [0.5, 0.5]] for i in range(100, 200)])
+    db.commit()
+    wr.apply_revalidation(db, event.id, "trk-rec2", [[0, [0.5, 0.5]]])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec2")
+    assert row.revalidation_pending == 0
+    assert wr.is_complete(row)
+    assert wr._load_history(row) == {"blocks": {}, "bpm": []}

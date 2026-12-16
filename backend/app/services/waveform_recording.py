@@ -44,9 +44,12 @@ SILENCE_SHARE = 0.90  # share of silent blocks at/above which a play is "mostly 
 # complete play of most mastered songs and the wave never completed
 NOISE_DYN_RANGE = 0.01  # p90 - p10 of block levels at/below which a play is flat
 NOISE_MEAN_LEVEL = 0.03  # ...and the mean level at/above which flat = noise
-# D-497: a revalidation block deviating more than this (absolute, per channel, 0..1)
-# from the stored value marks the revalidation as pending
-BLOCK_DEVIATION_THRESHOLD = 0.25
+# D-548 (aendert D-497/D-535): BLOCK_DEVIATION_THRESHOLD is gone - a revalidation
+# block's deviation from the stored value no longer marks revalidation_pending; every
+# re-measured value of a stored block enters the per-block history (seeded with the
+# stored value) and the stored value takes the merged result (2 -> mean, 3+ ->
+# median). revalidation_pending now arises ONLY from raster indices still missing
+# after the play.
 
 # D-534: "complete" requires 100% coverage of the expected 100 ms block raster
 # (indices 0..ceil(duration_ms/block_ms)-1); 0.98 is only the guarantee threshold
@@ -412,13 +415,14 @@ def bump_recording_plays(db: Session, event_id: int, track_id: str, now: datetim
 
 
 def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list, now: datetime | None = None) -> bool:
-    """D-497/D-535 full_revalidation: compare every delivered block against the stored
-    value - a per-channel deviation > BLOCK_DEVIATION_THRESHOLD marks the
-    revalidation pending and the deviating value flows into NEITHER the stored value
-    NOR the history; a smaller deviation is MERGED via the per-block measurement history
-    (2nd measurement -> mean of old+new, 3rd and later -> median over all
-    measurements). Blocks still missing from the expected raster after the play also
-    mark the revalidation pending. Returns the pending flag and persists it."""
+    """D-497/D-535/D-548 full_revalidation: every delivered value of an already stored
+    block is MERGED via the per-block measurement history (D-548, aendert
+    D-497/D-535: no more BLOCK_DEVIATION_THRESHOLD - the deviation no longer marks
+    pending; 2nd measurement -> mean of stored+new, 3rd and later -> median over all
+    measurements, seeded with the stored value). Blocks not yet stored are written
+    directly (first measurement, no history). revalidation_pending arises ONLY from
+    raster indices still missing after the play. Returns the pending flag and persists
+    it."""
     now = now or _now()
     row = get_recording(db, event_id, track_id)
     if row is None:
@@ -428,15 +432,11 @@ def apply_revalidation(db: Session, event_id: int, track_id: str, samples: list,
     pending = False
     for idx, pair in parse_samples(samples):
         if idx in blocks:
-            dev = max(abs(pair[0] - blocks[idx][0]), abs(pair[1] - blocks[idx][1]))
-            if dev > BLOCK_DEVIATION_THRESHOLD:
-                pending = True  # large deviation: old value stays, no history entry
-            else:
-                if str(idx) not in hist["blocks"]:
-                    hist["blocks"][str(idx)] = [list(blocks[idx])]  # seed with the stored value
-                blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
+            if str(idx) not in hist["blocks"]:
+                hist["blocks"][str(idx)] = [list(blocks[idx])]  # seed with the stored value
+            blocks[idx] = _merge_history_measurement(row, hist, str(idx), pair, now)
         else:
-            blocks[idx] = pair
+            blocks[idx] = pair  # first measurement of a previously missing block
     grid = row.block_ms or BLOCK_MS
     expected = expected_block_count(row.duration_ms, grid)
     if expected and _stored_in_raster(row, blocks) < expected:
