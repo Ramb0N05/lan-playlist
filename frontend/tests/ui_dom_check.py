@@ -5520,7 +5520,9 @@ def main() -> int:
                     from sqlalchemy import delete as _delete
 
                     _with_db(daemon_db, lambda db: db.execute(_delete(TrackWaveform).where(TrackWaveform.spotify_track_id == "t1")))
-                    set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 5000})
+                    # NOTE: do NOT set_device_report here - the heartbeat detects a song change
+                    # by comparing the payload against the PREVIOUS report (still Testlied), so
+                    # posting Adminsong directly ends t1's play and makes t2 current
                     httpx.post(
                         f"{daemon_url}/api/device/heartbeat",
                         json={
