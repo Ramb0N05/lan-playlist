@@ -9,6 +9,9 @@ No real Spotify API call is ever made (S-03).
 import asyncio
 import json
 import os
+
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -19,11 +22,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-wp6-search.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-wp6-search.db"
 import pathlib as _pl  # noqa: E402
 
 for _suffix in ("", "-wal", "-shm"):
-    _pl.Path(f"/tmp/lan-playlist-test-wp6-search.db{_suffix}").unlink(missing_ok=True)
+    _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-wp6-search.db{_suffix}").unlink(missing_ok=True)
 
 from app.scheduler import jobs  # noqa: E402
 from app.spotify.client import QuotaActiveError, QuotaExceededError, RateLimitedError  # noqa: E402
@@ -124,7 +127,7 @@ def test_search_endpoint_under_quota_returns_503():
 
     # NOTE: no per-test unlink - an earlier test may already hold the global
     # engine on this path; deleting the file under it breaks init_db (WAL)
-    engine = create_engine("sqlite:////tmp/lan-playlist-test-wp6-search.db", connect_args={"check_same_thread": False})
+    engine = create_engine(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-wp6-search.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = factory()

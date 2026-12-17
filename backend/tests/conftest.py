@@ -10,6 +10,14 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+# pytest-xdist (-n auto): each worker gets its own SQLite file so parallel workers never
+# share the CI DATABASE_URL file (a shared file races on table creation -> "table users
+# already exists" / readonly-database errors); must run before the app modules read it
+_xdist_worker = os.environ.get("PYTEST_XDIST_WORKER")
+_db_url = os.environ.get("DATABASE_URL", "")
+if _xdist_worker and _db_url.startswith("sqlite:///") and _db_url.endswith(".db"):
+    os.environ["DATABASE_URL"] = f"{_db_url[:-3]}-{_xdist_worker}.db"
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.db import Base  # noqa: E402

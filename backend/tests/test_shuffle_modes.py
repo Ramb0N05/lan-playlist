@@ -352,6 +352,9 @@ def test_shuffle_endpoint_mode_param_and_422(api_client_shuffle):
 
 
 import os
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
+
 import pathlib as _pl
 import sys
 
@@ -359,9 +362,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-shuffle-modes.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-shuffle-modes.db"
 for _suffix in ("", "-wal", "-shm"):
-    _pl.Path(f"/tmp/lan-playlist-test-shuffle-modes.db{_suffix}").unlink(missing_ok=True)
+    _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-shuffle-modes.db{_suffix}").unlink(missing_ok=True)
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine as _ce  # noqa: E402
@@ -377,8 +380,8 @@ from tests.conftest import seed_roles  # noqa: E402
 @pytest.fixture()
 def api_client_shuffle():
     for suffix in ("", "-wal", "-shm"):
-        _pl.Path(f"/tmp/lan-playlist-test-shuffle-modes-api.db{suffix}").unlink(missing_ok=True)
-    engine = _ce("sqlite:////tmp/lan-playlist-test-shuffle-modes-api.db", connect_args={"check_same_thread": False})
+        _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-shuffle-modes-api.db{suffix}").unlink(missing_ok=True)
+    engine = _ce(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-shuffle-modes-api.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = _sm(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()

@@ -2,6 +2,9 @@
 in every response header and in the public status payload."""
 
 import os
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
+
 import sys
 from pathlib import Path
 
@@ -15,12 +18,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-version.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-version.db"
 
 import pathlib as _pl
 
 for _suffix in ("", "-wal", "-shm"):
-    _p = _pl.Path(f"/tmp/lan-playlist-test-version.db{_suffix}")
+    _p = _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-version.db{_suffix}")
     if _p.exists():
         _p.unlink()
 
@@ -39,7 +42,7 @@ def test_version_read_only_from_version_file():
 
 @pytest.fixture()
 def client():
-    engine = create_engine("sqlite:////tmp/lan-playlist-test-version.db", connect_args={"check_same_thread": False})
+    engine = create_engine(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-version.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()

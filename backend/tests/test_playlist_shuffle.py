@@ -14,6 +14,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
+
 import random
 import sys
 from datetime import datetime, timedelta, timezone
@@ -28,11 +31,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-shuffle.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-shuffle.db"
 import pathlib as _pl
 
 for _suffix in ("", "-wal", "-shm"):
-    _p = _pl.Path(f"/tmp/lan-playlist-test-shuffle.db{_suffix}")
+    _p = _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-shuffle.db{_suffix}")
     if _p.exists():
         _p.unlink()
 
@@ -190,8 +193,8 @@ def test_partial_failure_sets_marker_and_watchdog_completes(db, event):
 @pytest.fixture()
 def api_db():
     for suffix in ("", "-wal", "-shm"):
-        _pl.Path(f"/tmp/lan-playlist-test-shuffle-api.db{suffix}").unlink(missing_ok=True)
-    engine = create_engine("sqlite:////tmp/lan-playlist-test-shuffle-api.db", connect_args={"check_same_thread": False})
+        _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-shuffle-api.db{suffix}").unlink(missing_ok=True)
+    engine = create_engine(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-shuffle-api.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()

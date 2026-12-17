@@ -6,6 +6,9 @@ public status path must produce zero calls.
 
 import json
 import os
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
+
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -19,12 +22,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-merge.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-merge.db"
 
 import pathlib as _pl
 
 for _suffix in ("", "-wal", "-shm"):
-    _p = _pl.Path(f"/tmp/lan-playlist-test-merge.db{_suffix}")
+    _p = _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-merge.db{_suffix}")
     if _p.exists():
         _p.unlink()
 
@@ -39,10 +42,10 @@ from app.timeutil import to_iso  # noqa: E402
 @pytest.fixture()
 def mdb():
     for suffix in ("", "-wal", "-shm"):
-        p = _pl.Path(f"/tmp/lan-playlist-test-merge-fixture.db{suffix}")
+        p = _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-merge-fixture.db{suffix}")
         if p.exists():
             p.unlink()
-    engine = create_engine("sqlite:////tmp/lan-playlist-test-merge-fixture.db", connect_args={"check_same_thread": False})
+    engine = create_engine(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-merge-fixture.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()

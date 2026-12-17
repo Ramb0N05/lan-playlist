@@ -9,6 +9,9 @@ Spotify is never called for real: fake clients only (S-03).
 import asyncio
 import json
 import os
+
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -20,7 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-d459.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-d459.db"
 
 from app.models import AppSetting, PlayHistory, PlaybackDevice, Song, SpotifyAccount, TrackCache  # noqa: E402
 from app.scheduler import jobs  # noqa: E402

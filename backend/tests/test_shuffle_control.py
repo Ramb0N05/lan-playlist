@@ -6,6 +6,9 @@ Spotify is never called: httpx-level mock / fake clients (S-03).
 import asyncio
 import json
 import os
+
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -383,9 +386,9 @@ import pathlib as _pl  # noqa: E402
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-shuffle-control.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-shuffle-control.db"
 for _suffix in ("", "-wal", "-shm"):
-    _p = _pl.Path(f"/tmp/lan-playlist-test-shuffle-control.db{_suffix}")
+    _p = _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-shuffle-control.db{_suffix}")
     if _p.exists():
         _p.unlink()
 
@@ -402,10 +405,10 @@ from app.models import Event as _Event, User as _User  # noqa: E402
 @pytest.fixture()
 def api_db():
     for suffix in ("", "-wal", "-shm"):
-        p = _pl.Path(f"/tmp/lan-playlist-test-shuffle-control-fixture.db{suffix}")
+        p = _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-shuffle-control-fixture.db{suffix}")
         if p.exists():
             p.unlink()
-    engine = _ce("sqlite:////tmp/lan-playlist-test-shuffle-control-fixture.db", connect_args={"check_same_thread": False})
+    engine = _ce(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-shuffle-control-fixture.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = _sm(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()

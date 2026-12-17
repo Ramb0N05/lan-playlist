@@ -8,6 +8,10 @@ heartbeat route directly with a waveform_samples payload.
 
 from __future__ import annotations
 
+import os
+
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
@@ -492,7 +496,7 @@ def api_client(monkeypatch):
     from app.models import Event, EventConfig, Song, User
     from tests.conftest import seed_roles
 
-    monkeypatch.setenv("DATABASE_URL", "sqlite:////tmp/lan-playlist-test-wf-api.db")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:////tmp/lan-playlist-test-{_XDIST}-wf-api.db")
     monkeypatch.setenv("ADMIN_USERNAME", "adm-env")
     monkeypatch.setenv("ADMIN_PASSWORD", "admin-password-123")
     monkeypatch.setenv("SESSION_SECRET", "test-secret")
@@ -504,8 +508,8 @@ def api_client(monkeypatch):
     app_db._engine = None
     app_db._SessionLocal = None
     for suffix in ("", "-wal", "-shm"):
-        _Path(f"/tmp/lan-playlist-test-wf-api.db{suffix}").unlink(missing_ok=True)
-    engine = create_engine("sqlite:////tmp/lan-playlist-test-wf-api.db", connect_args={"check_same_thread": False})
+        _Path(f"/tmp/lan-playlist-test-{_XDIST}-wf-api.db{suffix}").unlink(missing_ok=True)
+    engine = create_engine(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-wf-api.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
     seed_roles(db)

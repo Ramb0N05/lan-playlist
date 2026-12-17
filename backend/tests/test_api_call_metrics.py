@@ -5,6 +5,9 @@ All Spotify traffic is intercepted (httpx.MockTransport or fakes) - S-03.
 """
 
 import os
+
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
 import sys
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -20,11 +23,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-metrics.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-metrics.db"
 import pathlib as _pl
 
 for _suffix in ("", "-wal", "-shm"):
-    _p = _pl.Path(f"/tmp/lan-playlist-test-metrics.db{_suffix}")
+    _p = _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-metrics.db{_suffix}")
     if _p.exists():
         _p.unlink()
 
@@ -58,8 +61,8 @@ def file_db(monkeypatch):
     """File-backed DB (the TestClient worker thread cannot see a :memory: DB);
     also used as the metrics session factory so record_call writes here."""
     for suffix in ("", "-wal", "-shm"):
-        _pl.Path(f"/tmp/lan-playlist-test-metrics-api.db{suffix}").unlink(missing_ok=True)
-    engine = create_engine("sqlite:////tmp/lan-playlist-test-metrics-api.db", connect_args={"check_same_thread": False})
+        _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-metrics-api.db{suffix}").unlink(missing_ok=True)
+    engine = create_engine(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-metrics-api.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()
@@ -168,9 +171,9 @@ def test_record_call_parallel_threads_single_atomic_upsert(monkeypatch, caplog):
     import threading
 
     for suffix in ("", "-wal", "-shm"):
-        _pl.Path(f"/tmp/lan-playlist-test-metrics-parallel.db{suffix}").unlink(missing_ok=True)
+        _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-metrics-parallel.db{suffix}").unlink(missing_ok=True)
     engine = create_engine(
-        "sqlite:////tmp/lan-playlist-test-metrics-parallel.db",
+        f"sqlite:////tmp/lan-playlist-test-{_XDIST}-metrics-parallel.db",
         connect_args={"check_same_thread": False, "timeout": 30},
     )
     Base.metadata.create_all(engine)

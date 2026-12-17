@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+
+# per pytest-xdist worker: own /tmp DB files so parallel workers never collide
+_XDIST = os.environ.get("PYTEST_XDIST_WORKER", "")
 import pathlib as _pl
 import sys
 from datetime import datetime, timedelta, timezone
@@ -23,9 +26,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "admin-password-123")
 os.environ.setdefault("SESSION_SECRET", "test-secret")
-os.environ["DATABASE_URL"] = "sqlite:////tmp/lan-playlist-test-add-mode.db"
+os.environ["DATABASE_URL"] = f"sqlite:////tmp/lan-playlist-test-{_XDIST}-add-mode.db"
 for _suffix in ("", "-wal", "-shm"):
-    _pl.Path(f"/tmp/lan-playlist-test-add-mode.db{_suffix}").unlink(missing_ok=True)
+    _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-add-mode.db{_suffix}").unlink(missing_ok=True)
 
 from app.models import AppSetting, AuditLog, Event, EventConfig, PlayHistory, PlaybackDevice, Song, SongPlayCounter, TrackCache, TrackWaveformRecording  # noqa: E402
 from app.services.playback import hash_token  # noqa: E402
@@ -295,8 +298,8 @@ from tests.conftest import seed_roles  # noqa: E402
 @pytest.fixture()
 def api_client_add_mode():
     for suffix in ("", "-wal", "-shm"):
-        _pl.Path(f"/tmp/lan-playlist-test-add-mode-api.db{suffix}").unlink(missing_ok=True)
-    engine = _ce("sqlite:////tmp/lan-playlist-test-add-mode-api.db", connect_args={"check_same_thread": False})
+        _pl.Path(f"/tmp/lan-playlist-test-{_XDIST}-add-mode-api.db{suffix}").unlink(missing_ok=True)
+    engine = _ce(f"sqlite:////tmp/lan-playlist-test-{_XDIST}-add-mode-api.db", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = _sm(bind=engine, autoflush=False, expire_on_commit=False)
     session = factory()
