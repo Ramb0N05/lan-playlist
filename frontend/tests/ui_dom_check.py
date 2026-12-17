@@ -5522,13 +5522,15 @@ def main() -> int:
                 # downloads waveform-<track>-<ts>.json via the server export endpoint
                 set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)
                 set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(300)}, "partial", 60000)
-                # t1 gets NO recording row -> its card has no waveform data -> no export button
+                # t1 gets NO recording row AND no legacy TrackWaveform row -> its card has
+                # no waveform data at all -> no export button
                 def _del_t1(db):
                     from sqlalchemy import delete as _delete
 
                     db.execute(_delete(TrackWaveformRecording).where(
                         TrackWaveformRecording.event_id == 1, TrackWaveformRecording.spotify_track_id == "t1"
                     ))
+                    db.execute(_delete(TrackWaveform).where(TrackWaveform.spotify_track_id == "t1"))
                 _with_db(daemon_db, _del_t1)
                 driver.get(daemon_url)
                 has("nav-logo")
@@ -5599,8 +5601,14 @@ def main() -> int:
                 assert btn_d not in (None, "none"), f"D-584: dialog export button visible on mobile too (all viewports): {btn_d}"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 driver.set_window_size(1280, 2000)
-                # restore the seeded state for later checks
+                # restore the seeded state for later checks: t3 complete again and t1's
+                # legacy TrackWaveform row (the D-453 seed; the recording row is re-created
+                # by upsert in the later checks that need it)
                 set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
+
+                def _restore_t1_wave(db):
+                    db.add(TrackWaveform(spotify_track_id="t1", buckets=_json.dumps([(i * 7) % 256 for i in range(300)]), status="ok", last_attempt_at=to_iso(datetime.now(timezone.utc)), created_at=to_iso(datetime.now(timezone.utc))))
+                _with_db(daemon_db, _restore_t1_wave)
 
             check("d584-coverage-missing-hover-and-export-button", c_d584_coverage_missing_hover_and_export_button)
 

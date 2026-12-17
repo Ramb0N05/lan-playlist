@@ -215,7 +215,9 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   const coverageMissing = showCoverage ? missingBlocks(totalBlocks ?? null, values) : 0;
   const coverageTitle = coverageDone
     ? "Coverage 100 % – vollständig"
-    : `Coverage ${coverage} % – ${coverageMissing} Block${coverageMissing === 1 ? "" : "e"} fehlen`;
+    : coverageMissing === 1
+      ? `Coverage ${coverage} % – 1 Block fehlt`
+      : `Coverage ${coverage} % – ${coverageMissing} Blöcke fehlen`;
   const showExport = onExportWaveform != null && exportTestId != null;
   if (!hasValues && !showBadges && !showCoverage) return null; // D-485: no data -> no placeholder, render nothing
   return (
