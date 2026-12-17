@@ -5490,7 +5490,8 @@ def main() -> int:
                 )
                 assert icon_box, "D-583: waveform flag icon must exist on the card"
                 assert abs(icon_box["w"] - icon_box["h"]) <= 1.0, f"D-583: waveform flag icon must be square, got {icon_box['w']}x{icon_box['h']}"
-                assert icon_box["vb"] and icon_box["vb"].split(" ").length == 4 and icon_box["vb"].split(" ")[2] != "100", f"D-583: icons render in the css-px overlay svg (viewBox '0 0 cssW cssH'), not the stretched bars svg: {icon_box}"
+                vb_parts = icon_box["vb"].split(" ") if icon_box["vb"] else []
+                assert len(vb_parts) == 4 and vb_parts[2] != "100", f"D-583: icons render in the css-px overlay svg (viewBox '0 0 cssW cssH'), not the stretched bars svg: {icon_box}"
                 # (a) legend icon >= 32x32 px and square in the dialog
                 has("cover-2").click()
                 has("song-detail-feature-legend")
