@@ -2638,7 +2638,11 @@ async def test_d567_heartbeat_waveform_merge_parallel_to_sync(file_db, monkeypat
     items = [_item("trk-rec")] + [_item(f"{i:022d}") for i in range(250)]
     client = GatedPagesClient(items, gate_after_call=2)
     sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
-    await asyncio.sleep(0.1)
+    # bounded wait until the sync is parked between pages (no fixed sleep)
+    for _ in range(200):
+        if client.calls >= 2:
+            break
+        await asyncio.sleep(0.01)
     assert client.calls == 2  # sync parked between pages
 
     threads = [

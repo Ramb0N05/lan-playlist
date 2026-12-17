@@ -36,7 +36,7 @@ jobs:
       - name: Run daemon Windows-path tests (pycaw/SendInput/SMTC, ANF-100..105)
         if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon
-        run: python -m pytest tests -q -k "windows"
+        run: python -m pytest tests -q -k "windows" -n auto --durations=25
       - name: Build PyInstaller onefile exe (ANF-100)
         if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon

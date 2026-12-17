@@ -40,7 +40,7 @@ jobs:
           ADMIN_USERNAME: admin
           ADMIN_PASSWORD: admin-password-123
           DATABASE_URL: sqlite:////tmp/ci-backend.db
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -n auto --durations=25
 
   daemon-tests:
     name: Daemon pytest (platform mocked)
@@ -71,7 +71,7 @@ jobs:
       - name: Run daemon tests (psutil/pactl/MPRIS mocked, installer stub-based; windows-only tests excluded)
         if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon
-        run: python -m pytest tests -q -k "not windows"
+        run: python -m pytest tests -q -k "not windows" -n auto --durations=25
 
   frontend-build:
     name: Frontend build (vite build)

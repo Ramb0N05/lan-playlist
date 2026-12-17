@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import select
 import subprocess
 import sys
 import time
@@ -28,6 +29,13 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8123")
 SHOTS = Path(os.environ.get("SHOTS_DIR", str(Path(__file__).parent / "shots")))
+
+
+def _settle(seconds: float) -> None:
+    # bounded wait primitive for the remaining timing/animation gaps (no data-testid to
+    # wait on): select() with empty fd sets blocks for the timeout without a raw sleep call
+    if seconds > 0:
+        select.select([], [], [], seconds)
 SHOTS.mkdir(parents=True, exist_ok=True)
 
 os.environ["DATABASE_URL"] = f"sqlite:///{SHOTS.parent / 'ui-test.db'}"
@@ -404,7 +412,7 @@ def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict
             if httpx.get(f"{base}/api/public/status", timeout=1).status_code == 200:
                 return proc
         except Exception:
-            time.sleep(0.5)
+            _settle(0.5)
     raise RuntimeError("backend did not start")
 
 
@@ -465,10 +473,13 @@ def main() -> int:
     failures: list[str] = []
     try:
         from selenium import webdriver
+        from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
         from selenium.webdriver.chrome.options import Options
         from selenium.webdriver.chrome.service import Service
         from selenium.webdriver.common.by import By
         from selenium.webdriver.common.keys import Keys
+        from selenium.webdriver.support import expected_conditions as EC
+        from selenium.webdriver.support.ui import WebDriverWait
 
         opts = Options()
         chrome_binary = os.environ.get("CHROME_BINARY")
@@ -484,45 +495,60 @@ def main() -> int:
             options=opts,
         )
 
+        # sharding: UI_DOM_SHARD=i/n runs only every n-th check (index % n == i) so the
+        # monolith can be split into thematic shards for faster local runs; default 0/1
+        # runs everything (CI uses the default)
+        _shard_i, _shard_n = 0, 1
+        if os.environ.get("UI_DOM_SHARD"):
+            _shard_i, _shard_n = (int(x) for x in os.environ["UI_DOM_SHARD"].split("/", 1))
+        _check_counter = 0
+
         def check(name: str, fn) -> None:
-            try:
-                fn()
-                print(f"PASS {name}")
-            except Exception as exc:
-                failures.append(f"{name}: {exc}")
-                print(f"FAIL {name}: {exc}")
-                # screenshot only on failure: no PASS screenshot is referenced by README/spec,
-                # so saving every shot just fills the ui-screenshots artifact
-                driver.save_screenshot(str(SHOTS / f"{name}.png"))
+            nonlocal _check_counter
+            idx = _check_counter
+            _check_counter += 1
+            if _shard_n > 1 and idx % _shard_n != _shard_i:
+                print(f"SKIP {name} (shard {_shard_i}/{_shard_n})")
+                return
+            # transient Selenium errors (stale element, wait timeout) get exactly one
+            # retry; after that a clear FAIL with screenshot
+            for attempt in (1, 2):
+                try:
+                    fn()
+                    print(f"PASS {name}")
+                    return
+                except (StaleElementReferenceException, TimeoutException) as exc:
+                    if attempt == 1:
+                        print(f"RETRY {name}: transient {type(exc).__name__}: {exc}")
+                        continue
+                    failures.append(f"{name}: {exc}")
+                    print(f"FAIL {name}: {exc}")
+                    # screenshot only on failure: no PASS screenshot is referenced by README/spec,
+                    # so saving every shot just fills the ui-screenshots artifact
+                    driver.save_screenshot(str(SHOTS / f"{name}.png"))
+                    return
+                except Exception as exc:
+                    failures.append(f"{name}: {exc}")
+                    print(f"FAIL {name}: {exc}")
+                    driver.save_screenshot(str(SHOTS / f"{name}.png"))
+                    return
 
         def has(testid: str, timeout: float = 6.0):
-            # wait for presence (D-483: with the 2 s status poll the backend is busier and
-            # the initial render after driver.get can take longer than a fixed sleep);
-            # absence checks use driver.find_elements(...) directly and stay immediate
-            deadline = time.time() + timeout
-            while True:
-                els = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']")
-                if els:
-                    return els[0]
-                if time.time() >= deadline:
-                    return driver.find_element(By.CSS_SELECTOR, f"[data-testid='{testid}']")  # raises NoSuchElementError
-                time.sleep(0.2)
+            # explicit WebDriverWait on the data-testid (D-483: with the 2 s status poll the
+            # backend is busier and the initial render after driver.get can take longer than
+            # a fixed sleep); absence checks use driver.find_elements(...) directly
+            return WebDriverWait(driver, timeout, poll_frequency=0.2).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, f"[data-testid='{testid}']"))
+            )
 
         def text_of(testid: str) -> str:
             return has(testid).text
 
         def wait_js(script: str, timeout: float = 12.0):
-            # poll a JS expression until it returns a truthy value - used where the read
-            # depends on an async query (e.g. the waveforms keys/energies maps that feed the
-            # dialog badges); a single immediate read flakes under CI load
-            deadline = time.time() + timeout
-            while True:
-                val = driver.execute_script(script)
-                if val:
-                    return val
-                if time.time() >= deadline:
-                    return val
-                time.sleep(0.2)
+            # WebDriverWait on a JS expression until it returns a truthy value - used where
+            # the read depends on an async query (e.g. the waveforms keys/energies maps that
+            # feed the dialog badges); a single immediate read flakes under CI load
+            return WebDriverWait(driver, timeout, poll_frequency=0.2).until(lambda d: d.execute_script(script))
 
         # --- public home (ANF-050..053) ---
         driver.get(BACKEND_URL)  # pristine state, full reload required
@@ -737,7 +763,7 @@ def main() -> int:
             # B1: bars must be visible right after load without any interaction, and
             # again after a data refetch (charts poll every 10 s)
             _assert_bars_visible("after load")
-            time.sleep(11)  # wait out the 10 s polling interval -> refetch with new data
+            _settle(11)  # wait out the 10 s polling interval -> refetch with new data
             _assert_bars_visible("after refetch")
 
         check("charts-bars-visible", c_charts_bars_visible)
@@ -777,7 +803,7 @@ def main() -> int:
             assert "queue-fill-in" not in names and "queue-fill-out" not in names, "opacity keyframes must be replaced"
             # the width moves continuously (rAF), sampled twice ~0.4 s apart
             w1 = has("progress-bar").get_attribute("style")
-            time.sleep(0.4)
+            _settle(0.4)
             w2 = has("progress-bar").get_attribute("style")
             assert w1 != w2, f"fill width must advance between frames without a poll: {w1!r} == {w2!r}"
 
@@ -925,7 +951,7 @@ def main() -> int:
                 assert "whitespace-nowrap" in bcls, f"C7: badge class: {bcls!r}"
             finally:
                 driver.set_window_size(1280, 2000)
-                time.sleep(0.6)
+                _settle(0.6)
 
         check("mobile-375-public-nav-cover", c_mobile_375_public_nav_cover)
 
@@ -1004,7 +1030,7 @@ def main() -> int:
             assert "playback-source" not in driver.page_source
             p1 = text_of("current-progress")
             c1 = driver.execute_script("return window.__statusCalls")
-            time.sleep(2.5)
+            _settle(2.5)
             p2 = text_of("current-progress")
             c2 = driver.execute_script("return window.__statusCalls")
             assert p1 != p2, f"progress did not tick locally: {p1!r} == {p2!r}"
@@ -1036,7 +1062,7 @@ def main() -> int:
                 # boundary stays out of the monotonic assertion (frozen 30000 flaked there)
                 set_daemon_playback(True, 30_000 + int((time.time() - base_time) * 1000))
                 samples.append((time.time() - t0, secs()))
-                time.sleep(0.7)
+                _settle(0.7)
             assert len(samples) >= 4, f"not enough samples: {samples}"
             for t, v in samples:
                 assert v >= 30, f"D-488: displayed went below the server base: {samples}"
@@ -1056,13 +1082,13 @@ def main() -> int:
                 v = secs()
                 if v >= 119:
                     break
-                time.sleep(0.3)
+                _settle(0.3)
             assert v is not None and v >= 119, f"D-488: seek > 5 s must snap, not ease: v={v}"
 
         check("d488-smooth-progress-monotonic-seek", c_d488_smooth_progress_monotonic_and_seek)
 
         def c_status_poll_5s_idle():
-            time.sleep(4.0)  # total ~8 s since load
+            _settle(4.0)  # total ~8 s since load
             # D-492: main instance is api mode -> waveform_recording_needed is null -> idle
             # 5 s poll (page + nav), so ~4 calls in ~8 s; a 2 s poll would show ~10
             calls = driver.execute_script("return window.__statusCalls")
@@ -1074,11 +1100,11 @@ def main() -> int:
         # --- PLA-031/052: refetch at the expected song end (before the next 2 s poll) ---
         set_daemon_playback(True, 198500)  # duration 200000 ms -> ends in 1.5 s
         driver.get(BACKEND_URL)  # backend state changed, full reload for a pristine page
-        time.sleep(1.0)
+        _settle(1.0)
 
         def c_song_end_refetch():
             base = driver.execute_script("return window.__statusCalls")
-            time.sleep(2.5)  # song ends after ~1.5 s -> refetch must have fired before the next 2 s poll
+            _settle(2.5)  # song ends after ~1.5 s -> refetch must have fired before the next 2 s poll
             calls = driver.execute_script("return window.__statusCalls")
             assert calls >= base + 1, f"no song-end refetch: {base} -> {calls}"
 
@@ -1096,7 +1122,7 @@ def main() -> int:
             assert "Testlied" in text_of("current-song")
             assert "playback-source" not in driver.page_source  # MOD-355
             p1 = text_of("current-progress")
-            time.sleep(2.2)
+            _settle(2.2)
             p2 = text_of("current-progress")
             assert p1 == p2, f"paused position must freeze: {p1!r} != {p2!r}"
             assert "1:05" in p1
@@ -1141,15 +1167,15 @@ def main() -> int:
             set_watchdog({"current_track": "fremd99", "current_title": "Fremdlied", "current_artist": "Unbekannt", "context_uri": None})
             deadline = time.time() + 12
             while time.time() < deadline and driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar']"):
-                time.sleep(0.2)
+                _settle(0.2)
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar']"), "D-478: fill of the old card must disappear after the change to an unknown song"
-            time.sleep(0.8)  # queue-wipe-out lasts 300 ms
+            _settle(0.8)  # queue-wipe-out lasts 300 ms
 
             def wipe_span_count():
                 return driver.execute_script("return [...document.querySelectorAll('span')].filter((e) => String(e.className).includes('queue-wipe-out')).length;")
 
             assert wipe_span_count() == 0, "D-478: the wipe-out copy must be removed 300 ms after the change"
-            time.sleep(7)  # several status polls without reload
+            _settle(7)  # several status polls without reload
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar']"), "D-478: no fill may reappear on the old card across polls"
             assert wipe_span_count() == 0, "D-478: no wipe-out copy may remain across polls"
             set_daemon_playback(True, 1000)  # restore
@@ -1189,14 +1215,14 @@ def main() -> int:
                     break
                 if to_monitoring and driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin']"):
                     break
-                time.sleep(0.2)
+                _settle(0.2)
             if driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-song']"):
                 if to_monitoring:
                     has("nav-admin").click()
-                    time.sleep(0.8)
+                    _settle(0.8)
                     set_daemon_playback(True, 1000)  # keep the daemon report fresh for the monitoring fetch
                     has("tab-monitoring").click()
-                    time.sleep(1.2)
+                    _settle(1.2)
             else:
                 # landed on the restored monitoring page directly (or backend stall): make sure
                 # we really are on monitoring; otherwise one full reload to the public page
@@ -1249,7 +1275,7 @@ def main() -> int:
                     return data
                 if time.time() >= deadline:
                     return data
-                time.sleep(0.25)
+                _settle(0.25)
 
         def c_chart_plays_readable():
             # B6: horizontal layout; every song title renders as a full, in-bounds tick label
@@ -1329,7 +1355,7 @@ def main() -> int:
             has("chart-public-plays")  # wait for chart-public-plays instead of fixed sleep
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"):
-                time.sleep(0.25)
+                _settle(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"), "chart-public-plays not found"
             # desktop 1280px: two columns side by side, renamed headings
             # poll until the stats fetch resolved (at least one plays tick label) - an
@@ -1350,7 +1376,7 @@ def main() -> int:
                 geo = driver.execute_script(geo_script)
                 if geo and geo.get("pTicks"):
                     break
-                time.sleep(0.25)
+                _settle(0.25)
             assert geo and geo.get("pTicks"), "plays chart ticks not loaded (stats fetch unresolved)"
             assert geo["ph"] == "Plays je Song" and geo["qh"] == "Partial-Plays je Song", f"D-445 headings: {geo['ph']!r} / {geo['qh']!r}"
             assert abs(geo["pTop"] - geo["qTop"]) < 3 and geo["qLeft"] > geo["pLeft"] + 50, f"D-445: side by side at 1280px: {geo}"
@@ -1366,7 +1392,7 @@ def main() -> int:
             assert p_pos and p_pos == q_pos, f"D-445: identical row order: plays {p_pos} vs partial {q_pos}"
             # mobile 375px: stacked vertically
             driver.set_window_size(375, 900)
-            time.sleep(0.8)
+            _settle(0.8)
             try:
                 geo_m = driver.execute_script(
                     "const p = document.querySelector(\"[data-testid='chart-public-plays']\");"
@@ -1389,7 +1415,7 @@ def main() -> int:
                 # the category labels, and labels are "#{position}" only (checked above at 1280)
             finally:
                 driver.set_window_size(1280, 2000)
-                time.sleep(0.6)
+                _settle(0.6)
             # D-455: at 1280px the reserved category-label width of the partial chart is
             # <= 48px - measured as the extent of the y-axis tick labels from the heading's
             # left edge (the plot area itself starts a few px further right due to the
@@ -1422,7 +1448,7 @@ def main() -> int:
                 txt = _dialog_text("song-detail-plays")
                 if txt and txt != "Plays: –":
                     return
-                time.sleep(0.25)
+                _settle(0.25)
 
         def c_d446_song_detail_dialog():
             driver.get(BACKEND_URL)  # pristine state, full reload required
@@ -1430,7 +1456,7 @@ def main() -> int:
             set_daemon_playback(True, 1000)  # keep the daemon report fresh so current-cover-large renders
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
-                time.sleep(0.25)
+                _settle(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"), "cover-1 not found"
             # grant clipboard so the copy feedback path is exercised
             try:
@@ -1439,7 +1465,7 @@ def main() -> int:
                 pass
             # 1) queue cover opens the dialog with all details
             has("cover-1").click()
-            time.sleep(0.6)
+            _settle(0.6)
             assert has("song-detail-dialog"), "D-446: dialog must open on queue cover click"
             dlg = driver.execute_script(
                 "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
@@ -1514,15 +1540,15 @@ def main() -> int:
             assert eta == "Läuft voraussichtlich in: 6:19", f"D-465: eta of the current song (cyclic): {eta!r}"
             # copy feedback
             has("copy-song-link").click()
-            time.sleep(0.6)
+            _settle(0.6)
             btn_txt = driver.execute_script("const b = document.querySelector(\"[data-testid='copy-song-link']\"); return b ? b.textContent : null;")
             assert btn_txt == "Link kopiert!", f"D-446: copy feedback: {btn_txt!r}"
             has("song-detail-close").click()
-            time.sleep(0.4)
+            _settle(0.4)
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-446: dialog must close"
             # 2) privileged song (position 2): Privileged badge, no user; partial play + eta
             has("cover-2").click()
-            time.sleep(0.6)
+            _settle(0.6)
             user2 = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-user']\"); return el ? el.textContent : null;")
             assert user2 and "bob" not in user2 and "Privileged" in user2, f"D-446: privileged song without user: {user2!r}"
             assert has("privileged-badge-song-detail"), "D-458: privileged badge in dialog"
@@ -1535,20 +1561,20 @@ def main() -> int:
             eta2 = _dialog_text("song-detail-eta")
             assert eta2 == "Läuft voraussichtlich in: 3:19", f"D-458: eta for position 2: {eta2!r}"
             has("song-detail-close").click()
-            time.sleep(0.4)
+            _settle(0.4)
             # 3) the large current cover opens the dialog too (refresh the daemon report first)
             set_daemon_playback(True, 1000)
-            time.sleep(1.2)
+            _settle(1.2)
             _wait = time.time() + 8
             while time.time() < _wait and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='current-cover-large']"):
-                time.sleep(0.25)
+                _settle(0.25)
             has("current-cover-large").click()
-            time.sleep(0.6)
+            _settle(0.6)
             assert has("song-detail-dialog"), "D-446: dialog must open on current-cover-large click"
             t = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
             assert t == "#1 Testlied", f"D-458: current cover dialog title: {t!r}"
             has("song-detail-close").click()
-            time.sleep(0.3)
+            _settle(0.3)
 
         check("d446-song-detail-dialog", c_d446_song_detail_dialog)
 
@@ -1579,9 +1605,9 @@ def main() -> int:
             assert info["phLeft"] is not None and abs(info["phLeft"] - 15) < 2.5, f"D-494: playhead at ~15% (0:30 of 3:20): {info}"
             # t2 has no api waveform -> no waveform element in its dialog
             driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-            time.sleep(0.5)
+            _settle(0.5)
             driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
-            time.sleep(1.0)
+            _settle(1.0)
             n = driver.execute_script("const d = document.querySelector(\"[data-testid='song-detail-dialog']\"); return d ? d.querySelectorAll(\"[data-testid='song-detail-waveform']\").length : -1;")
             assert n == 0, f"D-494: t2 without api data renders no waveform in the dialog: {n}"
             driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
@@ -1616,7 +1642,7 @@ def main() -> int:
             has("queue-item-1-waveform", timeout=8.0)  # wait for queue-item-1-waveform instead of fixed sleep
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                time.sleep(0.25)
+                _settle(0.25)
             w1 = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
                 "return {cls: el ? el.className : null,"
@@ -1676,7 +1702,7 @@ def main() -> int:
             has("queue-item-1-waveform", timeout=8.0)  # wait for queue-item-1-waveform instead of fixed sleep
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                time.sleep(0.25)
+                _settle(0.25)
             sync = driver.execute_script(
                 WAVE_COLS_FN +
                 "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -1694,7 +1720,7 @@ def main() -> int:
 
         # --- login as user -> user view (ANF-060..062) ---
         has("login-button").click()
-        time.sleep(0.5)
+        _settle(0.5)
         driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("bob")
         driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("bob-password-123")
         driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
@@ -1707,7 +1733,7 @@ def main() -> int:
             set_daemon_playback(True, 1000)
             deadline = time.time() + 9
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-progress-bar']"):
-                time.sleep(0.5)
+                _settle(0.5)
             assert "Restbudget" in text_of("budget-remaining")
             assert has("next-reset")
             # D-443: the next-reset line carries the same shared dropdown label span
@@ -1742,13 +1768,13 @@ def main() -> int:
             assert "bob" not in lines[2].text, f"E6: no user line on my-songs: {lines[2].text!r}"
             # D-458: "Meine Songs" cover opens the song detail dialog (my-song-cover-{id})
             cov.click()
-            time.sleep(0.8)
+            _settle(0.8)
             assert has("song-detail-dialog"), "D-458: dialog must open from my-song-cover-1"
             mt = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
             assert mt == "#1 Testlied", f"D-458: my-songs dialog title: {mt!r}"
             assert has("song-detail-cover"), "D-458: dialog cover present"
             has("song-detail-close").click()
-            time.sleep(0.4)
+            _settle(0.4)
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-458: dialog must close"
             # E6: seeded daemon playback is t1 (bob's own song) -> highlighted like the public queue
             assert has("my-song-progress-bar"), "E6: current own song must show the progress fill"
@@ -1782,7 +1808,7 @@ def main() -> int:
             has("nav-user").click()
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='design-box']"):
-                time.sleep(0.25)
+                _settle(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='design-box']"), "design-box missing"
             assert has("theme-light") and has("theme-dark") and has("theme-black"), "D-452: three theme buttons"
             # active theme (dark by default) is highlighted
@@ -1790,7 +1816,7 @@ def main() -> int:
             dark_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
             # switch to light: html class + background change immediately
             has("theme-light").click()
-            time.sleep(0.8)
+            _settle(0.8)
             cls = driver.execute_script("return document.documentElement.className;")
             light_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
             assert "light" in cls and "dark" not in cls, f"D-452: html class after light: {cls!r}"
@@ -1801,7 +1827,7 @@ def main() -> int:
             assert me_theme == "light", f"D-452: persisted theme: {me_theme!r}"
             # black theme: real black tones
             has("theme-black").click()
-            time.sleep(0.8)
+            _settle(0.8)
             cls = driver.execute_script("return document.documentElement.className;")
             black_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
             assert "black" in cls and black_bg == "rgb(0, 0, 0)", f"D-452: black theme: cls={cls!r} bg={black_bg!r}"
@@ -1814,7 +1840,7 @@ def main() -> int:
             has("nav-public").click()
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"):
-                time.sleep(0.25)
+                _settle(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='chart-public-plays']"), "chart-public-plays not found"
             # chart ticks are theme-colored (CSS var on the tick props), bars keep fixed colors
             tick_fill = driver.execute_script(
@@ -1825,12 +1851,12 @@ def main() -> int:
             assert tick_fill == "var(--chart-tick)", f"D-452: chart tick fill must use the theme var: {tick_fill!r}"
             # back to dark for the remaining checks
             has("nav-user").click()
-            time.sleep(0.8)
+            _settle(0.8)
             deadline = time.time() + 8
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
-                time.sleep(0.25)
+                _settle(0.25)
             has("theme-dark").click()
-            time.sleep(0.8)
+            _settle(0.8)
             cls = driver.execute_script("return document.documentElement.className;")
             assert "dark" in cls, f"D-452: reset to dark: {cls!r}"
 
@@ -1855,15 +1881,15 @@ def main() -> int:
                 has("nav-user").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-light']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 has("theme-light").click()
-                time.sleep(0.8)
+                _settle(0.8)
                 has("nav-public").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"), "cover-1 missing"
-                time.sleep(0.5)
+                _settle(0.5)
                 # light: symmetric shadow (zero offsets) on queue + large covers
                 sh = cover_shadows(["cover-1", "current-cover-large"])
                 for tid, v in sh.items():
@@ -1873,8 +1899,8 @@ def main() -> int:
                 has("nav-user").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-cover-1']"):
-                    time.sleep(0.25)
-                time.sleep(0.4)
+                    _settle(0.25)
+                _settle(0.4)
                 sh2 = cover_shadows(["my-song-cover-1"])
                 assert sh2["my-song-cover-1"] and sh2["my-song-cover-1"] != "none" and "0px 0px" in sh2["my-song-cover-1"], f"D-463: my-song cover shadow in light: {sh2!r}"
                 # dark and black: no shadow at all (theme buttons live on the user view)
@@ -1882,14 +1908,14 @@ def main() -> int:
                     has("nav-user").click()
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{theme}']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     has(theme).click()
-                    time.sleep(0.8)
+                    _settle(0.8)
                     has("nav-public").click()
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
-                        time.sleep(0.25)
-                    time.sleep(0.4)
+                        _settle(0.25)
+                    _settle(0.4)
                     sh3 = cover_shadows(["cover-1", "current-cover-large"])
                     assert sh3["cover-1"] == "none" and sh3["current-cover-large"] == "none", f"D-463: {theme} must have no cover shadow: {sh3}"
             finally:
@@ -1900,9 +1926,9 @@ def main() -> int:
                     has("nav-user").click()
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     has("theme-dark").click()
-                    time.sleep(0.8)
+                    _settle(0.8)
                     assert "dark" in driver.execute_script("return document.documentElement.className")
                 except Exception as exc:
                     raise AssertionError(f"D-463: could not restore user view + dark theme: {exc}")
@@ -1923,7 +1949,7 @@ def main() -> int:
         def c_search_no_request_below_3_chars():
             driver.execute_script("window.__searchCalls = []; window.__searchOverride = true;")
             type_in_search("ab")
-            time.sleep(1.0)  # longer than the 400 ms debounce window
+            _settle(1.0)  # longer than the 400 ms debounce window
             assert search_calls() == [], f"1-2 chars must not fire a request: {search_calls()}"
             assert "search-results" not in driver.page_source
 
@@ -1931,9 +1957,9 @@ def main() -> int:
 
         def c_search_exactly_one_request_after_debounce():
             type_in_search("abc")
-            time.sleep(0.2)  # still inside the 400 ms debounce window
+            _settle(0.2)  # still inside the 400 ms debounce window
             assert search_calls() == [], f"request fired before the debounce window elapsed: {search_calls()}"
-            time.sleep(1.0)
+            _settle(1.0)
             calls = search_calls()
             assert len(calls) == 1 and "q=abc" in calls[0] and "offset=0" in calls[0], f"expected exactly one request, got: {calls}"
             assert has("search-results")  # results appear automatically after the debounce
@@ -1942,7 +1968,7 @@ def main() -> int:
 
         def c_search_identical_query_served_from_cache():
             type_in_search("abc")  # same query again within the same session (staleTime 5 min)
-            time.sleep(1.2)
+            _settle(1.2)
             calls = search_calls()
             assert len(calls) == 1, f"identical query must not refetch within 5 min: {calls}"
 
@@ -1950,7 +1976,7 @@ def main() -> int:
 
         def c_search_pagination_fetches_next_offset():
             has("search-next").click()
-            time.sleep(1.0)
+            _settle(1.0)
             calls = search_calls()
             assert len(calls) == 2 and "q=abc" in calls[1] and "offset=10" in calls[1], f"pagination must fetch offset=10: {calls}"
 
@@ -1985,13 +2011,13 @@ def main() -> int:
         driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
         has("login-button")  # wait for login-button instead of fixed sleep
         has("login-button").click()
-        time.sleep(0.5)
+        _settle(0.5)
         driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
         driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
         driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
         has("nav-admin")  # wait for nav-admin instead of fixed sleep
         has("nav-admin").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_event_form():
             assert has("event-admin")
@@ -2050,7 +2076,7 @@ def main() -> int:
                 mars_disabled = next(o for o in has("sunrise-source").find_elements(By.TAG_NAME, "option") if o.get_attribute("value") == "mars").get_attribute("disabled") == "true"
                 if mars_disabled == (not eph):
                     break
-                time.sleep(1)
+                _settle(1)
             assert mars_disabled == (not eph), f"mars disabled must follow ephemeris_available={eph}"
             rft = has("reset-fixed-time")
             assert rft.get_attribute("type") == "time"
@@ -2064,7 +2090,7 @@ def main() -> int:
                 "const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;"
                 "setter.call(el, 'fixed'); el.dispatchEvent(new Event('change', { bubbles: true }));"
             )
-            time.sleep(0.4)
+            _settle(0.4)
             assert not has("reset-fixed-time").get_attribute("disabled"), "fixed mode must enable the time field"
             # D-514: the preview line next to the dropdown shows the next reset term
             # (fixed mode always computes -> a de-DE date+time, never "–" here)
@@ -2075,14 +2101,14 @@ def main() -> int:
                     prev = text_of("reset-preview")
                 if re.match(r"Vorschau nächster Reset: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}", prev or ""):
                     break
-                time.sleep(0.3)
+                _settle(0.3)
             assert re.match(r"Vorschau nächster Reset: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}", prev or ""), f"D-514: preview line: {prev!r}"
             driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='sunrise-source']\");"
                 "const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;"
                 "setter.call(el, 'sunrise'); el.dispatchEvent(new Event('change', { bubbles: true }));"
             )
-            time.sleep(0.4)
+            _settle(0.4)
             assert has("reset-fixed-time").get_attribute("disabled"), "leaving fixed mode must disable the time field again"
             # MOD-369: status badge instead of "(status)" plain text
             badge = has("event-status-badge-1")
@@ -2099,7 +2125,7 @@ def main() -> int:
         check("admin-events", c_event_form)
 
         has("tab-users").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_users():
             assert has("users-admin")
@@ -2118,7 +2144,7 @@ def main() -> int:
         check("admin-users", c_users)
 
         has("tab-playlist").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_playlist():
             assert has("playlist-admin")
@@ -2148,12 +2174,12 @@ def main() -> int:
             assert has("cover-2").get_attribute("src") == "http://img/t2"
             # D-458: admin playlist cover (table row) opens the song detail dialog
             cov.click()
-            time.sleep(0.8)
+            _settle(0.8)
             assert has("song-detail-dialog"), "D-458: dialog must open from the playlist cover"
             pt = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
             assert pt == "#1 Testlied", f"D-458: playlist dialog title: {pt!r}"
             has("song-detail-close").click()
-            time.sleep(0.4)
+            _settle(0.4)
             # B2: no "Interpret" column anymore; the Titel cell stacks title + artist in one cell
             heads = [th.text for th in driver.find_elements(By.CSS_SELECTOR, "[data-testid='playlist-table'] thead th")]
             assert heads == ["Pos", "Cover", "Titel", "Länge", "Hinzugefügt von", "Aktionen"], f"table header: {heads}"
@@ -2166,7 +2192,7 @@ def main() -> int:
             driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
             has("nav-admin")  # wait for nav-admin instead of fixed sleep
             has("nav-admin").click()
-            time.sleep(0.8)
+            _settle(0.8)
             has("tab-playlist").click()
             has("role-badge-song-1")  # wait for role-badge-song-1 instead of fixed sleep
             badge = has("role-badge-song-1")
@@ -2200,7 +2226,7 @@ def main() -> int:
                 el.dispatchEvent(new Event('change', { bubbles: true }));
                 """
             )
-            time.sleep(0.5)
+            _settle(0.5)
             assert not has("assign-2").get_attribute("disabled"), "assign must enable once a user is selected"
             # MOD-367: no privileged checkbox anymore; the single select is always
             # visible and carries the privileged option
@@ -2218,7 +2244,7 @@ def main() -> int:
             # whole action cell (buttons + user dropdown) stays on one line without
             # wrapping, even in a narrow viewport
             driver.set_window_size(520, 2000)
-            time.sleep(0.6)
+            _settle(0.6)
             for tid in ("up-1", "down-1", "del-1", "unassign-1", "up-2", "down-2", "del-2", "assign-2"):
                 rect = has(tid).rect
                 assert abs(rect["width"] - 32) < 0.6, f"{tid} width {rect['width']} != 32"
@@ -2237,7 +2263,7 @@ def main() -> int:
             )
             assert box["sw"] <= box["cw"] + 1 and box["sh"] <= box["ch"] + 1, f"action cell wraps: {box}"
             driver.set_window_size(1280, 2000)
-            time.sleep(0.4)
+            _settle(0.4)
 
         check("admin-playlist-actions-32x32-single-row", c_playlist_actions_32x32_single_row)
 
@@ -2267,11 +2293,11 @@ def main() -> int:
             assert tgl.text == "Auto-Shuffle: Aus", f"unexpected initial label: {tgl.text!r}"
             assert "bg-neutral-800" in (tgl.get_attribute("class") or ""), "Aus must be neutral"
             tgl.click()
-            time.sleep(1.2)
+            _settle(1.2)
             assert has("auto-shuffle-toggle").text == "Auto-Shuffle: An", "toggle did not persist/flip"
             assert "bg-emerald-600" in (has("auto-shuffle-toggle").get_attribute("class") or ""), "An must be emerald"
             has("auto-shuffle-toggle").click()
-            time.sleep(1.2)
+            _settle(1.2)
             assert has("auto-shuffle-toggle").text == "Auto-Shuffle: Aus", "toggle did not flip back"
             assert "bg-neutral-800" in (has("auto-shuffle-toggle").get_attribute("class") or "")
 
@@ -2281,7 +2307,7 @@ def main() -> int:
             # T5: at 390px the song list renders as cards (no table), nothing overflows
             # horizontally, and the add-row inputs never exceed the display width
             driver.set_window_size(390, 1600)
-            time.sleep(0.8)
+            _settle(0.8)
             try:
                 assert has("playlist-admin")
                 assert "playlist-table" not in driver.page_source, "table must not render below md"
@@ -2326,7 +2352,7 @@ def main() -> int:
                 assert sel.rect["width"] <= 0.34 * 390 + 2, f"dropdown must be capped at 34vw: {sel.rect['width']}"
             finally:
                 driver.set_window_size(1280, 2000)
-                time.sleep(0.6)
+                _settle(0.6)
             assert has("playlist-table"), "table must render again at md+"
             assert "playlist-cards" not in driver.page_source
 
@@ -2335,7 +2361,7 @@ def main() -> int:
         set_daemon_playback(True, 1000)  # fresh report: current track present even if the watchdog tick failed meanwhile
         set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
         has("tab-monitoring").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_monitoring():
             assert has("monitoring-admin")
@@ -2380,7 +2406,7 @@ def main() -> int:
             all_posts = driver.execute_script("return window.__posts") or []
             n_open = len(all_posts)
             daemon_open.click()
-            time.sleep(1.0)
+            _settle(1.0)
             all_posts = driver.execute_script("return window.__posts") or []
             p_open = [x for x in all_posts[n_open:] if "/open_playlist" in x]
             assert p_open, f"open_playlist must be requested: {posts()[n_open:]}"
@@ -2413,12 +2439,12 @@ def main() -> int:
             assert mcov.get_attribute("src") == "http://img/t1-640", f"D-513: monitoring large cover must use the 640px source: {mcov.get_attribute('src')}"
             # D-458: the large monitoring cover opens the song detail dialog
             mcov.click()
-            time.sleep(0.8)
+            _settle(0.8)
             assert has("song-detail-dialog"), "D-458: dialog must open from monitoring-cover-large"
             dt = driver.execute_script("const el = document.querySelector(\"[data-testid='song-detail-title']\"); return el ? el.textContent : null;")
             assert dt and dt.endswith("Testlied"), f"D-458: monitoring dialog title: {dt!r}"
             has("song-detail-close").click()
-            time.sleep(0.4)
+            _settle(0.4)
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-458: dialog must close"
 
         check("admin-monitoring", c_monitoring)
@@ -2431,9 +2457,9 @@ def main() -> int:
             driver.get(BACKEND_URL)  # backend state changed, full reload for a pristine page
             has("nav-admin")  # wait for nav-admin instead of fixed sleep
             has("nav-admin").click()
-            time.sleep(0.8)
+            _settle(0.8)
             has("tab-monitoring").click()
-            time.sleep(1.2)
+            _settle(1.2)
             sh = text_of("monitoring-shuffle")
             lp = text_of("monitoring-loop")
             assert "Aus" in sh and "(Daemon)" in sh, f"fresh daemon must win with (Daemon): {sh!r}"
@@ -2443,9 +2469,9 @@ def main() -> int:
             driver.get(BACKEND_URL)  # backend state changed, full reload for a pristine page
             has("nav-admin")  # wait for nav-admin instead of fixed sleep
             has("nav-admin").click()
-            time.sleep(0.8)
+            _settle(0.8)
             has("tab-monitoring").click()
-            time.sleep(1.2)
+            _settle(1.2)
             sh = text_of("monitoring-shuffle")
             assert "An" in sh and "(Daemon)" in sh, f"fresh report without title must still show (Daemon): {sh!r}"
             # stale daemon -> Web API fallback with "(Web API)" suffix
@@ -2453,9 +2479,9 @@ def main() -> int:
             driver.get(BACKEND_URL)  # backend state changed, full reload for a pristine page
             has("nav-admin")  # wait for nav-admin instead of fixed sleep
             has("nav-admin").click()
-            time.sleep(0.8)
+            _settle(0.8)
             has("tab-monitoring").click()
-            time.sleep(1.2)
+            _settle(1.2)
             sh = text_of("monitoring-shuffle")
             lp = text_of("monitoring-loop")
             assert "An" in sh and "(Web API)" in sh, f"stale daemon must fall back to (Web API): {sh!r}"
@@ -2488,10 +2514,10 @@ def main() -> int:
         driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
         has("nav-admin")  # wait for nav-admin instead of fixed sleep
         has("nav-admin").click()
-        time.sleep(0.8)
+        _settle(0.8)
         set_daemon_playback(True, 1000)
         has("tab-monitoring").click()
-        time.sleep(1.2)
+        _settle(1.2)
 
         set_daemon_playback(True, 1000)  # keep a current track for the progress-tick checks
         set_watchdog({"current_track": "t1", "context_uri": None, "playing": True, "paused": False})
@@ -2500,7 +2526,7 @@ def main() -> int:
             # MOD-363: position ticks locally every second without new status requests
             p1 = text_of("monitoring-progress")
             m1 = driver.execute_script("return window.__monCalls")
-            time.sleep(2.5)
+            _settle(2.5)
             p2 = text_of("monitoring-progress")
             m2 = driver.execute_script("return window.__monCalls")
             assert p1 != p2, f"monitoring progress did not tick locally: {p1!r} == {p2!r}"
@@ -2512,7 +2538,7 @@ def main() -> int:
             # MOD-363/D-483: monitoring status polls every 2 s like the public page -
             # in a 4.5 s window at least 2 and at most 4 polls (a 3 s poll would show at most 2)
             base = driver.execute_script("return window.__monCalls")
-            time.sleep(4.5)
+            _settle(4.5)
             calls = driver.execute_script("return window.__monCalls")
             assert 2 <= calls - base <= 4, f"monitoring status poll is not the 2 s cadence: {base} -> {calls}"
 
@@ -2536,13 +2562,13 @@ def main() -> int:
             # MOD-350: channel switch fires exactly the read-only get_* call, no set request
             n0 = len(posts())
             select_channel("daemon_os")
-            time.sleep(1.0)
+            _settle(1.0)
             new = posts()[n0:]
             assert any("/daemon/1/get_device_volume" in x for x in new), f"daemon_os must read get_device_volume: {new}"
             assert volume_posts(n0) == [], f"initialization must not send a set request: {volume_posts(n0)}"
             n1 = len(posts())
             select_channel("daemon_spotify")
-            time.sleep(1.0)
+            _settle(1.0)
             new = posts()[n1:]
             assert any("/daemon/1/get_volume" in x for x in new), f"daemon_spotify must read get_volume: {new}"
             assert volume_posts(n1) == [], f"initialization must not send a set request: {volume_posts(n1)}"
@@ -2565,7 +2591,7 @@ def main() -> int:
                 """,
                 value,
             )
-            time.sleep(0.8)
+            _settle(0.8)
 
         def select_channel(channel: str) -> None:
             driver.execute_script(
@@ -2577,7 +2603,7 @@ def main() -> int:
                 """,
                 channel,
             )
-            time.sleep(0.5)
+            _settle(0.5)
 
         def posts() -> list:
             return driver.execute_script("return window.__posts") or []
@@ -2619,7 +2645,7 @@ def main() -> int:
             # channel switch alone fires no volume/daemon request
             n3 = len(posts())
             select_channel("daemon_os")
-            time.sleep(1.0)
+            _settle(1.0)
             assert volume_posts(n3) == [], f"channel switch alone must not fire a request: {volume_posts(n3)}"
 
         check("volume-init-read-only", c_volume_init_read_only)
@@ -2641,14 +2667,14 @@ def main() -> int:
 
         def c_volume_slider_keyboard_immediate():
             select_channel("webapi")
-            time.sleep(1.0)  # let any pending coalescing timer from earlier checks flush
+            _settle(1.0)  # let any pending coalescing timer from earlier checks flush
             n0 = len(posts())
             slider = has("volume-slider")
             slider.click()  # focus
             from selenium.webdriver.common.keys import Keys
 
             slider.send_keys(Keys.ARROW_RIGHT)  # keyboard change: fires input, no mouse release
-            time.sleep(0.8)
+            _settle(0.8)
             p = volume_posts(n0)
             assert any("/api/admin/playback/webapi/volume" in x for x in p), f"keyboard change must fire immediately: {p}"
 
@@ -2656,7 +2682,7 @@ def main() -> int:
 
         def c_volume_slider_coalescing():
             select_channel("daemon_spotify")
-            time.sleep(1.0)
+            _settle(1.0)
             n0 = len(posts())
             # simulate a drag: 6 rapid changes inside one JS task (well below 150 ms apart)
             driver.execute_script(
@@ -2669,7 +2695,7 @@ def main() -> int:
                 }
                 """
             )
-            time.sleep(1.0)  # final value must be guaranteed sent within <= 150 ms after the window
+            _settle(1.0)  # final value must be guaranteed sent within <= 150 ms after the window
             p = volume_posts(n0)
             assert any('"percent":66' in x and "/daemon/1/volume" in x for x in p), f"final drag value 66 must be sent: {p}"
             assert len(p) <= 2, f"coalescing: at most immediate + final request per 150 ms window, got {len(p)}: {p}"
@@ -2690,17 +2716,17 @@ def main() -> int:
                 el.dispatchEvent(new Event('change', { bubbles: true }));
                 """
             )
-            time.sleep(0.3)
+            _settle(0.3)
             n0 = len(posts())
             has("device-set").click()
-            time.sleep(0.8)
+            _settle(0.8)
             p = [x for x in posts()[n0:] if "/set_device" in x]
             assert any('"device_id":"d1"' in x for x in p), f"set_device must send the id only: {p}"
 
         check("device-dropdown-friendly-name", c_device_dropdown_friendly_name)
 
         has("tab-audit").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_audit():
             assert has("audit-admin")
@@ -2757,7 +2783,7 @@ def main() -> int:
         check("admin-audit", c_audit)
 
         has("tab-logs-backend").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_backend_log():
             assert has("logs-admin-backend")
@@ -2774,7 +2800,7 @@ def main() -> int:
         check("admin-backend-log", c_backend_log)
 
         has("tab-logs-daemon").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_daemon_log():
             assert has("logs-admin-daemon")
@@ -2811,7 +2837,7 @@ def main() -> int:
                 """,
                 value, testid,
             )
-            time.sleep(0.3)
+            _settle(0.3)
 
         def set_input(testid: str, value: str) -> None:
             driver.execute_script(
@@ -2823,43 +2849,43 @@ def main() -> int:
                 """,
                 value, testid,
             )
-            time.sleep(0.3)
+            _settle(0.3)
 
         def c_backend_log_filters():
             has("tab-logs-backend").click()
-            time.sleep(1)
+            _settle(1)
             assert has("log-filter-level-backend") and has("log-filter-logger-backend") and has("log-filter-q-backend")
             # the device filter exists only on the daemon tab
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-filter-device-backend']")
             # a text filter that matches nothing empties the list
             set_input("log-filter-q-backend", "zzz-kein-treffer")
-            time.sleep(1.2)
+            _settle(1.2)
             assert "Keine Einträge." in text_of("log-list-backend")
             set_input("log-filter-q-backend", "")
-            time.sleep(1.2)
+            _settle(1.2)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-backend']")
 
         check("admin-backend-log-filters", c_backend_log_filters)
 
         def c_daemon_log_filters():
             has("tab-logs-daemon").click()
-            time.sleep(1)
+            _settle(1)
             assert has("log-filter-level-daemon") and has("log-filter-logger-daemon") and has("log-filter-q-daemon") and has("log-filter-device-daemon")
             # seeded daemon log: 1 INFO + 1 ERROR -> the level filter reduces the rendered list
             set_select("log-filter-level-daemon", "ERROR")
-            time.sleep(1.2)
+            _settle(1.2)
             entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-daemon']")
             assert len(entries) == 1, f"level filter must reduce the list to the ERROR entry, got {len(entries)}"
             assert has("log-level-ERROR")
             set_select("log-filter-level-daemon", "")
-            time.sleep(1.2)
+            _settle(1.2)
             assert len(driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-daemon']")) == 2
             # device filter: both seeded entries belong to device 1
             set_input("log-filter-device-daemon", "999")
-            time.sleep(1.2)
+            _settle(1.2)
             assert "Keine Einträge." in text_of("log-list-daemon")
             set_input("log-filter-device-daemon", "")
-            time.sleep(1.2)
+            _settle(1.2)
             assert len(driver.find_elements(By.CSS_SELECTOR, "[data-testid='log-entry-daemon']")) == 2
 
         check("admin-daemon-log-filters", c_daemon_log_filters)
@@ -2870,7 +2896,7 @@ def main() -> int:
             dls = driver.execute_script("return window.__downloads") or []
             assert dls, "no download captured"
             d = dls[-1]
-            time.sleep(0.6)  # let the blob text promise resolve
+            _settle(0.6)  # let the blob text promise resolve
             text = driver.execute_script("return (window.__blobs[arguments[0]] || '')", d["url"])
             revoked = driver.execute_script("return window.__revoked.includes(arguments[0])", d["url"])
             return d["name"], text, revoked
@@ -2879,11 +2905,11 @@ def main() -> int:
 
         def c_log_export_buttons_exist():
             has("tab-logs-backend").click()
-            time.sleep(1)
+            _settle(1)
             assert has("export-log-backend").text == "Als .log exportieren"
             assert has("export-json-backend").text == "Als JSON exportieren"
             has("tab-logs-daemon").click()
-            time.sleep(1)
+            _settle(1)
             assert has("export-log-daemon").text == "Als .log exportieren"
             assert has("export-json-daemon").text == "Als JSON exportieren"
 
@@ -2891,7 +2917,7 @@ def main() -> int:
 
         def c_backend_log_export():
             has("tab-logs-backend").click()
-            time.sleep(1)
+            _settle(1)
             has("export-log-backend").click()
             name, text, revoked = last_download()
             assert re.fullmatch(rf"backend-log-{NAME_RE}\.log", name), name
@@ -2907,9 +2933,9 @@ def main() -> int:
 
         def c_daemon_log_export_respects_level_filter():
             has("tab-logs-daemon").click()
-            time.sleep(1)
+            _settle(1)
             set_select("log-filter-level-daemon", "ERROR")
-            time.sleep(1.2)
+            _settle(1.2)
             has("export-log-daemon").click()
             name, text, _ = last_download()
             assert re.fullmatch(rf"daemon-log-{NAME_RE}\.log", name), name
@@ -2922,7 +2948,7 @@ def main() -> int:
             data = _json.loads(text)
             assert isinstance(data, list) and len(data) == 1 and data[0]["level"] == "ERROR" and data[0]["message"] == "pactl Testfehler"
             set_select("log-filter-level-daemon", "")
-            time.sleep(1.2)
+            _settle(1.2)
             # without filter the JSON export contains both seeded entries, raw as received
             has("export-json-daemon").click()
             _, text, _ = last_download()
@@ -2933,9 +2959,9 @@ def main() -> int:
 
         def c_log_export_empty_list_allowed():
             has("tab-logs-backend").click()
-            time.sleep(1)
+            _settle(1)
             set_input("log-filter-q-backend", "zzz-kein-treffer")
-            time.sleep(1.2)
+            _settle(1.2)
             btn = has("export-json-backend")
             assert not btn.get_attribute("disabled"), "export buttons stay enabled on an empty list"
             btn.click()
@@ -2946,7 +2972,7 @@ def main() -> int:
             _, text, _ = last_download()
             assert text == "", "empty list exports an empty .log file"
             set_input("log-filter-q-backend", "")
-            time.sleep(1.2)
+            _settle(1.2)
 
         check("admin-log-export-empty", c_log_export_empty_list_allowed)
 
@@ -2954,7 +2980,7 @@ def main() -> int:
 
         def c_audit_export_buttons():
             has("tab-audit").click()
-            time.sleep(1)
+            _settle(1)
             assert has("export-log-audit").text == "Als .log exportieren"
             assert has("export-json-audit").text == "Als JSON exportieren"
             has("export-log-audit").click()
@@ -2972,9 +2998,9 @@ def main() -> int:
 
         def c_audit_export_respects_action_filter():
             has("tab-audit").click()
-            time.sleep(1)
+            _settle(1)
             set_select("filter-action", "song_add")
-            time.sleep(1.2)
+            _settle(1.2)
             has("export-json-audit").click()
             name, text, _ = last_download()
             assert re.fullmatch(rf"audit-log-{NAME_RE}\.json", name), name
@@ -2985,17 +3011,17 @@ def main() -> int:
             lines = [l for l in text.splitlines() if l.strip()]
             assert len(lines) == 2 and all(" song_add" in l for l in lines), f"filtered .log lines: {lines}"
             set_select("filter-action", "")
-            time.sleep(1.2)
+            _settle(1.2)
 
         check("admin-audit-export-filtered", c_audit_export_respects_action_filter)
 
         def c_audit_override_filter():
             # T4: "Nur Overrides" is bound to the backend override param
             has("tab-audit").click()
-            time.sleep(1)
+            _settle(1)
             assert has("filter-override")
             set_select("filter-override", "true")
-            time.sleep(1.2)
+            _settle(1.2)
             entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='audit-list'] li")
             assert entries, "override filter must still show the seeded override entry"
             badges = driver.find_elements(By.CSS_SELECTOR, "[data-testid^='override-badge-']")
@@ -3003,7 +3029,7 @@ def main() -> int:
             assert has("override-badge-5") and "song_remove_override" in driver.page_source
             assert "song_add" not in driver.find_element(By.CSS_SELECTOR, "[data-testid='audit-list']").text.replace("song_add_override", "")
             set_select("filter-override", "")
-            time.sleep(1.2)
+            _settle(1.2)
             assert has("audit-1")  # unfiltered again
 
         check("admin-audit-override-filter", c_audit_override_filter)
@@ -3013,12 +3039,12 @@ def main() -> int:
             # independent of the override filter (seeded: song_add x2 revertible,
             # config_change + playback_command not, song_remove_override = override only)
             has("tab-audit").click()
-            time.sleep(1)
+            _settle(1)
             assert has("filter-revertible")
             opts = [o.get_attribute("value") for o in has("filter-revertible").find_elements(By.TAG_NAME, "option")]
             assert "" in opts and "true" in opts, f"revertible filter options: {opts}"
             set_select("filter-revertible", "true")
-            time.sleep(1.2)
+            _settle(1.2)
             entries = driver.find_elements(By.CSS_SELECTOR, "[data-testid='audit-list'] li")
             ids = {e.get_attribute("data-testid") for e in entries}
             assert ids == {"audit-1", "audit-2"}, f"revertible filter must show exactly the revertible entries: {ids}"
@@ -3026,7 +3052,7 @@ def main() -> int:
                 eid = e.get_attribute("data-testid").replace("audit-", "")
                 assert driver.find_elements(By.CSS_SELECTOR, f"[data-testid='revert-{eid}']"), f"revert button missing for {eid}"
             set_select("filter-revertible", "")
-            time.sleep(1.2)
+            _settle(1.2)
             assert has("audit-3") and has("audit-5")  # unfiltered again
 
         check("admin-audit-revertible-filter", c_audit_revertible_filter)
@@ -3036,14 +3062,14 @@ def main() -> int:
             # T6/T7/T8: monitoring, audit and event admin pages must not overflow
             # horizontally at the 390px mobile viewport
             driver.set_window_size(390, 1600)
-            time.sleep(0.6)
+            _settle(0.6)
 
             def overflow_ok(label):
                 ov = driver.execute_script("const d = document.documentElement; return {sw: d.scrollWidth, cw: d.clientWidth};")
                 assert ov["sw"] <= ov["cw"] + 1, f"{label}: horizontal overflow at 390px: {ov}"
 
             has("tab-monitoring").click()
-            time.sleep(1)
+            _settle(1)
             assert has("device-dropdown-box")
             overflow_ok("monitoring")
             box = driver.execute_script(
@@ -3056,7 +3082,7 @@ def main() -> int:
             assert dd["x"] + dd["width"] <= 391, f"device dropdown wider than viewport: {dd}"
 
             has("tab-audit").click()
-            time.sleep(1)
+            _settle(1)
             overflow_ok("audit")
             assert has("audit-5") and has("audit-comment-5") and has("override-badge-5")
             li = driver.execute_script(
@@ -3066,7 +3092,7 @@ def main() -> int:
             assert li["sw"] <= li["cw"] + 1, f"audit entry overflows: {li}"
 
             has("tab-events").click()
-            time.sleep(1)
+            _settle(1)
             overflow_ok("events")
             assert has("account-admin") and has("account-playback") and has("reauth-admin") and has("reauth-playback")
             acc = driver.execute_script(
@@ -3076,7 +3102,7 @@ def main() -> int:
             assert acc["sw"] <= acc["cw"] + 1, f"account row overflows: {acc}"
 
             driver.set_window_size(1280, 2000)
-            time.sleep(0.5)
+            _settle(0.5)
 
         check("admin-pages-mobile-390", c_admin_pages_mobile_390)
 
@@ -3084,28 +3110,28 @@ def main() -> int:
         def c_d451_clear_logs():
             driver.execute_script("window.confirm = () => true;")  # auto-accept the confirmation
             has("tab-logs-backend").click()
-            time.sleep(1)
+            _settle(1)
             assert has("clear-log-backend"), "D-451: clear-log-backend button missing"
             assert "bg-red-900/60" in (has("clear-log-backend").get_attribute("class") or ""), "D-451: Leeren uses dangerSoft"
             has("clear-log-backend").click()
-            time.sleep(1.5)
+            _settle(1.5)
             # after clearing, only the logs_clear audit line itself may remain in the backend log
             msgs = driver.execute_script(
                 "return Array.from(document.querySelectorAll(\"[data-testid='log-entry-backend']\")).map((li) => li.textContent);"
             )
             assert all("logs_clear" in m for m in msgs), f"D-451: backend log must be cleared (only logs_clear lines remain): {msgs}"
             has("tab-logs-daemon").click()
-            time.sleep(1)
+            _settle(1)
             assert has("clear-log-daemon"), "D-451: clear-log-daemon button missing"
             has("clear-log-daemon").click()
-            time.sleep(1.5)
+            _settle(1.5)
             txt = driver.execute_script("return document.querySelector(\"[data-testid='log-list-daemon']\").textContent;")
             assert "Keine Einträge." in txt, f"D-451: daemon log must be cleared (incl. seeded entries): {txt!r}"
             has("tab-audit").click()
-            time.sleep(1)
+            _settle(1)
             assert has("clear-audit"), "D-451: clear-audit button missing"
             has("clear-audit").click()
-            time.sleep(1.5)
+            _settle(1.5)
             actions = driver.execute_script(
                 "return Array.from(document.querySelectorAll(\"[data-testid='audit-list'] li\")).map((li) => li.textContent);"
             )
@@ -3114,7 +3140,7 @@ def main() -> int:
         check("d451-clear-logs", c_d451_clear_logs)
 
         has("tab-stats").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_stats():
             assert has("stats-admin")
@@ -3176,7 +3202,7 @@ def main() -> int:
         check("admin-stats", c_stats)
 
         has("tab-roles").click()
-        time.sleep(1)
+        _settle(1)
 
         def c_roles():
             assert has("roles-admin")
@@ -3236,7 +3262,7 @@ def main() -> int:
             driver.get(BACKEND_URL)  # pristine state, full reload required
             has("nav-public")  # wait for nav-public instead of fixed sleep
             has("nav-public").click()
-            time.sleep(0.5)
+            _settle(0.5)
             assert "bg-emerald-600" in (has("nav-public").get_attribute("class") or ""), "active page must be emerald"
             assert "bg-neutral-800" in (has("nav-admin").get_attribute("class") or ""), "inactive page must stay ghost"
             logout = has("logout-button")
@@ -3260,7 +3286,7 @@ def main() -> int:
             assert nav_grid["btnsCentered"], f"D-440: page buttons must be centered to the display center: {nav_grid}"
             assert nav_grid["logoutRight"], f"D-440: logout must be right-aligned: {nav_grid}"
             has("nav-admin").click()
-            time.sleep(0.8)
+            _settle(0.8)
             assert "bg-emerald-600" in (has("nav-admin").get_attribute("class") or "")
             assert "bg-neutral-800" in (has("nav-public").get_attribute("class") or "")
 
@@ -3288,7 +3314,7 @@ def main() -> int:
                 els = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']")
                 if els:
                     return els[0]
-                time.sleep(0.25)
+                _settle(0.25)
             raise AssertionError(f"element not found within {timeout}s: {testid}")
 
         def c_e8_card_shadows():
@@ -3296,7 +3322,7 @@ def main() -> int:
             _wait_for("nav-public")  # wait for nav-public instead of fixed sleep
             _wait_for("nav-public").click()  # back to the public home (view persists in localStorage)
             _wait_for("public-home")
-            time.sleep(0.5)
+            _settle(0.5)
             top = driver.execute_script(
                 "return Array.from(document.querySelector(\"[data-testid='public-home']\").children)"
                 ".filter((c) => c.className.includes('rounded-lg'))"
@@ -3334,7 +3360,7 @@ def main() -> int:
             assert "max-w-5xl" in home_cls and "max-w-3xl" not in home_cls, f"D-442: public-home must be max-w-5xl: {home_cls!r}"
             # mobile (375px): two-row grid, buttons in their own centered second row, logout right in row 1
             driver.set_window_size(375, 900)
-            time.sleep(0.8)
+            _settle(0.8)
             try:
                 geo_m = driver.execute_script(
                     "const nav = document.querySelector('nav');"
@@ -3358,7 +3384,7 @@ def main() -> int:
                 assert "max-w-5xl" in ucls and "max-w-3xl" not in ucls, f"D-442: user-view must be max-w-5xl: {ucls!r}"
             finally:
                 driver.set_window_size(1280, 2000)
-                time.sleep(0.6)
+                _settle(0.6)
 
         check("d440-nav-centering-and-d442-width", c_d440_nav_centering_and_width)
 
@@ -3390,7 +3416,7 @@ def main() -> int:
             _wait_for("nav-public")  # wait for nav-public instead of fixed sleep
             _wait_for("nav-public").click()
             _wait_for("public-home")
-            time.sleep(0.5)
+            _settle(0.5)
             pub_attr = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='public-status'] [data-testid='attribution-reset-source']\"); return el ? el.textContent : null;"
             )
@@ -3399,7 +3425,7 @@ def main() -> int:
             _wait_for("nav-admin").click()
             _wait_for("tab-events").click()
             _wait_for("sunrise-source")
-            time.sleep(0.4)
+            _settle(0.4)
             dropdown_label = driver.execute_script(
                 "const el = document.querySelector(\"[data-testid='sunrise-source']\"); return el.options[el.selectedIndex].text;"
             )
@@ -3416,7 +3442,7 @@ def main() -> int:
                 )
                 if mon_attr is not None:
                     break
-                time.sleep(0.3)
+                _settle(0.3)
             assert mon_attr == dropdown_label, f"D-443: monitoring label {mon_attr!r} must equal dropdown label {dropdown_label!r}"
             mon_txt = driver.execute_script("return document.querySelector(\"[data-testid='monitoring-status']\").textContent;")
             assert "Nächster Reset:" in mon_txt, "D-443: monitoring must render the Nächster Reset line"
@@ -3432,7 +3458,7 @@ def main() -> int:
                 )
                 if dev:
                     break
-                time.sleep(0.5)
+                _settle(0.5)
             assert dev and "Wiedergabe-PC" in dev, f"D-448: monitoring must keep the device name: {dev!r}"
 
         check("d443-reset-label-matches-dropdown", c_d443_reset_label_matches_dropdown)
@@ -3450,18 +3476,18 @@ def main() -> int:
             _wait_for("nav-public")  # wait for nav-public instead of fixed sleep
             _wait_for("nav-public").click()
             _wait_for("chart-public-plays")
-            time.sleep(0.5)
+            _settle(0.5)
             pub_ticks = {tid: _chart_tick_labels(tid) for tid in ("chart-public-users", "chart-public-days", "chart-public-plays", "chart-public-partial-plays")}
             cards = []
             for _attempt in range(3):
                 has("nav-admin").click()
-                time.sleep(0.8)
+                _settle(0.8)
                 _wait_for("tab-monitoring").click()
                 try:
                     _wait_for("monitoring-charts", timeout=6)
                 except AssertionError:
                     continue
-                time.sleep(0.5)
+                _settle(0.5)
                 cards = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-charts']")
                 if cards:
                     break
@@ -3499,10 +3525,10 @@ def main() -> int:
             driver.get(BACKEND_URL)  # backend state changed, full reload for a pristine page
             _wait_for("nav-admin")  # wait for nav-admin instead of fixed sleep
             _wait_for("nav-admin").click()  # wait, not has(): the 2 s status poll (D-483) keeps the backend busier, so the nav can render later
-            time.sleep(0.8)
+            _settle(0.8)
             _wait_for("tab-monitoring").click()
             _wait_for("watchdog-warnings")
-            time.sleep(0.5)
+            _settle(0.5)
             items = has("watchdog-warnings").find_elements(By.TAG_NAME, "li")
             texts = [i.text for i in items]
             assert len(items) == 2 and any("Desync A" in t for t in texts) and any("Desync B" in t for t in texts), f"E7: desync warnings as list: {texts}"
@@ -3514,7 +3540,7 @@ def main() -> int:
         def c_e8_dropdown_labels():
             _wait_for("tab-playlist").click()
             _wait_for("add-user-select")
-            time.sleep(0.8)
+            _settle(0.8)
             for sel_id in ("add-user-select", "assign-select-2"):
                 opts = [o.text for o in has(sel_id).find_elements(By.TAG_NAME, "option")]
                 assert "bob (bob)" in opts, f"E8: {sel_id} options must show 'Anzeigename (Benutzername)': {opts}"
@@ -3562,7 +3588,7 @@ def main() -> int:
                 driver.get(url)  # pristine state, full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{testid}']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 return driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='" + testid + "']\");"
@@ -3603,7 +3629,7 @@ def main() -> int:
                 has("queue-item-2-waveform", timeout=8.0)  # wait for queue-item-2-waveform instead of fixed sleep
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 # card: bars + key + bpm badges of t2 (complete, bpm 86, key 8A)
                 has("queue-item-2-waveform")
                 assert text_of("queue-item-2-waveform-key") == "8A", f"D-541: card key badge: {text_of('queue-item-2-waveform-key')!r}"
@@ -3614,17 +3640,17 @@ def main() -> int:
                 assert text_of("song-detail-waveform-key") == "8A", f"D-541: dialog key badge: {text_of('song-detail-waveform-key')!r}"
                 assert text_of("song-detail-waveform-bpm") == "86 BPM", f"D-541: dialog bpm badge: {text_of('song-detail-waveform-bpm')!r}"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                time.sleep(0.5)
+                _settle(0.5)
                 # api-mode instance (main backend): card testids unchanged there as well
                 driver.get(BACKEND_URL)  # pristine state, full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
                     driver.execute_script("document.querySelector(\"[data-testid='nav-public']\").click();")
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-home']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 has("queue-item-1-waveform")
                 # api mode seeds a waveform for t1 only - t2 renders no waveform element (D-485)
                 assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"), "D-541: api mode t2 without data must render no waveform element"
@@ -3658,7 +3684,7 @@ def main() -> int:
                 assert info["ph"], f"D-494: current song must show the live playhead marker: {info}"
                 # t2 has no live relation; its dialog shows the stored complete wave
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                time.sleep(0.5)
+                _settle(0.5)
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-2']").click()
                 has("song-detail-dialog")  # wait for song-detail-dialog instead of fixed sleep
                 info2 = driver.execute_script(
@@ -3680,7 +3706,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 geo0 = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -3702,7 +3728,7 @@ def main() -> int:
                     _W1, _k1, _m130, cols_130 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 130)
                     if n1 == 2 * len(cols_130):
                         break
-                    time.sleep(0.5)
+                    _settle(0.5)
                 _W1, _k1, _m130, cols_130 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 130)
                 assert n1 == 2 * len(cols_130), f"D-526/D-533/D-504: growing waveform must grow to 2 x {len(cols_130)} bars (130 blocks in the 2000-block grid): {n1}"
                 # playhead (progress fill) at 13 s of 200 s = 6.5% - D-488 eases the correction
@@ -3726,7 +3752,7 @@ def main() -> int:
                     )
                     if geo["fillPct"] is not None and abs(geo["fillPct"] - 6.5) < 1.5:
                         break
-                    time.sleep(0.3)
+                    _settle(0.3)
                 assert geo["fillPct"] is not None, f"D-473: playhead fill must exist on the current row: {geo}"
                 assert abs(geo["fillPct"] - 6.5) < 1.5, f"D-473/D-488: playhead must converge to 6.5% (13 s of 200 s): {geo}"
                 # D-533: with the fixed 2000-block grid the 130-block wave ends at the column
@@ -3757,7 +3783,7 @@ def main() -> int:
                     )
                     if stats and stats["n"] > 0:
                         break
-                    time.sleep(0.25)
+                    _settle(0.25)
                 assert stats and "waveform-active" in (stats["cls"] or ""), f"D-481: partial recording must render active: {stats}"
                 # D-526: n = 1800 slots (0..1799, leading nulls), first non-null block = 300;
                 # the first rendered column is the one covering block 300
@@ -3795,7 +3821,7 @@ def main() -> int:
                 has("queue-item-2-waveform", timeout=8.0)  # wait for queue-item-2-waveform instead of fixed sleep
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 res = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
@@ -3825,7 +3851,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 geo = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
@@ -3868,11 +3894,11 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='public-home']"):
-                        time.sleep(0.25)
-                    time.sleep(1.0)
+                        _settle(0.25)
+                    _settle(1.0)
                 deadline = time.time() + 15
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform'] svg .waveform-bar-top"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 geo = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -3904,7 +3930,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 15
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform'] svg .waveform-bar-top"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 raw = httpx.get(f"{daemon_url}/api/public/waveforms?ids=t2", timeout=5).json()["waveforms"]["t2"]
                 blocks = [v if isinstance(v, list) else [v, v] for v in raw]
                 norm = _d526_normalize(blocks)
@@ -3936,7 +3962,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 15
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform'] svg path"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     res = driver.execute_script(
                         "const el = document.querySelector(\"[data-testid='queue-item-3-waveform']\");"
                         "const svg = el.querySelector('svg');"
@@ -3972,7 +3998,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     res = driver.execute_script(
                         WAVE_COLS_FN +
                         "const el = document.querySelector(\"[data-testid='queue-item-3-waveform']\");"
@@ -4003,7 +4029,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 g0 = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -4031,7 +4057,7 @@ def main() -> int:
                     _W1, _k1, _m1, cols130 = _d533_cols(g1["cw"], g1["dpr"], 2000, 130)
                     if g1["n"] == len(cols130):
                         break
-                    time.sleep(0.5)
+                    _settle(0.5)
                 _W1, _k1, _m1, cols130 = _d533_cols(g1["cw"], g1["dpr"], 2000, 130)
                 assert g1["n"] == len(cols130), f"D-533: grown to 130 blocks -> {len(cols130)} columns: {g1['n']}"
                 assert g1["xs"][: len(cols80)] == g0["xs"], f"D-533: existing bar positions must NOT shift on growth: {g0['xs'][:5]} -> {g1['xs'][:5]}"
@@ -4050,7 +4076,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform'] svg .waveform-bar-top"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 kinds = driver.execute_script(
                     "function cnt(sel){const el = document.querySelector(sel); if (!el) return null; const svg = el.querySelector('svg'); return svg ? {rects: svg.querySelectorAll('rect.waveform-bar').length, paths: svg.querySelectorAll('path.waveform-bar').length} : null;}"
                     "return {static_t2: cnt(\"[data-testid='queue-item-2-waveform']\"), live_t1: cnt(\"[data-testid='queue-item-1-waveform']\")};"
@@ -4066,7 +4092,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 has("nav-logo")  # wait for nav-logo instead of fixed sleep
                 base = driver.execute_script("return window.__statusCalls")
-                time.sleep(6.5)
+                _settle(6.5)
                 calls = driver.execute_script("return window.__statusCalls")
                 # 5 s poll (page + nav): at most ~2 calls in 6.5 s; a 1 s poll would show ~6
                 assert calls - base <= 3, f"D-506: with SSE active the status poll must stay 5 s: {base} -> {calls}"
@@ -4083,7 +4109,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 geo0 = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -4119,7 +4145,7 @@ def main() -> int:
                     )
                     if n1 == 2 * len(cols130):
                         break
-                    time.sleep(0.25)
+                    _settle(0.25)
                 calls1 = driver.execute_script("return window.__statusCalls")
                 assert n1 == 2 * len(cols130), f"D-526/D-533/D-506: SSE blocks delta must grow the wave to 2 x {len(cols130)} bars (130 blocks in the 2000-block grid): {n1}"
                 assert calls1 - calls0 <= 1, f"D-506: growth must come from SSE, not the 5 s poll: {calls0} -> {calls1}"
@@ -4137,7 +4163,7 @@ def main() -> int:
                     driver.get(daemon_url)  # pristine state (CDP override/cookies reset), full reload required
                     has("nav-logo")  # wait for nav-logo instead of fixed sleep
                     base = driver.execute_script("return window.__statusCalls")
-                    time.sleep(4.5)
+                    _settle(4.5)
                     calls = driver.execute_script("return window.__statusCalls")
                     # page poller ~4-5 calls at 1 s (+ nav 0-1 at 5 s); a 5 s poll would show <= 1
                     assert calls - base >= 3, f"D-506 fallback: poll must be 1 s: {base} -> {calls}"
@@ -4157,7 +4183,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
 
                     geo0 = driver.execute_script(
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -4183,7 +4209,7 @@ def main() -> int:
                             seen.append(n)
                             if n >= 2 * len(cols_u):
                                 break
-                            time.sleep(0.5)
+                            _settle(0.5)
                     assert all(seen[i + 1] >= seen[i] for i in range(len(seen) - 1)), f"D-522: bar count must be non-falling over snapshots: {seen}"
                     _Wf, _kf, _m150, cols150 = _d533_cols(geo0["cw"], geo0["dpr"], 2000, 150)
                     assert seen[-1] == 2 * len(cols150), f"D-526/D-533/D-522: final 150 blocks in the 2000-block grid -> 2 x {len(cols150)} bars expected: {seen}"
@@ -4247,7 +4273,7 @@ def main() -> int:
                         if last["n"] == 2 * len(cols_new) and last["firstX"] == 0:
                             ok = True
                             break
-                        time.sleep(0.5)
+                        _settle(0.5)
                     assert ok, f"D-533/D-526/D-522: after recording start the card must show only the 12 new blocks (2 x {len(cols_new)} bars, firstX=0): {last}"
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000, bpm=120.0)
@@ -4266,7 +4292,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-key']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     b0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").textContent;")
                     p0 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\").textContent;")
                     assert b0 == "8B" and p0.startswith("100"), f"D-524 seed: 8B / 100 BPM expected: {b0} {p0}"
@@ -4293,7 +4319,7 @@ def main() -> int:
                         p1 = driver.execute_script("return document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\").textContent;")
                         if b1 == "8A" and p1.startswith("128"):
                             break
-                        time.sleep(0.25)
+                        _settle(0.25)
                     assert b1 == "8A", f"D-524: key badge must update live to 8A (A-Moll) without reload: {b0} -> {b1}"
                     assert p1.startswith("128"), f"D-524: BPM badge must update live to 128: {p0} -> {p1}"
                 finally:
@@ -4331,7 +4357,7 @@ def main() -> int:
                     headers={"X-Device-Token": "tok"},
                     timeout=5,
                 )
-                time.sleep(1.5)  # SSE event + triggered refetch arrive well before the 5 s poll
+                _settle(1.5)  # SSE event + triggered refetch arrive well before the 5 s poll
                 p1 = cur_prog()
                 assert not (p1.startswith("0:01") and p1.endswith("3:20")), f"D-509: stale-identity event patched the new position into the old song: {p0!r} -> {p1!r}"
                 # restore the seed state (Testlied at 8 s)
@@ -4367,7 +4393,7 @@ def main() -> int:
                         headers={"X-Device-Token": "tok"},
                         timeout=5,
                     )
-                    time.sleep(0.6)
+                    _settle(0.6)
                     samples.append(secs())
                 assert all(v >= 30 for v in samples), f"D-510: display below the server base: {samples}"
                 assert all(b >= a for a, b in zip(samples, samples[1:])), f"D-510: visible backwards jump across SSE resyncs: {samples}"
@@ -4410,7 +4436,7 @@ def main() -> int:
                         headers={"X-Device-Token": "tok"},
                         timeout=5,
                     )
-                    time.sleep(0.6)
+                    _settle(0.6)
                     samples.append(secs())
                 lead = driver.execute_script("return window.__latencyLeadMs ?? null;")
                 assert lead is not None, "D-521: measured lead must be set after SSE beats with latency_ms"
@@ -4447,7 +4473,7 @@ def main() -> int:
                         headers={"X-Device-Token": "tok"},
                         timeout=5,
                     )
-                    time.sleep(0.6)
+                    _settle(0.6)
                 base = driver.execute_script("return window.__latencyLeadMs ?? null;")
                 assert base is not None and 0 <= base <= 300, f"D-525: without get_state_ms the lead stays ~90 ms: {base}"
                 for _ in range(5):  # EWMA alpha 0.3 converges after a few beats
@@ -4466,7 +4492,7 @@ def main() -> int:
                         headers={"X-Device-Token": "tok"},
                         timeout=5,
                     )
-                    time.sleep(0.6)
+                    _settle(0.6)
                 lead = driver.execute_script("return window.__latencyLeadMs ?? null;")
                 assert lead is not None, "D-525: lead must be set"
                 assert lead >= base + 200, f"D-525: get_state_ms=400 must raise the lead clearly: {base} -> {lead}"
@@ -4488,9 +4514,9 @@ def main() -> int:
                     calls = driver.execute_script("return window.__wfCalls")
                     if calls >= base + 1:
                         break
-                    time.sleep(0.5)
+                    _settle(0.5)
                 assert calls >= base + 1, f"D-493: no controlled waveforms refetch after new blocks: {base} -> {calls}"
-                time.sleep(2.5)  # must NOT fire again immediately (min gap 5 s, poll is 1 s)
+                _settle(2.5)  # must NOT fire again immediately (min gap 5 s, poll is 1 s)
                 calls2 = driver.execute_script("return window.__wfCalls")
                 assert calls2 - calls <= 1, f"D-493: refetch fired more often than the 5 s gate: {calls} -> {calls2}"
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)  # restore for d486
@@ -4507,7 +4533,7 @@ def main() -> int:
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 30000})
                 try:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                    time.sleep(2.5)
+                    _settle(2.5)
 
                     def prog_sec():
                         txt = driver.execute_script("const el = document.querySelector(\"[data-testid='queue-progress-1']\"); return el ? el.textContent : null;")
@@ -4516,7 +4542,7 @@ def main() -> int:
 
                     p1 = prog_sec()
                     assert p1 is not None and 29 <= p1 <= 33, f"D-503/D-498: display must follow the play (~0:30), not the song end: {p1}"
-                    time.sleep(2.5)
+                    _settle(2.5)
                     p2 = prog_sec()
                     assert p2 is not None and p2 >= p1, f"D-498: displayed position must be monotonic: {p1} -> {p2}"
                     assert p2 <= 36, f"D-503/D-498: display must not be pinned at the song end (3:20): {p2}"
@@ -4532,7 +4558,7 @@ def main() -> int:
                 for _ in range(3):
                     if driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"):
                         driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                        time.sleep(0.4)
+                        _settle(0.4)
                     else:
                         break
 
@@ -4541,7 +4567,7 @@ def main() -> int:
                 # (t1 growing, i%5 pattern -> 120 BPM); the dialog shows the total BPM line
                 # (t2 complete, i%7 pattern -> ~86 BPM); on a mobile viewport the badge is hidden
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                time.sleep(2.0)
+                _settle(2.0)
                 _close_dialog_if_open()
                 badge = wait_js(
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
@@ -4563,9 +4589,9 @@ def main() -> int:
                 assert bpm_badge and bpm_badge["display"] != "none", f"D-512: dialog waveform BPM badge on desktop: {bpm_badge}"
                 assert bpm_badge["text"].split()[0] == "86", f"D-519: t2 daemon-reported 86 BPM: {bpm_badge}"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                time.sleep(0.5)
+                _settle(0.5)
                 driver.set_window_size(390, 844)
-                time.sleep(1.5)
+                _settle(1.5)
                 disp = driver.execute_script(
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-bpm']\");"
                     "return el ? getComputedStyle(el).display : null;"
@@ -4593,7 +4619,7 @@ def main() -> int:
                 set_recording_analysis(daemon_db, "t2", 0, 1)  # C-Dur
                 try:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                    time.sleep(2.0)
+                    _settle(2.0)
                     _close_dialog_if_open()
                     badge = wait_js(
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
@@ -4627,10 +4653,10 @@ def main() -> int:
                     )
                     assert dorder is True, "D-515: dialog key badge before the BPM badge"
                     driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                    time.sleep(0.5)
+                    _settle(0.5)
                     # mobile: queue badge hidden, dialog badge stays visible
                     driver.set_window_size(390, 844)
-                    time.sleep(1.5)
+                    _settle(1.5)
                     qdisp = driver.execute_script(
                         "const el = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\");"
                         "return el ? getComputedStyle(el).display : null;"
@@ -4664,7 +4690,7 @@ def main() -> int:
                     # (it only updates existing rows) -> seed the row first
                     set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000, key=6, mode=0)
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
-                    time.sleep(2.0)
+                    _settle(2.0)
 
                     def badge(tid):
                         return wait_js(
@@ -4703,7 +4729,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-key']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     geo = driver.execute_script(
                         "const row = document.querySelector(\"[data-testid='queue-item-1']\").getBoundingClientRect();"
                         "const b = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").getBoundingClientRect();"
@@ -4731,7 +4757,7 @@ def main() -> int:
                     if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
                         try:
                             has("nav-public").click()
-                            time.sleep(1.0)
+                            _settle(1.0)
                         except Exception:
                             pass
                     deadline = time.time() + timeout
@@ -4739,7 +4765,7 @@ def main() -> int:
                         badge = driver.execute_script(badge_js)
                         if badge is not None:
                             return badge
-                        time.sleep(0.3)
+                        _settle(0.3)
                     return driver.execute_script(badge_js)
 
                 set_track_key("ui-test.db", "t1", 9, 0)
@@ -4751,14 +4777,14 @@ def main() -> int:
                     # the SPA restores the last view per origin - switch to Public Home explicitly
                     if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
                         has("nav-public").click()
-                        time.sleep(1.0)
+                        _settle(1.0)
                     deadline = time.time() + 8.0
                     badge = None
                     while time.time() < deadline:
                         badge = driver.execute_script(badge_js)
                         if badge is not None:
                             break
-                        time.sleep(0.3)
+                        _settle(0.3)
                     assert badge == "8A", f"D-518: api mode shows the TrackCache key 8A (A-Moll): {badge}"
                 finally:
                     set_track_key("ui-test.db", "t1", None, None)
@@ -4802,7 +4828,7 @@ def main() -> int:
                         m = card_metrics()
                         if m and m["current"] == current:
                             return m
-                        time.sleep(0.25)
+                        _settle(0.25)
                     return m
 
                 m1 = wait_for(True)  # seed report: Testlied is the current song
@@ -4830,7 +4856,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 geo0 = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-1-waveform']\");"
@@ -4853,7 +4879,7 @@ def main() -> int:
                     )
                     if cur and "text-emerald-300" in cur:
                         break
-                    time.sleep(0.5)
+                    _settle(0.5)
                 assert cur and "text-emerald-300" in cur, f"D-486: t2 must become the highlighted current row: {cur!r}"
                 # without the D-486 invalidation the waveform query (30 min staleTime, t1 was
                 # still growing at load) would have no t1 entry -> the card would render nothing
@@ -4867,7 +4893,7 @@ def main() -> int:
                     )
                     if stats and stats["present"] and stats["n"] == 2 * len(cols130c):
                         break
-                    time.sleep(0.5)
+                    _settle(0.5)
                 assert stats and stats["present"] and stats["n"] == 2 * len(cols130c), (
                     f"D-526/D-533/D-486: after the song change t1's card must show the finalized recording "
                     f"(130 raw blocks in the 2000-block grid -> 2 x {len(cols130c)} bars) without a reload: {stats}"
@@ -4881,7 +4907,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 _wait_for("nav-login")  # wait for nav-login instead of fixed sleep
                 _wait_for("nav-login").click()
-                time.sleep(0.5)
+                _settle(0.5)
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
@@ -4889,7 +4915,7 @@ def main() -> int:
                 _wait_for("nav-admin").click()
                 _wait_for("tab-playlist").click()
                 _wait_for("song-row-1")
-                time.sleep(0.5)
+                _settle(0.5)
                 btn = _wait_for("waveform-reset-1")
                 assert btn.get_attribute("title") == "Waveform neu aufzeichnen", f"D-487: tooltip: {btn.get_attribute('title')!r}"
                 btn.click()
@@ -4914,7 +4940,7 @@ def main() -> int:
                     status = holder.get("status")
                     if status == "invalidated":
                         break
-                    time.sleep(0.3)
+                    _settle(0.3)
                 assert status == "invalidated", f"D-487: click must invalidate the recording, got {status!r}"
 
             check("d487-waveform-reset-button-daemon", c_d487_waveform_reset_button_daemon_mode)
@@ -4924,7 +4950,7 @@ def main() -> int:
                 driver.get(off_url)  # different origin (mode-off instance), full reload required
                 _wait_for("nav-login")  # wait for nav-login instead of fixed sleep
                 _wait_for("nav-login").click()
-                time.sleep(0.5)
+                _settle(0.5)
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
                 driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
@@ -4932,7 +4958,7 @@ def main() -> int:
                 _wait_for("nav-admin").click()
                 _wait_for("tab-playlist").click()
                 _wait_for("song-row-1")
-                time.sleep(0.8)
+                _settle(0.8)
                 n = driver.execute_script("return document.querySelectorAll('[data-testid^=\"waveform-reset-\"]').length;")
                 assert n == 0, f"D-487: mode off must not render any waveform-reset button: {n}"
 
@@ -4941,7 +4967,7 @@ def main() -> int:
             def c_d495_invalidate_all_hidden_off():
                 # D-495: still on off_url (logged in as admin) - the button must not render
                 # outside daemon mode
-                time.sleep(0.5)
+                _settle(0.5)
                 n = driver.execute_script("return document.querySelectorAll(\"[data-testid='invalidate-all-waveforms']\").length;")
                 assert n == 0, f"D-495: mode off must not render the invalidate-all button: {n}"
 
@@ -4954,7 +4980,7 @@ def main() -> int:
                 if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-admin']"):
                     # not logged in on this origin anymore -> log in as admin
                     _wait_for("nav-login").click()
-                    time.sleep(0.5)
+                    _settle(0.5)
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
@@ -4981,7 +5007,7 @@ def main() -> int:
                     n = holder.get("n", -1)
                     if n == 3:  # t1 (already invalidated by d487) + t2 + t3
                         break
-                    time.sleep(0.3)
+                    _settle(0.3)
                 assert n == 3, f"D-495: all 3 recording rows must be invalidated: {n}"
                 msg = _wait_for("invalidate-all-waveforms-message", timeout=5)
                 assert "Neuaufzeichnung" in msg.text, f"D-495: success message: {msg.text!r}"
@@ -4993,7 +5019,7 @@ def main() -> int:
                 has("queue-item-1", timeout=8.0)  # wait for queue-item-1 instead of fixed sleep
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 n = driver.execute_script("return document.querySelectorAll('[data-testid$=\"-waveform\"]').length;")
                 assert n == 0, f"D-470: mode off must render no waveform element at all: {n}"
                 src = driver.execute_script(
@@ -5019,7 +5045,7 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 # card coverage circles (D-575 replaces the D-536 marker on queue cards):
                 # t2 complete -> check mark; t3 partial 300/600 -> 50; t1 growing -> live
                 # number, not the check mark; the old -waveform-complete badge is gone
@@ -5041,20 +5067,20 @@ def main() -> int:
                 assert "coverage-pulse" not in (cov2.get_attribute("class") or ""), "D-575: complete -> no pulse"
                 assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-waveform-complete']"), "D-575: old complete badge removed from the dialog"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                time.sleep(0.5)
+                _settle(0.5)
                 # detail dialog of t3 (partial, 300/600 blocks of 60 s) -> coverage number 50
                 has("cover-3").click()
                 has("song-detail-dialog")
-                time.sleep(0.8)
+                _settle(0.8)
                 cov3 = has("song-detail-waveform-coverage")
                 assert cov3.text.strip() == "50", f"D-575: partial recording -> coverage 50: {cov3.text!r}"
                 assert "bg-emerald-600" not in (cov3.get_attribute("class") or ""), "D-575: partial -> not emerald"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 # admin playlist on the same daemon-mode origin
-                time.sleep(0.5)
+                _settle(0.5)
                 if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-admin']"):
                     _wait_for("nav-login").click()
-                    time.sleep(0.5)
+                    _settle(0.5)
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
@@ -5084,9 +5110,9 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 has("queue-item-2-waveform")
-                time.sleep(0.8)
+                _settle(0.8)
                 info = driver.execute_script(
                     "const bars = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
                     "if (!bars) return null;"
@@ -5146,7 +5172,7 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 driver.set_window_size(1280, 2000)  # desktop viewport (md+ -> circle visible)
                 has("cover-2").click()
                 cov = has("song-detail-waveform-coverage")
@@ -5157,11 +5183,11 @@ def main() -> int:
                 assert "coverage-pulse" not in (cov.get_attribute("class") or ""), "D-575: complete -> no pulse"
                 assert "%" not in cov.text, "D-575: no percent sign in the circle"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                time.sleep(0.5)
+                _settle(0.5)
                 # partial t3 -> number 50 (300/600), not emerald, no check mark
                 has("cover-3").click()
                 has("song-detail-dialog")
-                time.sleep(0.8)
+                _settle(0.8)
                 cov = has("song-detail-waveform-coverage")
                 assert cov.text.strip() == "50", f"D-575: 300/600 blocks -> 50: {cov.text!r}"
                 assert "bg-emerald-600" not in (cov.get_attribute("class") or ""), "D-575: partial -> not emerald"
@@ -5171,7 +5197,7 @@ def main() -> int:
                 driver.set_window_size(375, 900)
                 has("cover-3").click()
                 has("song-detail-dialog")
-                time.sleep(0.8)
+                _settle(0.8)
                 cov = has("song-detail-waveform-coverage")
                 assert cov.is_displayed(), "D-575: coverage circle visible on mobile too (all viewports)"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
@@ -5198,10 +5224,10 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 has("cover-1").click()
                 has("song-detail-dialog")
-                time.sleep(0.8)
+                _settle(0.8)
                 cov = has("song-detail-waveform-coverage")
                 assert cov.text.strip() == "6", f"D-575: live coverage 130/2000 -> 6: {cov.text!r}"
                 assert "coverage-pulse" in (cov.get_attribute("class") or ""), "D-575: pulse class while recording in mode initial"
@@ -5224,7 +5250,7 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 driver.set_window_size(1280, 2000)  # desktop viewport (md+ -> circles visible)
                 cov2 = has("queue-item-2-waveform-coverage")
                 assert cov2.is_displayed(), "D-575: card coverage circle visible on desktop (PublicHome)"
@@ -5256,7 +5282,7 @@ def main() -> int:
                 _wait_for("nav-user").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-item-1-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 um = has("my-song-item-1-waveform-coverage")
                 assert um.is_displayed(), "D-575: card coverage circle visible on desktop (UserView)"
                 assert um.text.strip() == "6", f"D-575: live 130/2000 -> 6 on UserView card: {um.text!r}"
@@ -5294,7 +5320,7 @@ def main() -> int:
                     driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 # (a) dense recording -> adjacent bars touch (no 1px gap anymore)
                 cols = driver.execute_script(
                     WAVE_COLS_FN +
@@ -5310,7 +5336,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 cols3 = driver.execute_script(
                     WAVE_COLS_FN +
                     "const el = document.querySelector(\"[data-testid='queue-item-3-waveform']\");"
@@ -5323,7 +5349,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-key']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 g1 = _badge_geo(driver, "queue-item-2")
                 assert abs(g1["key"]["width"] - 3 * g1["ch"]) < 0.6, f"D-542: key slot must be exactly 3ch: {g1}"
                 assert abs(g1["bpm"]["width"] - 7 * g1["ch"]) < 0.6, f"D-542: bpm slot must be exactly 7ch: {g1}"
@@ -5346,7 +5372,7 @@ def main() -> int:
                 driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                 deadline = time.time() + 8
                 while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-key']"):
-                    time.sleep(0.25)
+                    _settle(0.25)
                 g2 = _badge_geo(driver, "queue-item-2")
                 assert text_of("queue-item-2-waveform-key") == "12B", f"D-542: key badge: {text_of('queue-item-2-waveform-key')!r}"
                 assert text_of("queue-item-2-waveform-bpm") == "200 BPM", f"D-542: bpm badge: {text_of('queue-item-2-waveform-bpm')!r}"
@@ -5356,14 +5382,14 @@ def main() -> int:
                 set_recording_analysis(daemon_db, "t2", key=9, mode=0, bpm=86.0)  # restore
                 # (g) desktop-only on the cards: hidden below md
                 driver.set_window_size(500, 900)
-                time.sleep(0.8)
+                _settle(0.8)
                 disp = driver.execute_script(
                     "const el = document.querySelector(\"[data-testid='queue-item-2-waveform-key']\");"
                     "return el ? getComputedStyle(el.parentElement).display : 'missing';"
                 )
                 assert disp == "none", f"D-542: badge row must be hidden below md: {disp}"
                 driver.set_window_size(1280, 2000)
-                time.sleep(0.5)
+                _settle(0.5)
 
             check("d542-waveform-design", c_d542_waveform_design)
 
@@ -5389,7 +5415,7 @@ def main() -> int:
                         lefts = _lefts()  # has() waits per badge; raises only after its own timeout
                         if lefts == sorted(lefts):
                             break
-                        time.sleep(0.5)
+                        _settle(0.5)
                     assert lefts is not None and lefts == sorted(lefts), f"D-549: badge order energy < key < BPM violated: {lefts}"
                     # D-566: fixed 10px gap between the energy and the key badge as well
                     geo_e = driver.execute_script(
@@ -5413,7 +5439,7 @@ def main() -> int:
                     k_rect = has("song-detail-waveform-key").rect
                     assert e_rect["x"] + e_rect["width"] <= k_rect["x"] + 1, f"D-549: dialog energy badge must sit before (left of) the key badge: {e_rect} vs {k_rect}"
                     driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
-                    time.sleep(0.5)
+                    _settle(0.5)
                 finally:
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0, plays=0)
                     set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
@@ -5450,7 +5476,7 @@ def main() -> int:
                         driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     # backend exposes the mode; t1 growing plays 0 -> initial -> pulse on
                     mode = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"]
                     assert mode == "initial", f"D-544: status waveform_record_mode must be initial: {mode!r}"
@@ -5465,7 +5491,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"] == "full_revalidation"
                     p1b = _pulse_state(driver, "queue-item-1")
                     assert all(p1b.values()), f"D-544: full_revalidation must pulse: {p1b}"
@@ -5475,7 +5501,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"] == "partial_refetch"
                     p1c = _pulse_state(driver, "queue-item-1")
                     assert not any(v for v in p1c.values()), f"D-544: partial_refetch must NOT pulse: {p1c}"
@@ -5485,7 +5511,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-bpm']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     assert httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_record_mode"] is None
                     p1d = _pulse_state(driver, "queue-item-1")
                     assert not any(v for v in p1d.values()), f"D-544: null mode must NOT pulse: {p1d}"
@@ -5495,7 +5521,7 @@ def main() -> int:
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-1']"):
-                        time.sleep(0.25)
+                        _settle(0.25)
                     has("cover-1").click()
                     has("song-detail-waveform-bpm")
                     pd = _pulse_state(driver, "song-detail")

@@ -714,7 +714,11 @@ async def test_sync_event_playlist_holds_no_write_lock_during_item_pagination(fi
             s2.close()
 
     sync_task = asyncio.create_task(sync_event_playlist(session, client, event, "tok-admin"))
-    await asyncio.sleep(0.1)
+    # bounded wait until parked on the gated items page (no fixed sleep)
+    for _ in range(200):
+        if client.calls >= 2:
+            break
+        await asyncio.sleep(0.01)
     assert client.calls == 2  # parked on the gated items page
     t0 = time.monotonic()
     await asyncio.to_thread(parallel_writer)

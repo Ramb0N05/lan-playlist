@@ -161,8 +161,12 @@ async def test_sync_holds_no_write_lock_across_await_points(file_db):
             s2.close()
 
     sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
-    await asyncio.sleep(0.1)  # let the sync reach the gated page 2
-    assert client.calls == 2
+    # wait until the sync reached the gated page 2 (bounded, no fixed sleep)
+    for _ in range(200):
+        if client.calls >= 2:
+            break
+        await asyncio.sleep(0.01)
+    assert client.calls == 2  # sync parked on the gated page
     t0 = time.monotonic()
     await asyncio.to_thread(parallel_writer)
     elapsed = time.monotonic() - t0
@@ -189,7 +193,11 @@ async def test_run_bg_watchdog_tick_during_running_sync_no_timeout(file_db, monk
     client = GatedPagesClient(items, gate_after_call=2)
 
     sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
-    await asyncio.sleep(0.1)
+    # bounded wait until the sync is parked on the gated page (no fixed sleep)
+    for _ in range(200):
+        if client.calls >= 2:
+            break
+        await asyncio.sleep(0.01)
     assert client.calls == 2  # sync parked on the gated page
 
     done: list[bool] = []
@@ -289,7 +297,11 @@ async def test_d567_concurrent_heartbeat_sync_add_song_no_lock_errors(file_db):
     items = [_item("trk-cur", name="Testlied", artist="Künstler", duration_ms=200000)] + [_item(f"{i:022d}") for i in range(250)]  # 3 pages, parked on page 2
     client = GatedPagesClient(items, gate_after_call=2)
     sync_task = asyncio.create_task(sync_playlist_from_spotify(session, client, event, "admin-token"))
-    await asyncio.sleep(0.1)
+    # bounded wait until the sync is parked between page fetches (no fixed sleep)
+    for _ in range(200):
+        if client.calls >= 2:
+            break
+        await asyncio.sleep(0.01)
     assert client.calls == 2  # sync parked between page fetches
 
     threads = [

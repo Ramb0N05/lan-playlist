@@ -37,6 +37,7 @@ windows = [
 test = [
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
+    "pytest-xdist>=3.8",
 ]
 dev = [
     "pyinstaller>=6.22",

@@ -187,7 +187,11 @@ async def test_maybe_schedule_waveform_fetch_creates_task(monkeypatch):
     assert jobs.maybe_schedule_waveform_fetch("trk-async") is True
     import asyncio
 
-    await asyncio.sleep(0.05)
+    # bounded wait for the scheduled fetch task (no fixed sleep)
+    for _ in range(200):
+        if scheduled:
+            break
+        await asyncio.sleep(0.01)
     assert scheduled == ["trk-async"]
 
 
