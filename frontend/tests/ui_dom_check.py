@@ -4720,29 +4720,53 @@ def main() -> int:
 
             check("d528-reference-key-badges", c_d528_reference_song_key_badges)
 
-            def c_d523_key_badge_vertically_centered():
-                # D-523: the key badge's vertical center must sit on the row's vertical center
-                # (<= 1 px) at a desktop viewport (md+). Pre-fix, Tailwind v4's
-                # -translate-y-1/2 (CSS `translate` property) ADDED a second -50% Y shift on
-                # top of the inline transform, sitting the badge one own height too high.
-                set_recording_analysis(daemon_db, "t1", 9, 0)
+            def c_d576_badge_row_top_right():
+                # D-576 (aendert D-523): the badge row sits at the TOP of the waveform area
+                # (top-1 right-1 - top offset equals right offset = 4 px), no longer vertically
+                # centered; the D-575 coverage circle stays bottom-1 right-1. Checked on a
+                # queue card and inside the song detail dialog.
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
+                set_recording_analysis(daemon_db, "t2", 9, 0, bpm=86.0)  # 8A
                 try:
                     driver.set_window_size(1280, 2000)  # md+ desktop viewport
                     driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
+                    has("nav-logo")
+                    if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                        driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
                     deadline = time.time() + 8
-                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-key']"):
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-key']"):
                         _settle(0.25)
                     geo = driver.execute_script(
-                        "const row = document.querySelector(\"[data-testid='queue-item-1']\").getBoundingClientRect();"
-                        "const b = document.querySelector(\"[data-testid='queue-item-1-waveform-key']\").getBoundingClientRect();"
-                        "return {rowMid: row.top + row.height / 2, badgeMid: b.top + b.height / 2};"
+                        "const row = document.querySelector(\"[data-testid='queue-item-2']\").getBoundingClientRect();"
+                        "const badgeRow = document.querySelector(\"[data-testid='queue-item-2-waveform-key']\").parentElement.getBoundingClientRect();"
+                        "const covEl = document.querySelector(\"[data-testid='queue-item-2-waveform-coverage']\");"
+                        "const cov = covEl ? covEl.getBoundingClientRect() : null;"
+                        "return {row: {top: row.top, right: row.right, bottom: row.bottom}, badgeRow: {top: badgeRow.top, right: badgeRow.right}, cov: cov ? {bottom: cov.bottom, right: cov.right} : null};"
                     )
-                    assert abs(geo["badgeMid"] - geo["rowMid"]) <= 1.0, f"D-523: key badge must be vertically centered on the row (<= 1 px): {geo}"
+                    assert abs(geo["badgeRow"]["top"] - (geo["row"]["top"] + 4)) <= 1.0, f"D-576: badge row top edge must be 4px below the card top (top-1): {geo}"
+                    assert abs((geo["row"]["right"] - geo["badgeRow"]["right"]) - 4) <= 1.0, f"D-576: badge row right edge must be 4px from the card right (right-1): {geo}"
+                    assert geo["cov"], "D-576: coverage circle must be present on the card"
+                    assert abs((geo["row"]["bottom"] - geo["cov"]["bottom"]) - 4) <= 1.0, f"D-576: coverage circle stays bottom-1 (4px above the card bottom): {geo}"
+                    assert abs((geo["row"]["right"] - geo["cov"]["right"]) - 4) <= 1.0, f"D-576: coverage circle stays right-1: {geo}"
+                    # dialog: badge row top-anchored inside song-detail-waveform, circle bottom-right
+                    has("cover-2").click()
+                    has("song-detail-waveform-key")
+                    dgeo = driver.execute_script(
+                        "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\").getBoundingClientRect();"
+                        "const badgeRow = document.querySelector(\"[data-testid='song-detail-waveform-key']\").parentElement.getBoundingClientRect();"
+                        "const cov = document.querySelector(\"[data-testid='song-detail-waveform-coverage']\").getBoundingClientRect();"
+                        "return {wf: {top: wf.top, right: wf.right, bottom: wf.bottom}, badgeRow: {top: badgeRow.top, right: badgeRow.right}, cov: {bottom: cov.bottom, right: cov.right}};"
+                    )
+                    assert abs(dgeo["badgeRow"]["top"] - (dgeo["wf"]["top"] + 4)) <= 1.0, f"D-576: dialog badge row top-1: {dgeo}"
+                    assert abs((dgeo["wf"]["right"] - dgeo["badgeRow"]["right"]) - 4) <= 1.0, f"D-576: dialog badge row right-1: {dgeo}"
+                    assert abs((dgeo["wf"]["bottom"] - dgeo["cov"]["bottom"]) - 4) <= 1.0, f"D-576: dialog coverage circle bottom-1 unchanged: {dgeo}"
+                    assert abs((dgeo["wf"]["right"] - dgeo["cov"]["right"]) - 4) <= 1.0, f"D-576: dialog coverage circle right-1 unchanged: {dgeo}"
+                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 finally:
-                    set_recording_analysis(daemon_db, "t1", None, None)  # restore seed
+                    set_recording_analysis(daemon_db, "t2", 9, 0, bpm=86.0)  # restore 8A seed
                     driver.set_window_size(1280, 2000)
 
-            check("d523-key-badge-centered", c_d523_key_badge_vertically_centered)
+            check("d576-badge-row-top-right", c_d576_badge_row_top_right)
 
             def c_d518_d519_keys_per_mode():
                 # D-518/D-519: api mode -> key badge from the Spotify audio-features cache
@@ -5294,6 +5318,145 @@ def main() -> int:
                 driver.set_window_size(1280, 2000)
 
             check("d575-coverage-circle-cards", c_d575_coverage_circle_cards)
+
+            def c_d577_dialog_close_top_right_fullscreen_mobile():
+                # D-577: the close button with an X symbol sits at the TOP RIGHT of the
+                # dialog (testid song-detail-close, the former bottom ghost button is gone);
+                # below md the dialog is a fullscreen window (wrapper without p-4, card fills
+                # the viewport, no rounding, scrollable); desktop (md+) unchanged (centered,
+                # max-w-5xl, wrapper p-4)
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, bpm=86.0)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-2']"):
+                    _settle(0.25)
+                # desktop: exactly one close button, at the top right of the dialog card
+                driver.set_window_size(1280, 2000)
+                has("cover-2").click()
+                has("song-detail-dialog")
+                _settle(0.5)
+                dgeo = driver.execute_script(
+                    "const btns = document.querySelectorAll(\"[data-testid='song-detail-close']\");"
+                    "const dlg = document.querySelector(\"[data-testid='song-detail-dialog']\").getBoundingClientRect();"
+                    "const card = document.querySelector(\"[data-testid='song-detail-dialog'] > div\").getBoundingClientRect();"
+                    "const b = btns[0].getBoundingClientRect();"
+                    "return {n: btns.length, text: btns[0].textContent.trim(),"
+                    " dlg: {top: dlg.top, left: dlg.left, right: dlg.right, bottom: dlg.bottom, w: dlg.width, h: dlg.height},"
+                    " card: {top: card.top, left: card.left, right: card.right, bottom: card.bottom, w: card.width, h: card.height},"
+                    " btn: {top: b.top, right: b.right}};"
+                )
+                assert dgeo["n"] == 1, f"D-577: exactly one song-detail-close button (old bottom button removed): {dgeo['n']}"
+                assert "✕" in dgeo["text"] or "X" in dgeo["text"], f"D-577: close button shows an X symbol: {dgeo['text']!r}"
+                assert abs((dgeo["card"]["right"] - dgeo["btn"]["right"]) - 8) <= 1.5, f"D-577: close button at the top right of the card (right-2 = 8px): {dgeo}"
+                assert abs(dgeo["btn"]["top"] - (dgeo["card"]["top"] + 8)) <= 1.5, f"D-577: close button at the top of the card (top-2 = 8px): {dgeo}"
+                # desktop layout unchanged: card centered with max-w-5xl (1024 px), wrapper p-4
+                assert dgeo["card"]["w"] <= 1024 + 2, f"D-577: desktop card max-w-5xl (1024px): {dgeo['card']['w']}"
+                assert abs(dgeo["card"]["left"] - (dgeo["dlg"]["w"] - dgeo["card"]["w"]) / 2) <= 2.0, f"D-577: desktop card horizontally centered: {dgeo}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                _settle(0.5)
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-dialog']"), "D-577: X button closes the dialog"
+                # mobile (< md): fullscreen - card fills the viewport, no rounding, wrapper without padding
+                driver.set_window_size(375, 900)
+                has("cover-2").click()
+                has("song-detail-dialog")
+                _settle(0.5)
+                mgeo = driver.execute_script(
+                    "const dlg = document.querySelector(\"[data-testid='song-detail-dialog']\").getBoundingClientRect();"
+                    "const cardEl = document.querySelector(\"[data-testid='song-detail-dialog'] > div\");"
+                    "const card = cardEl.getBoundingClientRect();"
+                    "const cs = getComputedStyle(cardEl);"
+                    "return {vw: window.innerWidth, vh: window.innerHeight, dlg: {left: dlg.left, top: dlg.top, w: dlg.width, h: dlg.height}, card: {left: card.left, top: card.top, w: card.width, h: card.height}, radius: cs.borderTopLeftRadius, overflow: cs.overflowY};"
+                )
+                assert abs(mgeo["card"]["w"] - mgeo["vw"]) <= 1.5 and abs(mgeo["card"]["h"] - mgeo["vh"]) <= 1.5, f"D-577: mobile card fills the viewport (fullscreen): {mgeo}"
+                assert abs(mgeo["card"]["left"]) <= 1.5 and abs(mgeo["card"]["top"]) <= 1.5, f"D-577: mobile card at the viewport origin: {mgeo}"
+                assert mgeo["radius"] == "0px", f"D-577: mobile card rounded-none: {mgeo['radius']}"
+                assert mgeo["overflow"] == "auto", f"D-577: mobile card overflow-y-auto: {mgeo['overflow']}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                driver.set_window_size(1280, 2000)
+
+            check("d577-dialog-close-top-right-fullscreen-mobile", c_d577_dialog_close_top_right_fullscreen_mobile)
+
+            def c_d578_feature_legend_under_waveform():
+                # D-578: directly under the song-detail-waveform container a centered
+                # horizontal legend lists each distinct flag of the song once (testid
+                # song-detail-feature-legend, per entry song-detail-feature-legend-{flag}):
+                # small FeatureIcon SVG + the flag name in the feature color, ordered by
+                # FEATURE_FLAG_PRIORITY; no flags / no flag data -> no legend
+                flags_t2 = {str(i): ["metal_wall", "zaag"] for i in range(100, 150)}
+                flags_t2.update({str(i): ["triplet_kick"] for i in range(400, 420)})
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags=flags_t2)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-2']"):
+                    _settle(0.25)
+                driver.set_window_size(1280, 2000)
+                has("cover-2").click()
+                has("song-detail-feature-legend")
+                _settle(0.5)
+                legend = driver.execute_script(
+                    "const legend = document.querySelector(\"[data-testid='song-detail-feature-legend']\");"
+                    "const wf = document.querySelector(\"[data-testid='song-detail-waveform']\");"
+                    "const lrect = legend.getBoundingClientRect();"
+                    "const wrect = wf.getBoundingClientRect();"
+                    "const entries = [...legend.querySelectorAll(\"[data-testid^='song-detail-feature-legend-']\")];"
+                    "return {"
+                    " legendDisp: getComputedStyle(legend).display,"
+                    " legendJustify: getComputedStyle(legend).justifyContent,"
+                    " legendBelowWaveform: lrect.top >= wrect.bottom - 1,"
+                    " legendCentered: Math.abs((lrect.left + lrect.right) / 2 - (wrect.left + wrect.right) / 2) <= 2,"
+                    " entries: entries.map(e => ({"
+                    "   testid: e.getAttribute('data-testid'),"
+                    "   text: e.textContent.trim(),"
+                    "   color: getComputedStyle(e).color,"
+                    "   hasSvg: !!e.querySelector('svg'),"
+                    "   top: e.getBoundingClientRect().top,"
+                    "   left: e.getBoundingClientRect().left,"
+                    " }))};"
+                )
+                # legend directly under the waveform container, horizontal (flex) and centered
+                assert legend["legendBelowWaveform"], f"D-578: legend must sit directly under the waveform container: {legend}"
+                assert legend["legendDisp"] == "flex", f"D-578: legend is a horizontal flex row: {legend['legendDisp']}"
+                assert legend["legendJustify"] == "center", f"D-578: legend centered: {legend['legendJustify']}"
+                assert legend["legendCentered"], f"D-578: legend horizontally centered on the waveform: {legend}"
+                ids = [e["testid"] for e in legend["entries"]]
+                # distinct flags in FEATURE_FLAG_PRIORITY order: zaag -> triplet_kick -> metal_wall
+                assert ids == ["song-detail-feature-legend-zaag", "song-detail-feature-legend-triplet_kick", "song-detail-feature-legend-metal_wall"], f"D-578: one entry per distinct flag in priority order: {ids}"
+                expected_colors = {"zaag": "rgb(239, 68, 68)", "triplet_kick": "rgb(168, 85, 247)", "metal_wall": "rgb(249, 115, 22)"}  # FEATURE_COLORS
+                tops = set()
+                for e in legend["entries"]:
+                    flag = e["testid"].rsplit("-", 1)[-1]
+                    assert e["text"] == flag, f"D-578: entry text is the flag name: {e}"
+                    assert e["color"] == expected_colors[flag], f"D-578: entry in the feature color: {e}"
+                    assert e["hasSvg"], f"D-578: entry contains the FeatureIcon svg: {e}"
+                    tops.add(round(e["top"]))
+                assert len(tops) == 1, f"D-578: entries on one horizontal line: {tops}"
+                assert all(legend["entries"][i]["left"] < legend["entries"][i + 1]["left"] for i in range(len(legend["entries"]) - 1)), f"D-578: horizontal left-to-right order: {legend['entries']}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                _settle(0.5)
+                # no flags (empty flag data "{}") -> no legend
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-2']"):
+                    _settle(0.25)
+                has("cover-2").click()
+                has("song-detail-waveform")
+                _settle(0.5)
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-feature-legend']"), "D-578: no flags -> no legend"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                # restore the seeded state for later checks
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+
+            check("d578-feature-legend-under-waveform", c_d578_feature_legend_under_waveform)
 
             def _badge_geo(driver, row_testid):
                 return driver.execute_script(

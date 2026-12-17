@@ -221,17 +221,18 @@ export const WaveformDisplay = memo(function WaveformDisplay({
         />
       )}
       {/* D-541/D-542 + D-566: badge row Energy/Tonart/BPM - a right-anchored, absolutely
-          positioned flex row (right-1, vertically centered via -translate-y-1/2 only,
-          no inline transform - D-523) with fixed-width slots and the fixed
-          WAVEFORM_BADGE_GAP_PX (10px) gap between the slots; the row is flex-nowrap and
-          every badge span whitespace-nowrap, so no badge value wraps. D-549: the energy
-          badge sits before the key column. Anchor invariant: the right edges of the key
-          column and the BPM column never move, whatever the values are. Each badge
-          renders only when its value is non-null; cards desktop-only (hidden md:flex),
-          dialog always visible. All badges use text-xs font-semibold. */}
+          positioned flex row with fixed-width slots and the fixed WAVEFORM_BADGE_GAP_PX
+          (10px) gap between the slots; the row is flex-nowrap and every badge span
+          whitespace-nowrap, so no badge value wraps. D-549: the energy badge sits before
+          the key column. D-576 (aendert D-523): the row sits at the TOP (top-1 right-1) -
+          the top offset equals the right offset (4px each), no -translate-y-1/2 anymore.
+          Anchor invariant: the right edges of the key column and the BPM column never
+          move, whatever the values are. Each badge renders only when its value is
+          non-null; cards desktop-only (hidden md:flex), dialog always visible. All
+          badges use text-xs font-semibold. */}
       {showBadges && (
         <span
-          className={`absolute right-1 top-1/2 z-10 flex flex-nowrap -translate-y-1/2 items-center ${badgesDesktopOnly ? "hidden md:flex" : ""}`}
+          className={`absolute right-1 top-1 z-10 flex flex-nowrap items-center ${badgesDesktopOnly ? "hidden md:flex" : ""}`}
           style={{ gap: `${WAVEFORM_BADGE_GAP_PX}px` }}
         >
           {energyVisible && (

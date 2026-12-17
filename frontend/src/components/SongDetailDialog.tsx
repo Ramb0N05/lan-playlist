@@ -7,7 +7,7 @@
 // has an internal id (without song_id the play infos stay "-"). D-465: large centered
 // square cover (side = min(300px, dialog inner width)), "Letzte Plays" as a bullet list
 // with a single space between date and time, line order plays/partial/eta/last-plays.
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
@@ -16,9 +16,11 @@ import { cardWaveform, useWaveforms } from "../hooks/waveforms";
 import { Button, Card, formatDuration } from "./ui";
 import { Playhead } from "./Playhead";
 import { WaveformDisplay } from "./WaveformDisplay";
+import { FeatureIcon } from "./FeatureIcon";
 import { copyText } from "../lib/clipboard";
 import { cardCoverage } from "../lib/coverage";
 import { formatDateTime } from "../lib/datetime";
+import { FEATURE_COLORS, FEATURE_FLAG_PRIORITY } from "../lib/featureFlags";
 import type { Tonality } from "../lib/tonality";
 
 export interface SongDetail {
@@ -116,6 +118,16 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
       : null;
   // D-565: percent comes from the shared usePlayhead hook (playheadPercent, clamped 0..100)
   const playheadPct = isCurrent && song.duration_ms > 0 ? playheadPercentValue : null;
+  // D-578: distinct feature flags present in the song's flag data, ordered by
+  // FEATURE_FLAG_PRIORITY; null flag data or no flags -> no legend
+  const legendFlags = useMemo(() => {
+    if (!wf?.flags) return [];
+    const present = new Set<string>();
+    for (const v of Object.values(wf.flags)) {
+      if (Array.isArray(v)) for (const f of v) present.add(f);
+    }
+    return FEATURE_FLAG_PRIORITY.filter((f) => present.has(f));
+  }, [wf?.flags]);
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
   // shared helper, one bullet per timestamp
   const lastPlays = (playInfo.data?.last_plays ?? []).map((t) => formatDateTime(t));
@@ -130,13 +142,28 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      // D-577: mobile (< md) the dialog is a fullscreen window (no wrapper padding, the
+      // card fills the viewport); desktop (md+) unchanged: centered, max-w-5xl, p-4
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 md:p-4"
       data-testid="song-detail-dialog"
       onClick={onClose}
     >
-      {/* D-494: dialog width = page content width (max-w-5xl), responsive with margin */}
-      <Card className="w-full max-w-5xl space-y-1 text-sm">
+      {/* D-494: dialog width = page content width (max-w-5xl) on desktop; D-577: fullscreen
+          card on mobile (h-full w-full, no rounding, scrollable) */}
+      <Card className="relative h-full w-full max-w-none rounded-none overflow-y-auto space-y-1 text-sm md:h-auto md:max-w-5xl md:rounded-lg">
         <div onClick={(e) => e.stopPropagation()}>
+          {/* D-577: close button with an X symbol at the TOP RIGHT of the dialog (replaces
+              the former bottom ghost button; testid song-detail-close unchanged) */}
+          <button
+            type="button"
+            onClick={onClose}
+            data-testid="song-detail-close"
+            title="Schließen"
+            aria-label="Schließen"
+            className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded bg-neutral-800 text-sm text-neutral-200 hover:bg-neutral-700"
+          >
+            ✕
+          </button>
           {/* D-458: position as "#{position} " prefix directly before the title */}
           <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">#{song.position} {song.title}</h2>
           {/* D-465: large cover, horizontally centered, always square, side = min(300px,
@@ -187,6 +214,27 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
               {playheadPct !== null && <Playhead variant="line" percent={playheadPct} testId="song-detail-playhead" />}
             </div>
           )}
+          {/* D-578: centered horizontal legend of the song's feature flags directly under
+              the waveform container - one entry "{icon} {flag name}" per distinct flag
+              (FEATURE_FLAG_PRIORITY order), icon SVG plus the name in the feature color;
+              no flags / no flag data -> no legend */}
+          {waveformMode !== "off" && wf?.values && legendFlags.length > 0 && (
+            <div className="mb-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1" data-testid="song-detail-feature-legend">
+              {legendFlags.map((flag) => (
+                <span
+                  key={flag}
+                  className="flex items-center gap-1 text-xs font-semibold"
+                  style={{ color: FEATURE_COLORS[flag] }}
+                  data-testid={`song-detail-feature-legend-${flag}`}
+                >
+                  <svg viewBox="0 0 100 100" className="h-3 w-3 shrink-0" aria-hidden="true">
+                    <FeatureIcon flag={flag} x={0} y={0} size={100} />
+                  </svg>
+                  {flag}
+                </span>
+              ))}
+            </div>
+          )}
           <div data-testid="song-detail-artist">{song.artist}</div>
           <div data-testid="song-detail-duration">Dauer: {formatDuration(song.duration_ms)}</div>
           <div data-testid="song-detail-user">
@@ -235,11 +283,6 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
               </Button>
             </div>
           )}
-          <div className="pt-2">
-            <Button variant="ghost" onClick={onClose} testId="song-detail-close">
-              Schließen
-            </Button>
-          </div>
         </div>
       </Card>
     </div>
