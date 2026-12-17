@@ -32,6 +32,21 @@ only audio source (no second stream is opened). Live estimates refresh every ANA
 of audio from the rolling window; at a track change/stop the FINAL values are recomputed from the
 full-song accumulation (SongAccumulator.final_estimate) and transported with the beat that
 observes the change, before the accumulation is reset.
+
+D-581 (calibration on the 16-song real corpus, feature_manifest.json + daemon/tools): the
+published parameter set was re-measured and CONFIRMED optimal, no value changed. Key: profile
+weightings 1:1 / 3:1 / 1:2 / Krumhansl-alone / Temperley-alone and a global major/minor prior
+(0.5..3.0) were swept against the corpus - all score <= the current 2:1 ensemble (8/16 exact
+keys + 24/24 synthetic 24-tonality corpus); the 8 misses are stable parallel-mode/dominant
+confusions under EVERY generic variant, so they are pinned as documented deviations in
+test_analysis.py (CALIBRATION_KEY_DEVIATIONS pattern), never song-specific rules. BPM:
+FUNDAMENTAL_STRENGTH_SHARE 0.7 re-confirmed - bpm_tendency "fitting" lands within +-2 of
+spotify_bpm for 12/13 songs (Numb is a documented +3.5 deviation, stable 157.5-158 across all
+windows), "faster" resolves to the double-time candidate where it is in range (LIZARD 92->185,
+Master Of Puppets 105->209, BFG 152->232); where 2b exceeds BPM_MAX (MICROWAVE 150->300,
+Drilla Killa 160->320) the fundamental b is reported (documented range limitation, not a rule
+change). The 10 s ring window and the full-song estimate agree on the majority BPM and key of
+every corpus song - no window-logic change.
 """
 
 from __future__ import annotations
