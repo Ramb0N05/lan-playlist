@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Ramb0N05/lan-playlist/daemon/tests/fixtures/feature_manifest.schema.json",
+  "title": "Calibration feature manifest (D-580)",
+  "description": "Schema of the calibration archive's feature_manifest.json (songs/*.wav + labels.txt). Derived from the archive manifest; flag_ground_truth block_ranges are 100 ms capture blocks (D-484).",
+  "type": "object",
+  "required": ["schema_version", "loudness_normalization", "songs"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "loudness_normalization": { "const": "loud" },
+    "note": { "type": "string" },
+    "songs": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/song" }
+    }
+  },
+  "$defs": {
+    "song": {
+      "type": "object",
+      "required": [
+        "file",
+        "artist",
+        "title",
+        "spotify_track_id",
+        "source_url",
+        "expected_key_camelot",
+        "spotify_bpm",
+        "bpm_tendency",
+        "flag_ground_truth"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string", "pattern": "\\.wav$" },
+        "artist": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "spotify_track_id": { "type": "string" },
+        "source_url": { "type": "string" },
+        "archive_path": { "type": "string" },
+        "loudness_normalization": { "const": "loud" },
+        "expected_key_camelot": { "type": "string", "pattern": "^(?:[1-9]|1[0-2])[AB]$" },
+        "expected_key_index": { "type": "integer", "minimum": 0, "maximum": 11 },
+        "expected_mode": { "type": "integer", "enum": [0, 1] },
+        "spotify_bpm": { "type": "number", "exclusiveMinimum": 0 },
+        "bpm_tendency": { "type": "string", "enum": ["faster", "slower", "fitting"] },
+        "flag_ground_truth": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["flag", "block_ranges"],
+            "additionalProperties": false,
+            "properties": {
+              "flag": {
+                "type": "string",
+                "enum": ["zaag", "triplet_kick", "reverse_bass", "metal_wall", "zaag_absent"]
+              },
+              "block_ranges": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "prefixItems": [
+                    { "type": "integer", "minimum": 0 },
+                    { "type": "integer", "minimum": 0 }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

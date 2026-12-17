@@ -307,11 +307,16 @@ def _env_autocorr_at(env: np.ndarray, lag_frames: float) -> float:
     return a1 * (1.0 - f) + a2 * f
 
 
-def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | None = None) -> list[str]:
+def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | None = None, return_metrics: bool = False):
     """D-569: song-feature flags of one RING_SEC PCM window - {zaag, triplet_kick,
     reverse_bass, metal_wall}, several flags per window allowed. This is song-FEATURE
     recognition on the recorded audio, not genre classification and not song
-    identification; only the flag names are ever transported. Measured on the window:
+    identification; only the flag names are ever transported. D-580: with
+    return_metrics=True the call returns (flags, metrics) instead of only flags; the
+    metrics dict carries the raw measured values (bpm, pulse, z_flat, z_stat, z_am,
+    z_wob, z_sustain, triplet_ac1/ac3/ratio/scan_bpm, bass_share, offbeat_ratio,
+    wall_share, wall_flat) for calibration - no threshold changes, default behavior
+    (return_metrics=False -> list of flags) is unchanged. Measured on the window:
     - zaag (incl. microwave): dense harmonic stack / high spectral flatness in 1-4 kHz,
       spectral stationarity over the window, AM locked to the beat period (60/bpm) and a
       sustained (non-impulsive) band envelope; the microwave variant shows FM wobble of
@@ -324,14 +329,22 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
       beat pulse (onset autocorr at the beat lag below WALL_NO_PULSE_MAX).
     """
     flags: list[str] = []
+    # D-580: raw metric values of the window (calibration harness); None where not computed
+    metrics: dict = {
+        "bpm": None, "pulse": None,
+        "z_flat": None, "z_stat": None, "z_am": None, "z_wob": None, "z_sustain": None,
+        "triplet_ac1": None, "triplet_ac3": None, "triplet_ratio": None, "triplet_scan_bpm": None,
+        "bass_share": None, "offbeat_ratio": None, "wall_share": None, "wall_flat": None,
+    }
     pcm = np.asarray(pcm_window, dtype=np.float64)
     env = np.asarray(onset_env, dtype=np.float64)
     if pcm.size < N_FFT or env.size < 8:
-        return flags
+        return (flags, metrics) if return_metrics else flags
     sr = int(sample_rate)
     fs = sr / HOP_LENGTH  # envelope frames per second
     if bpm is None:
         bpm = estimate_bpm_onset(env, sr)
+    metrics["bpm"] = float(bpm) if bpm is not None else None
     power = np.abs(librosa.stft(pcm, n_fft=N_FFT, hop_length=HOP_LENGTH)) ** 2
     freqs = librosa.fft_frequencies(sr=sr, n_fft=N_FFT)
 
@@ -343,8 +356,9 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
     bass_band = band(*BASS_BAND_HZ)
     wall_band = band(*WALL_BAND_HZ)
     if zaag_band.size == 0 or wall_band.size == 0:
-        return flags
+        return (flags, metrics) if return_metrics else flags
     pulse = _env_autocorr_at(env, 60.0 / bpm * fs) if bpm else 0.0
+    metrics["pulse"] = pulse
     # --- zaag ---
     z_flat = float(np.mean(_spectral_flatness(zaag_band)))
     z_stat = _consec_corr(zaag_band)
@@ -352,6 +366,7 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
     z_sustain = float(z_env.mean() / (z_env.max() + 1e-12))
     z_am = _env_autocorr_at(z_env, 60.0 / bpm * fs) if bpm else 0.0
     z_wob = float(np.std(np.argmax(zaag_band, axis=0)))
+    metrics.update(z_flat=z_flat, z_stat=z_stat, z_am=z_am, z_wob=z_wob, z_sustain=z_sustain)
     if (
         z_stat >= ZAAG_STATIONARITY_MIN
         and (z_flat >= ZAAG_FLATNESS_MIN or z_wob >= ZAAG_FM_WOBBLE_MIN)
@@ -369,30 +384,40 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
             li = max(range(len(lags)), key=lambda k: vals[k])
             ac1 = vals[li]
             ac3 = _interp_ac(ac, lags[li] / 3.0)
+            metrics["triplet_ac1"] = ac1
+            metrics["triplet_ac3"] = ac3
+            metrics["triplet_ratio"] = ac3 / max(ac1, 1e-9)
+            metrics["triplet_scan_bpm"] = float(TRIPLET_BPM_MIN + 0.5 * li)  # argmax of the 120..190 BPM scan grid
             if ac1 >= TRIPLET_AC_MIN and ac3 >= TRIPLET_RATIO_MIN * max(ac1, 1e-9):
                 flags.append(FEATURE_FLAG_TRIPLET_KICK)
     # --- reverse_bass: offbeat bass impulses at 140..170 BPM with a kick pulse ---
     bass_share = float(bass_band.sum() / (power.sum() + 1e-12))
+    metrics["bass_share"] = bass_share
+    offbeat_ratio = None
+    if bpm is not None:
+        b_env = bass_band.sum(axis=0)
+        beat_sec = 60.0 / bpm
+        frame_sec = 1.0 / fs
+        phases = (np.arange(b_env.size) * frame_sec % beat_sec) / beat_sec
+        offbeat = (phases >= 0.25) & (phases <= 0.75)
+        offbeat_ratio = float(b_env[offbeat].mean() / (b_env.mean() + 1e-12)) if offbeat.any() else 0.0
+        metrics["offbeat_ratio"] = offbeat_ratio
     if (
         bpm is not None
         and REVERSE_BASS_BPM_MIN <= bpm <= REVERSE_BASS_BPM_MAX
         and pulse >= REVERSE_BASS_PULSE_MIN
         and bass_share >= REVERSE_BASS_SHARE_MIN
     ):
-        b_env = bass_band.sum(axis=0)
-        beat_sec = 60.0 / bpm
-        frame_sec = 1.0 / fs
-        phases = (np.arange(b_env.size) * frame_sec % beat_sec) / beat_sec
-        offbeat = (phases >= 0.25) & (phases <= 0.75)
-        ratio = float(b_env[offbeat].mean() / (b_env.mean() + 1e-12)) if offbeat.any() else 0.0
-        if ratio >= REVERSE_BASS_OFFBEAT_MIN:
+        if offbeat_ratio is not None and offbeat_ratio >= REVERSE_BASS_OFFBEAT_MIN:
             flags.append(FEATURE_FLAG_REVERSE_BASS)
     # --- metal_wall: sustained distorted wall WITHOUT kick-locked pulse ---
     w_share = float(wall_band.sum() / (power.sum() + 1e-12))
     w_flat = float(np.mean(_spectral_flatness(wall_band)))
+    metrics["wall_share"] = w_share
+    metrics["wall_flat"] = w_flat
     if w_share >= WALL_ENERGY_SHARE_MIN and w_flat >= WALL_FLATNESS_MIN and pulse < WALL_NO_PULSE_MAX:
         flags.append(FEATURE_FLAG_METAL_WALL)
-    return flags
+    return (flags, metrics) if return_metrics else flags
 
 
 class SongAccumulator:
@@ -403,10 +428,14 @@ class SongAccumulator:
     the global hop grid across block boundaries (frames whose center lies in the new block),
     so no flux frame is lost at a 100 ms boundary."""
 
-    def __init__(self, sample_rate: int, window_sec: float = WINDOW_SEC, min_sec: float = MIN_ANALYSIS_SEC):
+    def __init__(self, sample_rate: int, window_sec: float = WINDOW_SEC, min_sec: float = MIN_ANALYSIS_SEC,
+                 collect_feature_metrics: bool = False):
         self._sr = int(sample_rate)
         self._window_sec = float(window_sec)
         self._min_sec = float(min_sec)
+        # D-580: opt-in raw per-window metric collection for the calibration harness
+        # (daemon/tools/calibrate_features.py); default False -> production unchanged
+        self._collect_feature_metrics = bool(collect_feature_metrics)
         self.reset()
 
     def reset(self) -> None:
@@ -422,6 +451,8 @@ class SongAccumulator:
         # D-569: per-block song-feature flags (block_idx -> [flags]), assigned to the
         # window-center block; cleared on reset (track change, analog to the analysis)
         self._feature_flags: dict[int, list[str]] = {}
+        # D-580: per-window raw metrics (center block -> metrics dict), opt-in only
+        self._feature_metrics: dict[int, dict] = {}
         self._blocks_fed = 0
 
     @property
@@ -494,9 +525,13 @@ class SongAccumulator:
             ring_blocks = max(1, int(round(self._pcm_ring.size / block_frames)))
             center = int(block_idx) - ring_blocks // 2  # D-569: window-center block assignment
             win_onset = np.concatenate([b[1] for b in list(self._window)[-ring_blocks:]])
-            flags = detect_song_features(self._pcm_ring, win_onset, self._sr)
+            # D-580: return_metrics only when the calibration harness opted in
+            res = detect_song_features(self._pcm_ring, win_onset, self._sr, return_metrics=self._collect_feature_metrics)
+            flags, metrics = res if self._collect_feature_metrics else (res, None)
             if center >= 0:
                 self._feature_flags[center] = flags
+                if metrics is not None:
+                    self._feature_metrics[center] = metrics
 
     def take_feature_flags(self) -> dict[int, list[str]]:
         """D-569: return the accumulated per-block feature flags and clear them (called
@@ -504,6 +539,13 @@ class SongAccumulator:
         values in the heartbeat)."""
         out = self._feature_flags
         self._feature_flags = {}
+        return out
+
+    def take_feature_metrics(self) -> dict[int, dict]:
+        """D-580: return the accumulated per-window raw feature metrics and clear them
+        (calibration harness only; empty unless collect_feature_metrics was enabled)."""
+        out = self._feature_metrics
+        self._feature_metrics = {}
         return out
 
     def _estimate(self, chroma: np.ndarray, onset: np.ndarray, sum_sq: float, samples: int) -> dict:
