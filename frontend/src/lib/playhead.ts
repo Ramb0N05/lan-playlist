@@ -12,3 +12,17 @@ export function playheadPercent(progressMs: number, durationMs: number): number 
   if (!(pct > 0)) return 0; // NaN / negative -> 0
   return Math.min(100, pct);
 }
+
+// D-585: the next song of the cyclic queue - the entry with position currentPosition + 1,
+// wrapping around to the lowest position (the queue is cyclic, D-465); null when the queue
+// is empty or no entry carries a spotify_track_id. Used for the early song-change detection
+// (useSongChangePrewarm in hooks/polling.ts) purely from the existing status data.
+export function nextQueueSongId(
+  queue: readonly { position: number; spotify_track_id?: string | null }[],
+  currentPosition: number,
+): string | null {
+  if (!queue.length) return null;
+  const next = queue.find((q) => q.position === currentPosition + 1);
+  const fallback = next ?? queue.reduce((a, b) => (a.position <= b.position ? a : b));
+  return fallback?.spotify_track_id ?? null;
+}

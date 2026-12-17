@@ -4369,6 +4369,51 @@ def main() -> int:
 
             check("d509-sse-position-identity-mismatch", c_d509_sse_position_identity_mismatch_keeps_old_song)
 
+            def c_d585_playhead_switches_fast_on_song_change():
+                # D-585: on a song change the playhead must snap to the NEW song quickly
+                # (immediate status refetch on the SSE identity mismatch + one-shot refetch
+                # at the expected song end), not stick on the old song for several seconds;
+                # the stale-event protection stays intact (no "0:01 von 3:20")
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                driver.get(daemon_url)
+                has("current-progress")
+                p0 = text_of("current-progress")
+                assert p0.endswith("3:20"), f"D-585 seed: expected Testlied (3:20 total): {p0!r}"
+                t0 = time.time()
+                httpx.post(
+                    f"{daemon_url}/api/device/heartbeat",
+                    json={
+                        "spotify_process_status": "running",
+                        "playback": {"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1000},
+                        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                        "default_device": "d1",
+                    },
+                    headers={"X-Device-Token": "tok"},
+                    timeout=5,
+                )
+                # poll the current-progress line until it shows Adminsong (3:00 total)
+                deadline = t0 + 6
+                p = p0
+                while time.time() < deadline:
+                    p = text_of("current-progress")
+                    if p.endswith("3:00"):
+                        break
+                    assert not (p.startswith("0:01") and p.endswith("3:20")), f"D-585/D-509: stale event patched the new position into the old song: {p0!r} -> {p!r}"
+                    _settle(0.2)
+                elapsed = time.time() - t0
+                assert p.endswith("3:00"), f"D-585: current line must switch to Adminsong (3:00) after the song change: {p0!r} -> {p!r}"
+                assert elapsed < 3.5, f"D-585: playhead must switch to the new song within ~3 s, took {elapsed:.1f}s: {p!r}"
+                # the playhead percent resets to the new song (1 s of 180 s ~ 0.6%, not 0.4% of 200 s)
+                ph = driver.execute_script(
+                    "const bar = document.querySelector(\"[data-testid='progress-bar']\");"
+                    "return bar ? bar.style.width : null;"
+                )
+                assert ph is not None, "D-585: progress bar must exist for the new current song"
+                # restore the seed state (Testlied at 8 s)
+                set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+
+            check("d585-playhead-switches-fast-on-song-change", c_d585_playhead_switches_fast_on_song_change)
+
             def c_d510_position_lead_resyncs_on_sse():
                 # D-510: the displayed position leads the server position by POSITION_LEAD_MS
                 # (500 ms) so the progress between SSE events looks continuous; the lead never

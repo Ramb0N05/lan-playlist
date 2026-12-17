@@ -6,7 +6,7 @@ import { api } from "../api/client";
 import { useDebouncedValue } from "../hooks/debounce";
 import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hooks/waveforms";
 import { useStatusStream } from "../hooks/liveStream";
-import { statusRefetchInterval, usePollingQuery } from "../hooks/polling";
+import { statusRefetchInterval, usePollingQuery, useSongChangePrewarm } from "../hooks/polling";
 import { usePlayhead } from "../hooks/playhead";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -37,6 +37,9 @@ export function UserView() {
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
   // D-565: shared playhead hook (same rAF animation as PublicHome and the dialog)
   const { progressMs } = usePlayhead(status.data?.current ?? null);
+  // D-585: same early song-change prewarm as PublicHome (one-shot refetch at the expected
+  // song end + safety net) so the playhead switches without a visible pause here too
+  useSongChangePrewarm(status.data, status.refetch);
   const { exitingBar } = useQueueWipe(overview.data?.songs, status.data?.current?.song_id ?? null, progressMs);
   // D-486: on a song change (incl. "song playing" -> "no song") invalidate the shared
   // waveform queries so a finalized daemon recording shows without a reload (same prefix

@@ -5,6 +5,7 @@ import type { PublicStatus } from "../api/types";
 import { WAVEFORM_BLOCK_MS } from "./waveforms";
 import { sseFallbackActive } from "./liveStream";
 import { SEEK_JUMP_MS, SMOOTH_WINDOW_MS, smoothStepMs, clampDisplayedMs } from "../lib/progress";
+import { nextQueueSongId } from "../lib/playhead";
 
 export { SEEK_JUMP_MS, SMOOTH_WINDOW_MS, smoothStepMs, clampDisplayedMs };
 
@@ -157,6 +158,39 @@ export function useTrackProgress(track: ProgressSource | null | undefined): numb
 
 export function usePlaybackProgress(status: PublicStatus | undefined): number {
   return useTrackProgress(status?.current ?? null);
+}
+
+// D-585: early song-change detection purely from the existing status data (current + queue,
+// no extra API call per poll). While the current song plays, a one-shot status refetch is
+// scheduled at the expected song end (based on the server position, re-planned after every
+// refetch - same pattern as before, now shared by PublicHome and UserView). When the next
+// queue song is already known (cyclic, nextQueueSongId), a second safety-net refetch follows
+// shortly after the boundary, so in SSE-fallback mode (5 s idle poll) the playhead still
+// snaps to the new song within about a second instead of sticking on the old one for
+// several seconds. Combined with the immediate refetch on an SSE identity mismatch
+// (hooks/liveStream.ts) the song change is seamless; the SSE mismatch protection itself is
+// unchanged (stale events still never patch the old current object).
+export const SONG_CHANGE_SAFETY_NET_MS = 1_200;
+
+export function useSongChangePrewarm(status: PublicStatus | undefined, refetch: () => void): void {
+  const current = status?.current;
+  const queue = status?.queue;
+  useEffect(() => {
+    if (!current || !current.is_playing || current.duration_ms <= 0) return;
+    const serverPos = current.position_ms ?? current.progress_ms ?? 0;
+    const remaining = current.duration_ms - serverPos;
+    if (remaining <= 0) return;
+    const nextId = nextQueueSongId(queue ?? [], current.position);
+    const id = setTimeout(() => refetch(), Math.min(remaining, 30_000));
+    const safety = nextId
+      ? setTimeout(() => refetch(), Math.min(remaining, 30_000) + SONG_CHANGE_SAFETY_NET_MS)
+      : null;
+    return () => {
+      clearTimeout(id);
+      if (safety !== null) clearTimeout(safety);
+    };
+    // deps are the primitive values + the stable refetch fn, NOT the whole query result
+  }, [current?.position_ms, current?.progress_ms, current?.is_playing, current?.duration_ms, current?.position, queue, refetch]);
 }
 
 // D-521: shared latency note for the rAF-based smooth progress hook as well

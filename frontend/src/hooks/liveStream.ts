@@ -96,7 +96,14 @@ export function useStatusStream(enabled: boolean) {
         is_playing: d.is_playing,
         observed_at: d.observed_at,
       };
-      if (mismatch) queryClient.invalidateQueries({ queryKey: ["public-status"] });
+      if (mismatch) {
+        // D-585: song change seen via the event identity - refetch the status IMMEDIATELY
+        // (not only at the next poll tick) so the playhead snaps to the new song within one
+        // round trip; the mismatch protection above is unchanged (the old current object is
+        // never patched with the foreign position)
+        queryClient.invalidateQueries({ queryKey: ["public-status"] });
+        void queryClient.refetchQueries({ queryKey: ["public-status"] });
+      }
     });
     es.addEventListener("blocks", (ev) => {
       const d = parse(ev);

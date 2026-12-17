@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { statusRefetchInterval, usePollingQuery } from "../hooks/polling";
+import { statusRefetchInterval, usePollingQuery, useSongChangePrewarm } from "../hooks/polling";
 import { usePlayhead } from "../hooks/playhead";
 import type { PublicStats, PublicStatus } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -149,18 +149,11 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // polls only correct the base value; progressMs stays available for the time display
   const { progressMs } = usePlayhead(s?.current ?? null);
 
-  // one-shot refetch at the expected song end (or after 30 s at the latest), re-planned
-  // after each refetch; based on the server position so the rAF progress tick (block 8)
-  // does not reset the timer every frame - deps are the primitive values + the stable
-  // refetch fn, NOT the whole query result object (its identity changes per render)
-  useEffect(() => {
-    if (!s?.current || !s.current.is_playing || s.current.duration_ms <= 0) return;
-    const serverPos = s.current.position_ms ?? s.current.progress_ms ?? 0;
-    const remaining = s.current.duration_ms - serverPos;
-    if (remaining <= 0) return;
-    const id = setTimeout(() => status.refetch(), Math.min(remaining, 30_000));
-    return () => clearTimeout(id);
-  }, [s?.current?.position_ms, s?.current?.progress_ms, s?.current?.is_playing, s?.current?.duration_ms, status.refetch]);
+  // D-585: one-shot refetch at the expected song end (or after 30 s at the latest) plus a
+  // safety-net refetch right after the boundary when the next queue song is known - shared
+  // hook (also used by UserView), based on the server position so the rAF progress tick
+  // does not reset the timer every frame
+  useSongChangePrewarm(s, status.refetch);
 
   const progressPct =
     s?.current && s.current.duration_ms > 0 ? Math.min(100, (progressMs / s.current.duration_ms) * 100) : 0;
