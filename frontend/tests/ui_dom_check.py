@@ -6,7 +6,9 @@ screenshot. No Spotify API is called (backend runs without tokens; all Spotify
 paths are unused in these checks).
 
 Run: python frontend/tests/ui_dom_check.py
-Env:  BACKEND_URL (default http://127.0.0.1:8123), SHOTS_DIR (default ./shots)
+Env:  BACKEND_URL (default http://127.0.0.1:8123), SHOTS_DIR (default ./shots),
+      UI_DOM_SHARD=i/n (default 0/1 = all checks; runs only every n-th check, e.g. 0/2 + 1/2
+      for two thematic shards - local speed-up, CI always runs the full suite)
 """
 
 from __future__ import annotations
