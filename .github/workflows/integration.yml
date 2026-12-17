@@ -9,26 +9,45 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   reset-time-integration:
     name: Reset-time integration (real open-meteo + JPL ephemeris)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # only reset-time files in the backend (or this workflow itself) trigger the job
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            reset_time:
+              - 'backend/app/services/reset_time.py'
+              - 'backend/app/timeutil.py'
+              - 'backend/tests/test_reset_time.py'
+              - 'backend/tests/test_reset_time_integration.py'
+              - '.github/workflows/integration.yml'
       - uses: actions/setup-python@v5
+        if: steps.filter.outputs.reset_time == 'true'
         with:
           python-version: "3.12"
       - name: Cache de421.bsp across runs
+        if: steps.filter.outputs.reset_time == 'true'
         uses: actions/cache@v4
         with:
           path: /tmp/reset-integration-data
           key: de421-bsp-${{ runner.os }}
           restore-keys: de421-bsp-
       - name: Install backend test deps
+        if: steps.filter.outputs.reset_time == 'true'
         working-directory: backend
         run: |
           pip install --root-user-action=ignore -e ".[test]"
       - name: Run reset-time integration tests (real network, retried)
+        if: steps.filter.outputs.reset_time == 'true'
         working-directory: backend
         env:
           RESET_TIME_INTEGRATION: "1"

@@ -16,14 +16,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # paths-filter per job: backend tests only run for backend/** or pytest.ini changes
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'pytest.ini'
       - uses: actions/setup-python@v5
+        if: steps.filter.outputs.backend == 'true'
         with:
           python-version: "3.12"
       - name: Install backend test deps
+        if: steps.filter.outputs.backend == 'true'
         working-directory: backend
         run: |
           pip install --root-user-action=ignore -e ".[test]"
       - name: Run backend tests (no real Spotify API calls)
+        if: steps.filter.outputs.backend == 'true'
         working-directory: backend
         env:
           ADMIN_USERNAME: admin
@@ -36,36 +47,59 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # daemon tests run only once, on ubuntu; the windows-only subset (test names with
+      # "windows": pycaw/SendInput/SMTC paths) runs in windows.yml instead
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            daemon:
+              - 'daemon/**'
+              - 'pytest.ini'
       - uses: actions/setup-python@v5
+        if: steps.filter.outputs.daemon == 'true'
         with:
           python-version: "3.12"
       - name: Install daemon test deps
+        if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon
         run: |
           pip install --root-user-action=ignore -e ".[test]"
       - name: Syntax-check installer
+        if: steps.filter.outputs.daemon == 'true'
         run: bash -n daemon/install.sh
-      - name: Run daemon tests (psutil/pactl/MPRIS mocked, installer stub-based)
+      - name: Run daemon tests (psutil/pactl/MPRIS mocked, installer stub-based; windows-only tests excluded)
+        if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -k "not windows"
 
   frontend-build:
     name: Frontend build (vite build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            frontend:
+              - 'frontend/**'
       - uses: actions/setup-node@v4
+        if: steps.filter.outputs.frontend == 'true'
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend deps
+        if: steps.filter.outputs.frontend == 'true'
         working-directory: frontend
         run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
       - name: Build frontend (NFR-014)
+        if: steps.filter.outputs.frontend == 'true'
         working-directory: frontend
         run: npm run build
       - uses: actions/upload-artifact@v4
+        if: steps.filter.outputs.frontend == 'true'
         with:
           name: frontend-dist
           path: frontend/dist
@@ -76,16 +110,18 @@ jobs:
     needs: frontend-build
     steps:
       - uses: actions/checkout@v4
-      # DOM checks only need to run when the frontend, the backend or pytest.ini change;
-      # backend/daemon unit tests above keep running on every push
+      # DOM checks run only for frontend/** or pytest.ini, plus backend changes that touch
+      # the public API surface ui_dom_check.py consumes (routes/public.py, schemas.py);
+      # daemon/** never triggers them
       - uses: dorny/paths-filter@v3
         id: filter
         with:
           filters: |
             dom_checks:
               - 'frontend/**'
-              - 'backend/**'
               - 'pytest.ini'
+              - 'backend/app/routes/public.py'
+              - 'backend/app/schemas.py'
       - uses: actions/setup-python@v5
         if: steps.filter.outputs.dom_checks == 'true'
         with:

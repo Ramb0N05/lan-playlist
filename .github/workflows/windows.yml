@@ -6,29 +6,47 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: windows-daemon-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   daemon-windows-paths-and-exe:
     name: Daemon Windows paths (pycaw/SendInput/SMTC mocked) + PyInstaller exe build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # only daemon/** changes trigger this workflow; the platform-independent daemon
+      # tests run once on ubuntu in ci.yml (-k "not windows" there, -k "windows" here)
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            daemon:
+              - 'daemon/**'
       - uses: actions/setup-python@v5
+        if: steps.filter.outputs.daemon == 'true'
         with:
           python-version: "3.12"
       - name: Install daemon deps incl. Windows extras and PyInstaller
+        if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon
         run: |
           python -m pip install --root-user-action=ignore -e ".[test,windows,dev]"
-      - name: Run daemon tests on Windows (platform modules mocked, ANF-100..105)
+      - name: Run daemon Windows-path tests (pycaw/SendInput/SMTC, ANF-100..105)
+        if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -k "windows"
       - name: Build PyInstaller onefile exe (ANF-100)
+        if: steps.filter.outputs.daemon == 'true'
         working-directory: daemon
         run: pyinstaller daemon.spec --noconfirm --distpath dist
       - name: Verify exe artifact exists
+        if: steps.filter.outputs.daemon == 'true'
         run: |
           Test-Path dist/lan-playlist-daemon.exe
       - uses: actions/upload-artifact@v4
+        if: steps.filter.outputs.daemon == 'true'
         with:
           name: lan-playlist-daemon-exe
           path: daemon/dist/lan-playlist-daemon.exe
