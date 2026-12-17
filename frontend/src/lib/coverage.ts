@@ -1,8 +1,12 @@
-// D-575: coverage of a waveform recording - pure logic, node-testable like lib/progress.ts.
-// Coverage = present blocks / expected blocks in percent (0..100). The expected block count
-// is the 100 ms raster of the song: ceil(duration_ms / 100) (= CardWaveform.totalBlocks);
-// present = number of non-null values (or the live waveform_blocks_collected of the current
-// song). 100 only when present >= expected, so 99.x% still displays as 99.
+// D-575/D-579: coverage of a waveform recording - pure logic, node-testable like
+// lib/progress.ts. Coverage = present blocks / expected blocks in percent (0..100). The
+// expected block count is the 100 ms raster of the song: ceil(duration_ms / 100)
+// (= CardWaveform.totalBlocks); present = number of non-null values of the EFFECTIVELY
+// STORED wave. D-579: present is always counted from the wave values (the live override
+// current.waveform_live for the current song, the stored wave otherwise) - never from the
+// play frontier waveform_blocks_collected, which restarts at 0 with every play and drops when
+// the session ends; the frontier stays reserved for the waveform floor (waveformFloorMs,
+// D-498/D-503/D-525). 100 only when present >= expected, so 99.x% still displays as 99.
 
 export const COVERAGE_BLOCK_MS = 100;
 
@@ -28,10 +32,11 @@ export function coveragePercent(presentBlocks: number, expectedBlocks: number): 
   return Math.floor((present / expectedBlocks) * 100);
 }
 
-// D-575: per-card coverage computation shared by PublicHome, UserView and
+// D-575/D-579: per-card coverage computation shared by PublicHome, UserView and
 // SongDetailDialog. expected = wf.totalBlocks (daemon raster) or the fallback
-// expectedBlockCount(duration_ms); present = the live waveform_blocks_collected of the
-// current song when available, else the non-null values of the wave; done = 100% or a
+// expectedBlockCount(duration_ms); present = the non-null values of the effectively stored
+// wave (values already carries the live override current.waveform_live for the current
+// song - D-579: never the play frontier waveform_blocks_collected); done = 100% or a
 // completed recording (completes map); pulsing = the current song records in an active
 // mode and is not done
 export interface CardCoverageInput {
@@ -39,7 +44,6 @@ export interface CardCoverageInput {
   durationMs: number;
   values?: readonly (unknown | null)[] | null;
   isCurrent: boolean;
-  liveCollected?: number | null; // waveform_blocks_collected of the current song
   complete?: boolean; // completes[track] fallback
   recordMode?: string | null; // waveform_record_mode of the current song
 }
@@ -52,7 +56,10 @@ export interface CardCoverage {
 
 export function cardCoverage(input: CardCoverageInput): CardCoverage {
   const expected = input.totalBlocks ?? expectedBlockCount(input.durationMs);
-  const present = input.isCurrent && input.liveCollected != null ? input.liveCollected : countPresentBlocks(input.values);
+  // D-579: present is always counted from the effectively stored wave (input.values) - for
+  // the current song that is the live override (current.waveform_live), for all others
+  // the stored wave; the play frontier (waveform_blocks_collected) is NOT used here
+  const present = countPresentBlocks(input.values);
   const coverage = coveragePercent(present, expected);
   const done = coverage >= 100 || input.complete === true;
   const pulsing =

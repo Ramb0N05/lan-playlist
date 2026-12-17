@@ -1,7 +1,9 @@
-// D-575: unit check of the coverage logic (frontend/src/lib/coverage.ts) - run with plain
-// Node (type stripping), wired into ui_dom_check.py so it runs in the ui-tests CI job.
-// Covers: expected block raster ceil(duration_ms/100) (min 1), present = non-null count,
-// coverage 0..100 with 100 only at present >= expected (99.9% still shows 99), clamps.
+// D-575/D-579: unit check of the coverage logic (frontend/src/lib/coverage.ts) - run with
+// plain Node (type stripping), wired into ui_dom_check.py so it runs in the ui-tests CI job.
+// Covers: expected block raster ceil(duration_ms/100) (min 1), present = non-null count of
+// the effectively stored wave, coverage 0..100 with 100 only at present >= expected (99.9%
+// still shows 99), clamps. D-579: cardCoverage counts stable across plays (no restart at 0
+// per play, no drop after a near-100% play) - the play frontier is not an input.
 import { expectedBlockCount, countPresentBlocks, coveragePercent, cardCoverage, COVERAGE_BLOCK_MS } from "../src/lib/coverage.ts";
 
 let failures = 0;
@@ -43,8 +45,9 @@ eq(coveragePercent(-1, 100), 0, "negative present clamped to 0");
 // end-to-end shape: 300 of 600 blocks present on a 60 s song -> 50
 eq(coveragePercent(countPresentBlocks(new Array(600).fill(null).map((v, i) => (i < 300 ? [1, 1] : v))), expectedBlockCount(60000)), 50, "300/600 blocks of 60 s -> 50");
 
-// D-575 card computation (cardCoverage) - shared by PublicHome, UserView, SongDetailDialog
+// D-575/D-579 card computation (cardCoverage) - shared by PublicHome, UserView, SongDetailDialog
 const wave300of600 = new Array(600).fill(null).map((v, i) => (i < 300 ? [1, 1] : v));
+const wave1990of2000 = new Array(2000).fill(null).map((v, i) => (i < 1990 ? [1, 1] : v));
 
 // values fallback: not current -> present = non-null values; 300/600 -> 50, not done
 eq(
@@ -60,24 +63,42 @@ eq(
   "card: totalBlocks null -> expectedBlockCount(durationMs)",
 );
 
-// live override: current song with waveform_blocks_collected wins over the wave values
-// (130/2000 = 6), pulsing in record mode initial, not done
+// D-579: present is ALWAYS counted from the effectively stored wave (values) - the play
+// frontier (waveform_blocks_collected) is never an input. A current song with 1990/2000
+// stored blocks shows 99 while recording (values carry the live override), not the
+// frontier of the current play
 eq(
-  cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: wave300of600, isCurrent: true, liveCollected: 130, recordMode: "initial" }),
-  { coverage: 6, done: false, pulsing: true },
-  "card: live override 130/2000 -> 6, pulsing in initial",
+  cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: wave1990of2000, isCurrent: true, recordMode: "full_revalidation" }),
+  { coverage: 99, done: false, pulsing: true },
+  "D-579 card: current song 1990/2000 stored -> 99 (not the play frontier), pulsing in full_revalidation",
 );
 
-// live override not used for non-current songs (liveCollected ignored)
+// D-579: the count is stable across plays - the SAME stored wave after the play ended
+// (session gone, song no longer current) still shows 99, no drop back to a low value
 eq(
-  cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: wave300of600, isCurrent: false, liveCollected: 130 }).coverage,
-  15,
-  "card: liveCollected ignored when not current (300/2000 -> 15)",
+  cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: wave1990of2000, isCurrent: false, recordMode: null }),
+  { coverage: 99, done: false, pulsing: false },
+  "D-579 card: after play end the same stored wave still shows 99 (no drop)",
+);
+
+// D-579: no restart at 0 per play - a fresh play of an already 99%-stored song counts the
+// stored blocks, not the new play's frontier (values are the effective stored wave)
+eq(
+  cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: wave1990of2000, isCurrent: true, recordMode: "initial" }).coverage,
+  99,
+  "D-579 card: new play of a 99%-stored song does not restart at 0",
+);
+
+// a current song with a still-empty wave (fresh recording, nothing stored yet) -> 0
+eq(
+  cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: null, isCurrent: true, recordMode: "initial" }),
+  { coverage: 0, done: false, pulsing: true },
+  "D-579 card: current song without stored blocks yet -> 0, pulsing in initial",
 );
 
 // completes fallback: coverage < 100 but completes[track] -> done, no pulse even in initial mode
 eq(
-  cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isCurrent: true, liveCollected: 300, complete: true, recordMode: "initial" }),
+  cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isCurrent: true, complete: true, recordMode: "initial" }),
   { coverage: 50, done: true, pulsing: false },
   "card: completes fallback -> done, no pulse",
 );

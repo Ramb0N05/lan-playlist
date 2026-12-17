@@ -310,13 +310,14 @@ export function UserView() {
                     ? (status.data.current.waveform_energy ?? null)
                     : (waveforms.data?.energies?.[s.spotify_track_id] ?? null)
                   : null;
-              // D-575: per-card coverage (lib/coverage.ts cardCoverage) - replaces D-536 marker
+              // D-575/D-579: per-card coverage (lib/coverage.ts cardCoverage) - present
+              // counted from the effectively stored wave (wf.values), not the play frontier;
+              // replaces the D-536 marker
               const cov = cardCoverage({
                 totalBlocks: wf?.totalBlocks,
                 durationMs: s.duration_ms,
                 values: wf?.values ?? null,
                 isCurrent,
-                liveCollected: isCurrent ? (status.data?.current?.waveform_blocks_collected ?? null) : null,
                 complete: waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false,
                 recordMode: isCurrent ? (status.data?.current?.waveform_record_mode ?? null) : null,
               });

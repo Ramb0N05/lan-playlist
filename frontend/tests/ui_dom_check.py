@@ -5229,7 +5229,8 @@ def main() -> int:
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 driver.set_window_size(1280, 2000)
                 # current song t1 in active recording mode (growing, plays=0 -> initial):
-                # deliver 130 blocks -> live coverage 130/2000 = 6, pulsing red shadow
+                # 130 stored blocks (D-579: counted from the stored wave, not the play
+                # frontier) -> coverage 130/2000 = 6, pulsing red shadow
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000, plays=0, pending=0)
                 _force_t1_session()
                 httpx.post(
@@ -5266,9 +5267,9 @@ def main() -> int:
             check("d575-coverage-circle-dialog", c_d575_coverage_circle_dialog)
 
             def c_d575_coverage_circle_cards():
-                # D-575: coverage circle on the queue cards of PublicHome (desktop visible,
+                # D-575/D-579: coverage circle on the queue cards of PublicHome (desktop visible,
                 # mobile hidden via hidden md:flex) and on the UserView cards; state after
-                # d575: t1 growing live 130/2000 -> 6 pulsing, t2 complete -> check mark,
+                # d575: t1 growing, 130/2000 stored blocks -> 6 pulsing, t2 complete -> check mark,
                 # t3 complete 600/600 -> check mark
                 driver.get(daemon_url)
                 has("nav-logo")
@@ -5457,6 +5458,84 @@ def main() -> int:
                 set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
 
             check("d578-feature-legend-under-waveform", c_d578_feature_legend_under_waveform)
+
+            def c_d579_coverage_counts_stored_wave_not_frontier():
+                # D-579: the coverage circle shows stored/expected blocks of the
+                # EFFECTIVELY STORED wave, never the play frontier waveform_blocks_collected.
+                # Scenario: t1 has 1990/2000 blocks STORED (from earlier plays, row growing,
+                # plays=1 -> mode full_revalidation); the current play delivered only
+                # frontier 130. The card and the dialog must show 99 (1990/2000), NOT 6
+                # (130/2000 frontier), and pulse (full_revalidation). After the play ends
+                # (track change -> row finalized partial) the card still shows 99 - no drop.
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(1990)}, "growing", 200000, bpm=120.0, plays=1, pending=0)
+                _force_t1_session()  # session mode from the row: plays=1 -> full_revalidation
+                httpx.post(
+                    f"{daemon_url}/api/device/heartbeat",
+                    json={
+                        "spotify_process_status": "running",
+                        "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 13000},
+                        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                        "default_device": "d1",
+                        "waveform_samples": [[i, [0.3, 0.3]] for i in range(130)],  # frontier of THIS play = 130
+                    },
+                    headers={"X-Device-Token": "tok"},
+                    timeout=5,
+                )
+                try:
+                    driver.get(daemon_url)
+                    has("nav-logo")
+                    if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                        driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                        _settle(0.25)
+                    driver.set_window_size(1280, 2000)
+                    # frontier sanity: the status still carries the play frontier 130 (D-503, unchanged)
+                    frontier = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_blocks_collected"]
+                    assert frontier == 130, f"D-579: play frontier stays 130 (waveform floor semantics unchanged): {frontier}"
+                    cov1 = has("queue-item-1-waveform-coverage")
+                    assert cov1.text.strip() == "99", f"D-579: 1990/2000 stored blocks -> 99 on the card (not frontier 130 -> 6): {cov1.text!r}"
+                    assert "coverage-pulse" in (cov1.get_attribute("class") or ""), "D-579: pulsing in full_revalidation"
+                    assert "bg-emerald-600" not in (cov1.get_attribute("class") or ""), "D-579: 99% -> not emerald"
+                    # dialog of the current song shows the same stored-based 99
+                    has("cover-1").click()
+                    has("song-detail-dialog")
+                    _settle(0.8)
+                    covd = has("song-detail-waveform-coverage")
+                    assert covd.text.strip() == "99", f"D-579: dialog shows 99 (stored), not the frontier: {covd.text!r}"
+                    assert "coverage-pulse" in (covd.get_attribute("class") or ""), "D-579: dialog pulses in full_revalidation"
+                    driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                    _settle(0.5)
+                    # play ends: track change to Adminsong (t2) -> t1 row finalized "partial"
+                    set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 5000})
+                    httpx.post(
+                        f"{daemon_url}/api/device/heartbeat",
+                        json={
+                            "spotify_process_status": "running",
+                            "playback": {"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 5000},
+                            "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+                            "default_device": "d1",
+                        },
+                        headers={"X-Device-Token": "tok"},
+                        timeout=5,
+                    )
+                    driver.get(daemon_url)
+                    has("nav-logo")
+                    if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                        driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                    deadline = time.time() + 8
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                        _settle(0.25)
+                    cov1b = has("queue-item-1-waveform-coverage")
+                    assert cov1b.text.strip() == "99", f"D-579: after play end the card still shows 99 (no drop): {cov1b.text!r}"
+                    assert "coverage-pulse" not in (cov1b.get_attribute("class") or ""), "D-579: no pulse after play end (not current anymore)"
+                finally:
+                    # restore the seeded states for later checks
+                    set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                    _force_t1_session()
+                    driver.set_window_size(1280, 2000)
+
+            check("d579-coverage-counts-stored-wave-not-frontier", c_d579_coverage_counts_stored_wave_not_frontier)
 
             def _badge_geo(driver, row_testid):
                 return driver.execute_script(

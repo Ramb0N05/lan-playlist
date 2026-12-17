@@ -423,13 +423,13 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     ? (s.current.waveform_energy ?? null)
                     : (waveforms.data?.energies?.[q.spotify_track_id] ?? null)
                   : null;
-              // D-575: per-card coverage (lib/coverage.ts cardCoverage)
+              // D-575/D-579: per-card coverage (lib/coverage.ts cardCoverage) - present
+              // counted from the effectively stored wave (wf.values), not the play frontier
               const cov = cardCoverage({
                 totalBlocks: wf?.totalBlocks,
                 durationMs: q.duration_ms,
                 values: wf?.values ?? null,
                 isCurrent,
-                liveCollected: isCurrent ? (s?.current?.waveform_blocks_collected ?? null) : null,
                 complete: waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false,
                 recordMode: isCurrent ? (s?.current?.waveform_record_mode ?? null) : null,
               });
@@ -447,9 +447,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   waveformLive={isCurrent && liveTrackId === q.spotify_track_id}
                   waveformBpm={wfBpm}
                   waveformKey={wfKey}
-                  // D-575: coverage circle per card (replaces the D-536 complete marker) -
-                  // live waveform_blocks_collected for the current song, else the non-null
-                  // wave values; completes map as the done fallback; pulse while recording
+                  // D-575/D-579: coverage circle per card (replaces the D-536 complete
+                  // marker) - stored/expected blocks from the effectively stored wave;
+                  // completes map as the done fallback; pulse while recording
                   waveformCoverage={cov.coverage}
                   waveformCoverageDone={cov.done}
                   waveformCoveragePulsing={cov.pulsing}

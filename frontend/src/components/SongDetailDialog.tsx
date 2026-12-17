@@ -98,14 +98,15 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   // D-536: complete flag (coverage == 1.0, daemon mode only) - drives the emerald coverage
   // circle (D-575); a running recording is not complete
   const wfComplete = waveformMode === "daemon" ? (waveforms.data?.completes?.[song.spotify_track_id ?? ""] ?? false) : false;
-  // D-575: coverage circle values via the shared lib/coverage.ts cardCoverage helper -
-  // live waveform_blocks_collected of the current song, else the non-null wave values
+  // D-575/D-579: coverage circle values via the shared lib/coverage.ts cardCoverage
+  // helper - present is counted from the effectively stored wave (wf.values carries the
+  // live override current.waveform_live for the current song), never from the play
+  // frontier waveform_blocks_collected
   const { coverage, done: coverageDone, pulsing: coveragePulsing } = cardCoverage({
     totalBlocks: wf?.totalBlocks,
     durationMs: song.duration_ms,
     values: wf?.values ?? null,
     isCurrent,
-    liveCollected: isCurrent ? (statusData?.current?.waveform_blocks_collected ?? null) : null,
     complete: wfComplete,
     recordMode: isCurrent ? (statusData?.current?.waveform_record_mode ?? null) : null,
   });
