@@ -70,7 +70,7 @@ jobs:
           end=$(date +%s)
           start="$TIMING_STARTED"
           dur=$((end - start))
-          conc="failure"; [ "${{ success() }}" = "true" ] && conc="success"
+          conc="${{ job.status }}"
           started_iso=$(date -u -d "@$start" +%Y-%m-%dT%H:%M:%SZ)
           finished_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           line=$(printf '{"workflow":"%s","job":"%s","conclusion":"%s","duration_sec":%d,"started_at":"%s","finished_at":"%s"}' "$TIMING_WF" "$TIMING_JOB" "$conc" "$dur" "$started_iso" "$finished_iso")
