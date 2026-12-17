@@ -161,10 +161,16 @@ ZAAG_FM_WOBBLE_MIN = 20.0  # D-586: was 8.0 - std (bins) of the dominant zaag-ba
 ZAAG_MICROWAVE_SUSTAIN_MIN = 0.50  # D-586: sustained pure-tone wobble (synthetic FM sine), blocks click trains
 ZAAG_MICROWAVE_STAT_MIN = 0.93  # D-586: microwave branch: highly stationary band (real MICROWAVE q05 0.94, BFG max 0.93)
 ZAAG_MICROWAVE_PEAK_MIN = 8.0  # D-586: microwave branch: peaky mean band spectrum (MICROWAVE q05 18.4, BFG max 7.9)
-TRIPLET_BPM_MIN = 120.0  # D-569: triplet scan range (tekk rates)
-TRIPLET_BPM_MAX = 190.0
-TRIPLET_AC_MIN = 0.40  # D-569: autocorr strength at the fundamental lag
-TRIPLET_RATIO_MIN = 0.50  # D-569: ac(L/3) / ac(L) - 3er-Gruppen on the beat period
+TRIPLET_BPM_MIN = 120.0  # D-587 (aendert D-569): gate on the DETECTED bpm (tekk rates 120..190,
+TRIPLET_BPM_MAX = 190.0  # bpm_tendency-aware - the lag is taken from the detected bpm, not from an
+# independent scan argmax, so a wrong double/half-time reading cannot create phantom third-lags)
+TRIPLET_AC_MIN = 0.45  # D-587 (was 0.40): autocorr strength at the detected beat lag L (corpus: pos q25 0.38 / neg q95 0.72 overlap, 0.45 sits in the gap with margin)
+TRIPLET_AC3_MIN = 0.15  # D-587 (ersetzt TRIPLET_RATIO_MIN=0.50): autocorr at the best third-lag
+# (max of ac(L/3), ac(2L/3)), ABSOLUTE - a real 3er grid excites both third-lags (Homicide/TOZA
+# corpus med 0.23/0.22) while noise/metal chug reaches high ac3 only at low ac1 (ratio unstable)
+TRIPLET_HALF_MAX = 0.10  # D-587: ac(L/2) must stay low - a true 3-per-beat grid has no strong
+# half-lag; straight 8th-note patterns (most 4/4-kick negatives, Drilla Killa's labeled sections)
+# show ac(L/2) >= 0.2 and are rejected by this generic guard
 REVERSE_BASS_OFFBEAT_MIN = 1.10  # D-569: offbeat bass energy / mean bass energy
 REVERSE_BASS_SHARE_MIN = 0.05  # D-569: bass-band share of the total energy (a real bass line)
 REVERSE_BASS_BPM_MIN = 140.0  # D-569: characteristic range 150-160 BPM
@@ -392,8 +398,11 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
       to the beat period (60/bpm) incl. the detrended fast envelope (z_am_fast), and a
       sustained (non-impulsive) band envelope; the microwave variant shows FM wobble of
       the dominant 1-4 kHz bin (sustained pure-tone wobble or stationary peaky stack).
-    - triplet_kick: the onset envelope's autocorrelation at a THIRD of the fundamental
-      beat lag reaches TRIPLET_RATIO_MIN of the lag strength (3er-Gruppen).
+    - triplet_kick (D-587, kalibriert am 16-Song-Korpus): at the beat lag L = 60/bpm of the
+      DETECTED bpm (evaluated only for bpm in TRIPLET_BPM_MIN..MAX) the onset autocorrelation
+      reaches TRIPLET_AC_MIN, the best third-lag max(ac(L/3), ac(2L/3)) reaches
+      TRIPLET_AC3_MIN, and the half-lag ac(L/2) stays below TRIPLET_HALF_MAX (3er-Gruppen
+      without a competing 8th-note grid).
     - reverse_bass: bass-band energy concentrated OFF the beat (offbeat bass) at
       140-170 BPM with a real kick pulse.
     - metal_wall: sustained noise-like (distorted) wall spectrum WITHOUT a kick-locked
@@ -471,20 +480,26 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
     )
     if z_classic or z_microwave:
         flags.append(FEATURE_FLAG_ZAAG)
-    # --- triplet_kick: 3er-Gruppen on the beat period (scan the fundamental lag 120..190 BPM) ---
-    if env.size >= 16:
+    # --- triplet_kick: 3er-Gruppen on the beat period ---
+    # D-587 (aendert D-569, kalibriert am 16-Song-Korpus): the beat lag L is derived from the
+    # DETECTED bpm (only evaluated when it lies in the tekk range TRIPLET_BPM_MIN..MAX), not
+    # from an independent 0.5-BPM scan argmax - the scan argmax could lock onto a lag unrelated
+    # to the detected tempo (e.g. 200 BPM double-time songs locking at 132 BPM) and produce
+    # phantom ac(L/3). Decision: real beat pulse (ac(L) >= TRIPLET_AC_MIN), strong third-lag
+    # (max(ac(L/3), ac(2L/3)) >= TRIPLET_AC3_MIN) and NO strong half-lag (ac(L/2) <=
+    # TRIPLET_HALF_MAX, rejects straight 8th-note grids).
+    if bpm is not None and TRIPLET_BPM_MIN <= bpm <= TRIPLET_BPM_MAX and env.size >= 16:
         ac = _autocorr(env)
         if ac is not None:
-            lags = [60.0 / b * fs for b in np.arange(TRIPLET_BPM_MIN, TRIPLET_BPM_MAX + 0.5, 0.5)]
-            vals = [_interp_ac(ac, l) for l in lags]
-            li = max(range(len(lags)), key=lambda k: vals[k])
-            ac1 = vals[li]
-            ac3 = _interp_ac(ac, lags[li] / 3.0)
+            lag = 60.0 / bpm * fs
+            ac1 = _interp_ac(ac, lag)
+            ac3 = max(_interp_ac(ac, lag / 3.0), _interp_ac(ac, 2.0 * lag / 3.0))
+            ac_half = _interp_ac(ac, lag / 2.0)
             metrics["triplet_ac1"] = ac1
             metrics["triplet_ac3"] = ac3
             metrics["triplet_ratio"] = ac3 / max(ac1, 1e-9)
-            metrics["triplet_scan_bpm"] = float(TRIPLET_BPM_MIN + 0.5 * li)  # argmax of the 120..190 BPM scan grid
-            if ac1 >= TRIPLET_AC_MIN and ac3 >= TRIPLET_RATIO_MIN * max(ac1, 1e-9):
+            metrics["triplet_scan_bpm"] = float(bpm)  # D-587: bpm of the lag actually used
+            if ac1 >= TRIPLET_AC_MIN and ac3 >= TRIPLET_AC3_MIN and ac_half <= TRIPLET_HALF_MAX:
                 flags.append(FEATURE_FLAG_TRIPLET_KICK)
     # --- reverse_bass: offbeat bass impulses at 140..170 BPM with a kick pulse ---
     bass_share = float(bass_band.sum() / (power.sum() + 1e-12))

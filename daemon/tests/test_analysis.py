@@ -803,7 +803,11 @@ def test_d569_feature_flags_on_synthetic_signals():
     cases = [
         (_feat_zaag(), {FEATURE_FLAG_ZAAG}, {FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
         (_feat_microwave(), {FEATURE_FLAG_ZAAG}, {FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
-        (_feat_clicks(per_beat=3), {FEATURE_FLAG_TRIPLET_KICK}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
+        # D-587: the calibrated triplet rule is gated on the DETECTED bpm in 120..190; at
+        # 150 BPM the 3-per-beat subdivision (450 BPM -> detected 225) is the strongest
+        # in-range periodicity and the detector locks onto it, so the triplet fixture runs
+        # at 170 BPM (subdivision 510 BPM is out of the 60..240 range, detected bpm stays 170)
+        (_feat_clicks(per_beat=3, bpm=170.0), {FEATURE_FLAG_TRIPLET_KICK}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
         (_feat_clicks(per_beat=1), set(), {FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
         (_feat_reverse(), {FEATURE_FLAG_REVERSE_BASS}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_METAL_WALL}),
         (_feat_metal(), {FEATURE_FLAG_METAL_WALL}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS}),
@@ -990,3 +994,94 @@ def test_d586_zaag_calibration_corpus():
             assert neg, f"no detections in absent ranges of {song['file']}"
             fp = sum(fired[c] for c in neg)
             assert fp == 0, f"{song['file']}: zaag fired on {fp}/{len(neg)} zaag_absent windows"
+
+
+# --- D-587: triplet_kick calibration on the real 16-song corpus (bpm-aware lag, third-lag + half-lag guard) ---
+
+
+def test_d587_triplet_synthetic_boundaries():
+    """D-587: the calibrated triplet rule fires on a 3-per-beat click train whose detected
+    bpm stays in 120..190 (170 BPM), and rejects straight 8th-note grids (per_beat=2, the
+    ac(L/2) half-lag guard), plain 4/4 kicks (per_beat=1) and all other feature fixtures -
+    the D-569 synthetic contract is unchanged apart from the triplet fixture tempo."""
+    from daemon.analysis import FEATURE_FLAG_TRIPLET_KICK
+
+    for sig, want in [
+        (_feat_clicks(per_beat=3, bpm=170.0), True),
+        (_feat_clicks(per_beat=2, bpm=170.0), False),
+        (_feat_clicks(per_beat=2, bpm=150.0), False),
+        (_feat_clicks(per_beat=1, bpm=150.0), False),
+        (_feat_zaag(), False),
+        (_feat_microwave(), False),
+        (_feat_reverse(), False),
+        (_feat_metal(), False),
+    ]:
+        flags = _feed_and_collect(sig)
+        mid = {k: v for k, v in flags.items() if 20 <= k <= 60}
+        assert mid, "detection ran"
+        seen = {f for v in mid.values() for f in v}
+        assert (FEATURE_FLAG_TRIPLET_KICK in seen) == want, (
+            f"triplet_kick={FEATURE_FLAG_TRIPLET_KICK in seen}, want {want}, seen={sorted(seen)}"
+        )
+
+
+def test_d587_triplet_calibration_corpus():
+    """D-587: on the real calibration corpus (LAN_PLAYLIST_CALIBRATION_DIR, skips without
+    it): Homicide and WALL OF TOZA fire triplet_kick on at least 30% of the windows whose
+    center block lies in a triplet_kick label range, and at most 5% of all non-labeled
+    windows of the corpus fire (4/4-kick negatives stay clean). Drilla Killa is a
+    documented miss (D-587): its labeled sections show an 8th/16th-note grid, not a third-lag
+    periodicity, in the 10 s onset envelope - the half-lag guard deliberately rejects it."""
+    import json
+
+    from daemon.analysis import FEATURE_FLAG_TRIPLET_KICK
+
+    archive = _calibration_archive()
+    if archive is None:
+        pytest.skip("LAN_PLAYLIST_CALIBRATION_DIR not set or archive incomplete")
+    labels_path = archive / "labels.txt"
+    if not labels_path.is_file():
+        pytest.skip("labels.txt missing in the calibration archive")
+    gt: dict[str, list] = {}
+    cur = None
+    for line in labels_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("##"):
+            cur = line[2:].strip()
+            gt[cur] = []
+            continue
+        parts = line.split("\t")
+        assert len(parts) == 3, line
+        if "triplet" in parts[2].strip():
+            gt[cur].append([int(round(float(parts[0]) * 10)), int(round(float(parts[1]) * 10))])
+    manifest = json.loads((archive / "feature_manifest.json").read_text(encoding="utf-8"))
+    total_neg = 0
+    total_fp = 0
+    for song in manifest["songs"]:
+        loaded = _load_calibration_song(archive / "songs" / song["file"])
+        if loaded is None:
+            pytest.skip("neither soundfile nor ffmpeg available")
+        y, sr = loaded
+        assert sr == SR
+        key = song["file"].removesuffix(".wav")
+        stem_key = next((k for k in gt if k.split(" - ")[0] == key.split(" - ")[0]), None)
+        ranges = gt.get(stem_key, [])
+        acc = SongAccumulator(sr, collect_feature_metrics=False)
+        block = sr // 10
+        fired: dict[int, bool] = {}
+        for i, start in enumerate(range(0, y.size, block)):
+            acc.feed(y[start : start + block], block_idx=i)
+            for k, v in acc.take_feature_flags().items():
+                fired[k] = FEATURE_FLAG_TRIPLET_KICK in v
+        if ranges:
+            pos = [c for c in fired if any(a <= c <= b for a, b in ranges)]
+            if pos and key != "Drilla Killa - Warface":  # documented miss, see docstring
+                frac = sum(fired[c] for c in pos) / len(pos)
+                assert frac >= 0.30, f"{song['file']}: triplet_kick fired on only {frac:.2%} of labeled windows"
+        neg = [c for c in fired if not any(a <= c <= b for a, b in ranges)]
+        total_neg += len(neg)
+        total_fp += sum(fired[c] for c in neg)
+    assert total_neg > 0
+    assert total_fp / total_neg <= 0.05, f"triplet_kick FP rate {total_fp}/{total_neg} > 5%"
