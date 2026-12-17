@@ -43,3 +43,6 @@ Thumbs.db
 
 # D-526/D-528 reference audio fixtures (copyrighted, downloaded for local/CI validation only - never committed)
 daemon/tests/fixtures/audio/
+
+# D-582: local calibration dataset cache (downloaded archives, extracted audio - never committed; committed harnesses process audio in-memory only)
+calibration_cache/

@@ -45,3 +45,16 @@ python daemon/tools/check_wav_format.py --archive-dir /tmp/calibration
 
 Every `songs/*.wav` must be 44100 Hz / 16-bit PCM / stereo (D-484); one line per file
 (`ok ...` / `ERROR ...: reason`), exit code 1 on any mismatch.
+
+## calibrate_datasets.py (D-582) — four-corpus key/BPM validation
+
+Scans the external datasets (GiantSteps+ Zenodo DOI 10.5281/zenodo.1095691 CC BY-SA 4.0;
+GTZAN with Li & Chan keys + Lerch tempo; Extended Ballroom Marchand & Peeters ISMIR 2016;
+plus the own calibration archive) through the production `SongAccumulator` (100 ms blocks,
+10 s ring window, live estimate every 500 ms) and writes ONLY metric reports (JSONL) —
+never audio/PCM files: archive members are read via `zipfile`/`tarfile` into `BytesIO`
+and decoded with an ffmpeg pipe (soundfile fallback), all in memory. The download cache
+(`calibration_cache/`, gitignored) may hold the raw archives; `--cache-dir` reads them
+read-only. Build label manifests with `--build-manifests`, scan with
+`--corpus {giantsteps-plus|gtzan|extended-ballroom|13-songs} --out report.jsonl`.
+Metrics and deltas: see `calibration_report.md` at the repo root.

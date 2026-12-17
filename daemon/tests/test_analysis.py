@@ -175,6 +175,26 @@ def test_d564_no_false_doubling_at_120():
     assert res["bpm"] is not None and abs(res["bpm"] - 120) <= 3, res["bpm"]
 
 
+# --- D-582: candidate set expanded with full-range autocorrelation grid peaks ---
+
+
+@pytest.mark.parametrize("bpm", [137, 173, 211])
+def test_d582_off_grid_tempos_within_3_bpm(bpm):
+    """D-582: tempos that are not simple multiples of the beat_track base estimate must
+    still be hit within +-3 BPM - the autocorrelation grid peaks (0.5 BPM steps over
+    60..240) are additional candidates, selection stays highest-qualifying at share 0.7."""
+    res = analyze_window(_click_train(bpm, MIN_ANALYSIS_SEC + 4), SR, channels=1)
+    assert res["bpm"] is not None and abs(res["bpm"] - bpm) <= 3, (bpm, res["bpm"])
+
+
+def test_d582_grid_peaks_do_not_double_84_or_120():
+    """D-582: the grid-peak expansion must not introduce octave errors on plain click
+    trains - 84 and 120 stay single (no false 168/240)."""
+    for bpm in (84, 120):
+        res = analyze_window(_click_train(bpm, MIN_ANALYSIS_SEC + 4), SR, channels=1)
+        assert res["bpm"] is not None and abs(res["bpm"] - bpm) <= 3, (bpm, res["bpm"])
+
+
 def test_d528_loudness_invariance_minus_20db():
     """D-528: the same signal at full amplitude and at -20 dB must give identical values
     (the silence gate must not trip on the quieter signal)."""

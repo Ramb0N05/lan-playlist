@@ -249,6 +249,16 @@ All automated tests run in GitHub Actions in a single `ci` workflow (`.github/wo
 - `frontend-build`: `npm ci` + `vite build`, uploads the `frontend-dist` artifact
 - `chromium-dom-checks` (needs `frontend-build`, runs only when `frontend/**`, `backend/**` or `pytest.ini` change): downloads `frontend-dist`, installs the backend test deps from `backend/pyproject.toml` (pip-cached) plus selenium, and drives headless Chromium through `frontend/tests/ui_dom_check.py`; screenshots are uploaded as the `ui-screenshots` artifact on failure
 
+## Calibration datasets and references (D-582)
+
+The daemon's key/BPM analysis (`daemon/daemon/analysis.py`) is calibrated offline against four corpora (see `calibration_report.md` and `daemon/tools/`); all audio is processed **in-memory only** (zip/tar members via `BytesIO`, ffmpeg decode via pipe) and never written to disk or committed - the local download cache `calibration_cache/` is gitignored:
+
+- Own calibration archive (16 hardstyle/metal tracks with `feature_manifest.json`: expected Camelot key, `spotify_bpm`, `bpm_tendency`, flag ground truth)
+- GiantSteps+ EDM Key Dataset: Faraldo, C., et al. "GiantSteps+ EDM Key Dataset", Zenodo, DOI [10.5281/zenodo.1095691](https://doi.org/10.5281/zenodo.1095691), CC BY-SA 4.0 (600 two-minute EDM excerpts with key and BPM labels)
+- GTZAN (1000 30 s excerpts, 10 genres): key labels by Li, T. and Chan, A. B. (City University of Hong Kong, http://visal.cs.cityu.edu.hk/downloads/#gtzankeys); tempo labels after Lerch (mir-datasets list, http://www.marsyas.info/tempo/)
+- Extended Ballroom: Marchand, U. and Peeters, G., "The Extended Ballroom Dataset", ISMIR 2016 Late-Breaking Session (4180 30 s previews, 13 dance styles, annotated tempo); Knees, P. et al. (2015), ISMIR, 364-370 (Ballroom tempo annotations)
+- Key-profile templates: Krumhansl & Kessler (1982) and Temperley, Kostka & Payne (1999); Faraldo (2017) for the EDM key-dataset methodology
+
 ## License
 
 0BSD - see [LICENSE](LICENSE).

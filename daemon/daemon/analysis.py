@@ -33,6 +33,16 @@ of audio from the rolling window; at a track change/stop the FINAL values are re
 full-song accumulation (SongAccumulator.final_estimate) and transported with the beat that
 observes the change, before the accumulation is reset.
 
+D-582 (validation + fine-tuning on GiantSteps+ / GTZAN / Extended Ballroom, see
+calibration_report.md and daemon/tools/calibrate_datasets.py - all audio in-memory only):
+the key side was re-confirmed optimal (2:1 Krumhansl/Temperley Pearson beats every other
+weighting/similarity/transform and CQT chroma on the combined corpus - no change). BPM: the
+candidate set in estimate_bpm_onset is EXPANDED (never shrunk, D-564 constraint) with the
+local maxima of the full-range 60..240 autocorrelation grid (0.5 BPM steps); selection stays
+"highest-BPM candidate with ac >= FUNDAMENTAL_STRENGTH_SHARE * max" (share 0.7 unchanged -
+raising it breaks the D-564 220 BPM click case, lowering it or argmax selection regresses
+GiantSteps+). Ablations and per-corpus metrics: calibration_report.md.
+
 D-581 (calibration on the 16-song real corpus, feature_manifest.json + daemon/tools): the
 published parameter set was re-measured and CONFIRMED optimal, no value changed. Key: profile
 weightings 1:1 / 3:1 / 1:2 / Krumhansl-alone / Temperley-alone and a global major/minor prior
@@ -86,6 +96,10 @@ RING_SEC = 10.0
 # half-period candidates of slower tempos stay near 0 and keep losing (84 -> 84,
 # 120 -> 120 verified by the pinned tests)
 FUNDAMENTAL_STRENGTH_SHARE = 0.7
+# D-582: a grid peak joins the candidate set only at this share of the full-grid max
+# (measured on the four corpora: unfiltered peaks regress GiantSteps+ BPM accuracy,
+# 0.9 keeps it at baseline while still lifting GTZAN/Extended Ballroom)
+GRID_PEAK_SHARE = 0.9
 
 # Key profiles, index 0 = C. D-528c: a fixed weighted ENSEMBLE of the two published
 # profile sets Krumhansl-Schmuckler (Krumhansl & Kessler 1982) and Temperley-Kostka-Payne
@@ -231,13 +245,15 @@ def _interp_ac(ac: np.ndarray, x: float) -> float:
 
 
 def estimate_bpm_onset(onset_env: np.ndarray, sample_rate: int) -> float | None:
-    """D-528b (aendert D-564): tempo in BPM from the continuous onset envelope. librosa
-    beat tracking (dynamic programming) gives the base estimate; the metrical level is
+    """D-528b (aendert D-564, D-582): tempo in BPM from the continuous onset envelope. librosa
+    beat tracking (dynamic programming) gives the base estimate b0; the metrical level is
     then resolved over the whole 60..240 BPM range (D-564: BPM_MAX raised to 240 for
-    uptempo/frenchcore) by autocorrelation strength (Ellis-style comb idea): among
-    {b, 2b, b/2, 3b/2, 2b/3} in range, the fundamental period is the highest-BPM
-    candidate whose autocorrelation reaches FUNDAMENTAL_STRENGTH_SHARE (0.7 since
-    D-564) of the strongest candidate. Selection is by strength, never by proximity to 120 BPM."""
+    uptempo/frenchcore) by autocorrelation strength (Ellis-style comb idea). D-582: the
+    candidate set {b, 2b, b/2, 3b/2, 2b/3} is EXPANDED with the local maxima of the
+    full-range autocorrelation grid (0.5 BPM steps over 60..240) - the set is never shrunk.
+    The fundamental period is the highest-BPM candidate whose autocorrelation reaches
+    FUNDAMENTAL_STRENGTH_SHARE (0.7 since D-564) of the strongest candidate. Selection is
+    by strength, never by proximity to 120 BPM."""
     env = np.asarray(onset_env, dtype=np.float64)
     if env.size < 8:
         return None
@@ -257,12 +273,37 @@ def estimate_bpm_onset(onset_env: np.ndarray, sample_rate: int) -> float | None:
     if ac is None:
         return round(b0, 2)
     fs = float(sample_rate) / HOP_LENGTH  # envelope frames per second (ring -> true hop grid)
-    cands = sorted({round(c, 2) for c in (b0, b0 * 2, b0 / 2, b0 * 1.5, b0 * 2 / 3) if BPM_MIN <= c <= BPM_MAX}, reverse=True)
+    # D-582 (aendert D-564): the candidate set is EXPANDED (never shrunk) with the local
+    # maxima of the full-range 60..240 BPM autocorrelation grid (0.5 BPM steps), so metrical
+    # levels that are not simple multiples of the beat_track estimate b0 can win by
+    # strength - measured on 13-songs + GiantSteps+ + GTZAN + Extended Ballroom: only
+    # STRONG peaks (>= GRID_PEAK_SHARE of the grid max) are added, otherwise dense shoulder
+    # peaks win the highest-qualifying selection a few BPM above the true tempo and
+    # regress GiantSteps+ (0.83 -> 0.69 unfiltered, ~baseline at 0.9) while GTZAN and
+    # Extended Ballroom still gain (ablation: ballroom w3 0.35->0.44, gtzan 0.51->0.54).
+    # The D-564 uptempo behavior is unchanged (the 220 BPM click keeps winning: its lag
+    # still qualifies at share 0.7 and no higher strong grid peak qualifies).
+    cand_ac: dict[float, float] = {}
+    for c in (b0, b0 * 2, b0 / 2, b0 * 1.5, b0 * 2 / 3):
+        if BPM_MIN <= c <= BPM_MAX:
+            cand_ac[round(c, 2)] = _interp_ac(ac, 60.0 / c * fs)
+    grid = [BPM_MIN + 0.5 * i for i in range(int((BPM_MAX - BPM_MIN) / 0.5) + 1)]
+    gac = [_interp_ac(ac, 60.0 / g * fs) for g in grid]
+    gmax = max(gac) if gac else 0.0
+    # D-582: only STRONG grid peaks (>= GRID_PEAK_SHARE of the grid max) are added - dense weak
+    # shoulder peaks would otherwise win the highest-qualifying selection a few BPM above the
+    # true tempo and regress GiantSteps+ (measured 0.83 -> 0.69 unfiltered, ~baseline at 0.9)
+    for i in range(1, len(grid) - 1):
+        if gac[i] >= gac[i - 1] and gac[i] > gac[i + 1] and gac[i] >= GRID_PEAK_SHARE * gmax:
+            b = round(grid[i], 2)
+            if b not in cand_ac or gac[i] > cand_ac[b]:
+                cand_ac[b] = gac[i]
+    cands = sorted(cand_ac, reverse=True)
     if not cands:
         return round(b0, 2)
 
     def strength(c: float) -> float:
-        return _interp_ac(ac, 60.0 / c * fs)
+        return cand_ac[c]
 
     mx = max(strength(c) for c in cands)
     best = next((c for c in cands if strength(c) >= FUNDAMENTAL_STRENGTH_SHARE * mx), cands[-1])
