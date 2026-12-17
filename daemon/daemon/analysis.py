@@ -142,11 +142,25 @@ ZAAG_BAND_HZ = (1000.0, 4000.0)  # D-569: zaag distortion-density band (~1-4 kHz
 BASS_BAND_HZ = (20.0, 160.0)  # D-569: bass/offbeat-bass band
 WALL_BAND_HZ = (500.0, 5000.0)  # D-569: distorted guitar wall band
 ZAAG_FLATNESS_MIN = 0.05  # D-569: spectral flatness of the zaag band (dense harmonic stack)
-ZAAG_STATIONARITY_MIN = 0.70  # D-569: mean corr of consecutive zaag-band spectra (stationary)
-ZAAG_AM_LOCK_MIN = 0.50  # D-569: band-energy autocorr at the beat lag (AM locked to 60/bpm)
-ZAAG_PULSE_MIN = 0.30  # D-569: onset autocorr at the beat lag - a real beat pulse must exist
-ZAAG_SUSTAIN_MIN = 0.25  # D-569: mean/peak of the zaag-band envelope (sustained, not impulses)
-ZAAG_FM_WOBBLE_MIN = 8.0  # D-569: std (bins) of the dominant zaag-band bin - microwave wobble
+# D-586 (aendert D-569, kalibriert am 16-Song-Korpus feature_manifest.json): the published
+# D-569 thresholds fired zaag on 2585/6834 non-zaag windows incl. 158/296 BFG-absent scream
+# windows (the z_wob >= 8 path alone satisfied flatness+AM) and missed 563/751 zaag windows.
+# New operating point (window level, margins in cluster gaps, measured on the corpus):
+# P=0.30 R=0.56 F1=0.39, 0 false positives on the BFG zaag_absent ranges, every zaag song
+# fires on 37-81% of its labeled windows. Two new generic metrics: z_peak (peakiness of the
+# mean zaag-band spectrum - a pitched harmonic stack is peaky, screams/noise are not) and
+# z_am_fast (autocorr of the ~1 s-detrended band envelope at the beat lag - beat-locked AM
+# of the fast gating; scream envelopes are phrase-level, their detrended beat-lag autocorr
+# stays below 0.16 on the corpus).
+ZAAG_STATIONARITY_MIN = 0.90  # D-586: was 0.70 - zaag band spectra are highly stationary (pos q05 0.88)
+ZAAG_AM_LOCK_MIN = 0.35  # D-586: was 0.50 - band-energy autocorr at the beat lag
+ZAAG_AM_FAST_MIN = 0.17  # D-586: detrended band-env autocorr at the beat lag (scream guard; BFG max 0.16)
+ZAAG_PULSE_MIN = 0.20  # D-586: was 0.30 - onset autocorr at the beat lag
+ZAAG_SUSTAIN_MIN = 0.10  # D-586: was 0.25 - mean/peak of the zaag-band envelope
+ZAAG_FM_WOBBLE_MIN = 20.0  # D-586: was 8.0 - std (bins) of the dominant zaag-band bin (microwave wobble)
+ZAAG_MICROWAVE_SUSTAIN_MIN = 0.50  # D-586: sustained pure-tone wobble (synthetic FM sine), blocks click trains
+ZAAG_MICROWAVE_STAT_MIN = 0.93  # D-586: microwave branch: highly stationary band (real MICROWAVE q05 0.94, BFG max 0.93)
+ZAAG_MICROWAVE_PEAK_MIN = 8.0  # D-586: microwave branch: peaky mean band spectrum (MICROWAVE q05 18.4, BFG max 7.9)
 TRIPLET_BPM_MIN = 120.0  # D-569: triplet scan range (tekk rates)
 TRIPLET_BPM_MAX = 190.0
 TRIPLET_AC_MIN = 0.40  # D-569: autocorr strength at the fundamental lag
@@ -370,13 +384,14 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
     identification; only the flag names are ever transported. D-580: with
     return_metrics=True the call returns (flags, metrics) instead of only flags; the
     metrics dict carries the raw measured values (bpm, pulse, z_flat, z_stat, z_am,
-    z_wob, z_sustain, triplet_ac1/ac3/ratio/scan_bpm, bass_share, offbeat_ratio,
-    wall_share, wall_flat) for calibration - no threshold changes, default behavior
+    z_wob, z_sustain, z_peak, z_am_fast, triplet_ac1/ac3/ratio/scan_bpm, bass_share,
+    offbeat_ratio, wall_share, wall_flat) for calibration - default behavior
     (return_metrics=False -> list of flags) is unchanged. Measured on the window:
-    - zaag (incl. microwave): dense harmonic stack / high spectral flatness in 1-4 kHz,
-      spectral stationarity over the window, AM locked to the beat period (60/bpm) and a
+    - zaag (incl. microwave, D-586 calibrated on the 16-song corpus): dense harmonic stack /
+      high spectral flatness in 1-4 kHz, spectral stationarity over the window, AM locked
+      to the beat period (60/bpm) incl. the detrended fast envelope (z_am_fast), and a
       sustained (non-impulsive) band envelope; the microwave variant shows FM wobble of
-      the dominant 1-4 kHz bin instead of a flat spectrum.
+      the dominant 1-4 kHz bin (sustained pure-tone wobble or stationary peaky stack).
     - triplet_kick: the onset envelope's autocorrelation at a THIRD of the fundamental
       beat lag reaches TRIPLET_RATIO_MIN of the lag strength (3er-Gruppen).
     - reverse_bass: bass-band energy concentrated OFF the beat (offbeat bass) at
@@ -389,6 +404,7 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
     metrics: dict = {
         "bpm": None, "pulse": None,
         "z_flat": None, "z_stat": None, "z_am": None, "z_wob": None, "z_sustain": None,
+        "z_peak": None, "z_am_fast": None,
         "triplet_ac1": None, "triplet_ac3": None, "triplet_ratio": None, "triplet_scan_bpm": None,
         "bass_share": None, "offbeat_ratio": None, "wall_share": None, "wall_flat": None,
     }
@@ -422,14 +438,38 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
     z_sustain = float(z_env.mean() / (z_env.max() + 1e-12))
     z_am = _env_autocorr_at(z_env, 60.0 / bpm * fs) if bpm else 0.0
     z_wob = float(np.std(np.argmax(zaag_band, axis=0)))
-    metrics.update(z_flat=z_flat, z_stat=z_stat, z_am=z_am, z_wob=z_wob, z_sustain=z_sustain)
-    if (
-        z_stat >= ZAAG_STATIONARITY_MIN
-        and (z_flat >= ZAAG_FLATNESS_MIN or z_wob >= ZAAG_FM_WOBBLE_MIN)
-        and (z_am >= ZAAG_AM_LOCK_MIN or z_wob >= ZAAG_FM_WOBBLE_MIN)
-        and z_sustain >= ZAAG_SUSTAIN_MIN
+    # D-586: peakiness of the mean zaag-band spectrum (pitched harmonic stack vs noise/scream)
+    z_spec = zaag_band.mean(axis=1)
+    z_peak = float(z_spec.max() / (z_spec.mean() + 1e-12))
+    # D-586: beat-locked AM of the FAST band envelope - detrend the ~1 s trend first, so
+    # phrase-level envelope movement (screams) does not masquerade as beat lock
+    trend_win = max(3, int(round(1.0 * fs)))
+    z_detrend = z_env - np.convolve(z_env, np.ones(trend_win) / trend_win, mode="same")
+    z_am_fast = _env_autocorr_at(z_detrend, 60.0 / bpm * fs) if bpm else 0.0
+    metrics.update(z_flat=z_flat, z_stat=z_stat, z_am=z_am, z_wob=z_wob, z_sustain=z_sustain,
+                   z_peak=z_peak, z_am_fast=z_am_fast)
+    # D-586 (aendert D-569, kalibriert am 16-Song-Korpus): classic zaag = stationary, dense,
+    # beat-locked band with a real pulse; microwave = FM-wobbling dominant bin, either a
+    # sustained pure-tone wobble (high sustain + beat-locked fast AM) or a stationary peaky
+    # stack (real MICROWAVE). Both branches guard on z_am_fast/z_peak so impulsive screams
+    # (BFG Division) do not fire.
+    z_base = z_sustain >= ZAAG_SUSTAIN_MIN and pulse >= ZAAG_PULSE_MIN
+    z_classic = (
+        z_base
+        and z_stat >= ZAAG_STATIONARITY_MIN
+        and z_flat >= ZAAG_FLATNESS_MIN
+        and z_am >= ZAAG_AM_LOCK_MIN
+        and z_am_fast >= ZAAG_AM_FAST_MIN
+    )
+    z_microwave = (
+        z_wob >= ZAAG_FM_WOBBLE_MIN
         and pulse >= ZAAG_PULSE_MIN
-    ):
+        and (
+            (z_sustain >= ZAAG_MICROWAVE_SUSTAIN_MIN and z_am_fast >= ZAAG_AM_FAST_MIN)
+            or (z_stat >= ZAAG_MICROWAVE_STAT_MIN and z_peak >= ZAAG_MICROWAVE_PEAK_MIN and z_sustain >= ZAAG_SUSTAIN_MIN)
+        )
+    )
+    if z_classic or z_microwave:
         flags.append(FEATURE_FLAG_ZAAG)
     # --- triplet_kick: 3er-Gruppen on the beat period (scan the fundamental lag 120..190 BPM) ---
     if env.size >= 16:

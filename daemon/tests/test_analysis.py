@@ -881,3 +881,112 @@ def test_d569_build_payload_carries_feature_flags():
     assert "feature_flags" not in payload
     # still no PCM/spectral field at all
     assert not any(k in payload for k in ("pcm", "spectrum", "chroma", "samples"))
+
+
+# --- D-586: zaag calibration on the real 16-song corpus (thresholds + microwave guard) ---
+
+
+def _feat_scream(dur=12.0, bpm=150.0):
+    """Impulsive broadband scream-like bursts in 1-4 kHz on a kick pulse - NOT beat-locked
+    fast AM, not a stationary peaky stack (BFG-Division-style negative control)."""
+    t = np.arange(int(SR * dur)) / SR
+    rng = np.random.default_rng(7)
+    sig = _feat_clicks(dur, bpm, 1).copy()
+    # irregular scream bursts (phrase-level, not locked to the beat)
+    pos = 0.7
+    while pos < dur - 0.4:
+        n = int(rng.uniform(0.15, 0.35) * SR)
+        burst = rng.standard_normal(n)
+        spec = np.fft.rfft(burst)
+        fr = np.fft.rfftfreq(n, 1 / SR)
+        spec[(fr < 1000) | (fr > 4000)] = 0
+        i = int(pos * SR)
+        sig[i : i + n] += np.fft.irfft(spec, n) * 0.9
+        pos += rng.uniform(0.5, 1.3)
+    return sig * 0.5
+
+
+def test_d586_zaag_synthetic_boundaries():
+    """D-586: the calibrated zaag rule still fires on the synthetic zaag and microwave
+    fixtures and rejects impulsive scream-like bursts (z_am_fast/z_peak guards), click
+    trains, reverse bass and the metal wall - the D-569 synthetic contract is unchanged."""
+    from daemon.analysis import FEATURE_FLAG_ZAAG
+
+    for sig, want in [
+        (_feat_zaag(), True),
+        (_feat_microwave(), True),
+        (_feat_scream(), False),
+        (_feat_clicks(per_beat=3), False),
+        (_feat_clicks(per_beat=1), False),
+        (_feat_reverse(), False),
+        (_feat_metal(), False),
+    ]:
+        flags = _feed_and_collect(sig)
+        mid = {k: v for k, v in flags.items() if 20 <= k <= 60}
+        assert mid, "detection ran"
+        seen = {f for v in mid.values() for f in v}
+        assert (FEATURE_FLAG_ZAAG in seen) == want, f"zaag={FEATURE_FLAG_ZAAG in seen}, want {want}, seen={sorted(seen)}"
+
+
+def test_d586_zaag_calibration_corpus():
+    """D-586: on the real calibration corpus (LAN_PLAYLIST_CALIBRATION_DIR, skips without
+    it): every zaag-labeled song fires zaag on at least 30% of the windows whose center
+    block lies in a zaag label range, and no window centered in a BFG zaag_absent range
+    fires zaag (0 false positives on the scream negative control)."""
+    import json
+
+    from daemon.analysis import FEATURE_FLAG_ZAAG
+
+    archive = _calibration_archive()
+    if archive is None:
+        pytest.skip("LAN_PLAYLIST_CALIBRATION_DIR not set or archive incomplete")
+    labels_path = archive / "labels.txt"
+    if not labels_path.is_file():
+        pytest.skip("labels.txt missing in the calibration archive")
+    # parse Audacity label export: sections "## <file>", lines "start\\tend\\tlabel"
+    gt: dict[str, dict[str, list]] = {}
+    cur = None
+    for line in labels_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("##"):
+            cur = line[2:].strip()
+            gt[cur] = {}
+            continue
+        parts = line.split("\t")
+        assert len(parts) == 3, line
+        label = "zaag" if parts[2].strip() == "zaag_microwave" else parts[2].strip()
+        gt[cur].setdefault(label, []).append(
+            [int(round(float(parts[0]) * 10)), int(round(float(parts[1]) * 10))]
+        )
+    manifest = json.loads((archive / "feature_manifest.json").read_text(encoding="utf-8"))
+    for song in manifest["songs"]:
+        loaded = _load_calibration_song(archive / "songs" / song["file"])
+        if loaded is None:
+            pytest.skip("neither soundfile nor ffmpeg available")
+        y, sr = loaded
+        assert sr == SR
+        key = song["file"].removesuffix(".wav")
+        ranges = gt.get(key, {})
+        zaag_ranges = ranges.get("zaag", [])
+        absent_ranges = ranges.get("zaag_absent", [])
+        if not zaag_ranges and not absent_ranges:
+            continue
+        acc = SongAccumulator(sr, collect_feature_metrics=False)
+        block = sr // 10
+        fired: dict[int, bool] = {}
+        for i, start in enumerate(range(0, y.size, block)):
+            acc.feed(y[start : start + block], block_idx=i)
+            for k, v in acc.take_feature_flags().items():
+                fired[k] = FEATURE_FLAG_ZAAG in v
+        if zaag_ranges:
+            pos = [c for c in fired if any(a <= c <= b for a, b in zaag_ranges)]
+            assert pos, f"no detections in zaag ranges of {song['file']}"
+            frac = sum(fired[c] for c in pos) / len(pos)
+            assert frac >= 0.30, f"{song['file']}: zaag fired on only {frac:.2%} of labeled windows"
+        if absent_ranges:
+            neg = [c for c in fired if any(a <= c <= b for a, b in absent_ranges)]
+            assert neg, f"no detections in absent ranges of {song['file']}"
+            fp = sum(fired[c] for c in neg)
+            assert fp == 0, f"{song['file']}: zaag fired on {fp}/{len(neg)} zaag_absent windows"

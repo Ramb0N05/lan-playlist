@@ -33,7 +33,7 @@ from daemon.analysis import (  # noqa: E402
 )
 
 METRIC_KEYS = {
-    "bpm", "pulse", "z_flat", "z_stat", "z_am", "z_wob", "z_sustain",
+    "bpm", "pulse", "z_flat", "z_stat", "z_am", "z_wob", "z_sustain", "z_peak", "z_am_fast",
     "triplet_ac1", "triplet_ac3", "triplet_ratio", "triplet_scan_bpm",
     "bass_share", "offbeat_ratio", "wall_share", "wall_flat",
 }
