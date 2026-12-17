@@ -8,6 +8,7 @@ import {
   buildFeatureGroups,
   groupWinner,
   computeGroupIconGeometries,
+  computeGroupIconGeometriesCss,
   tintForBlock,
   tintColor,
   blockTintInfo,
@@ -160,6 +161,35 @@ assert(buildFeatureGroups({ "5": [] }).length === 0, "flag block with empty list
   assert(mergeTintInfos([]) === null, "empty -> null");
   const same = mergeTintInfos([a, blockTintInfo({ 2: ["zaag"] }, 2)]);
   eq(same.flags, ["zaag"], "same flag twice -> single color (solid tint, no gradient)");
+}
+
+// 9) D-583: computeGroupIconGeometriesCss - css-px overlay geometry; 1 unit = 1 css px in
+//    both axes, so the icon is exactly square on screen even when the bars svg stretches
+{
+  // columns in device px (dpr = 2): 10 columns of 20 device px = 10 css px covering blocks 0..9
+  const dpr = 2;
+  const columns = Array.from({ length: 10 }, (_, c) => ({ x: c * 20, width: 20, blockStart: c, blockEnd: c + 1 }));
+  const cssHeight = 36; // -> 72 device px block area
+  // group blocks 0..2 -> 60 device px = 30 css px wide, >= 24 device px -> icon
+  const flags = { 0: ["zaag"], 1: ["zaag"], 2: ["zaag"] };
+  const geos = computeGroupIconGeometriesCss(buildFeatureGroups(flags), columns, cssHeight, dpr);
+  eq(geos.length, 1, "D-583: 60 device px >= 24 -> icon");
+  const g = geos[0];
+  // side = min(60, 72 - 3) = 60 device px -> 30 css px (square: equal in x and y units)
+  assert(Math.abs(g.size - 30) < 1e-9, "D-583: icon side 30 css px (square, not stretched)");
+  assert(Math.abs(g.y + g.size / 2 - cssHeight / 2) < 1e-9, "D-583: icon centered on the css midline");
+  assert(Math.abs(g.x + g.size / 2 - 15) < 1e-9, "D-583: icon horizontally centered in the group (center 15 css px)");
+  eq(g.widthPx, 30, "D-583: group width in css px");
+  // threshold stays in device px: 22 device px < 24 -> no icon even at dpr = 1
+  const cols23 = Array.from({ length: 10 }, (_, c) => ({ x: c * 11, width: 11, blockStart: c, blockEnd: c + 1 }));
+  eq(computeGroupIconGeometriesCss(buildFeatureGroups({ 0: ["zaag"], 1: ["zaag"] }), cols23, 36, 1).length, 0, "D-583: 22 device px < 24 -> no icon");
+  // height-limited at dpr = 2: block area 40 css px = 80 device px, wide group -> side = 77 device px = 38.5 css px
+  const colsWide = Array.from({ length: 10 }, (_, c) => ({ x: c * 16, width: 16, blockStart: c, blockEnd: c + 1 })); // 160 device px
+  const fWide = {};
+  for (let b = 0; b < 10; b++) fWide[b] = ["reverse_bass"];
+  const wide = computeGroupIconGeometriesCss(buildFeatureGroups(fWide), colsWide, 40, 2);
+  eq(wide.length, 1, "D-583: wide group icon");
+  assert(Math.abs(wide[0].size - (80 - GROUP_ICON_HEIGHT_MARGIN_PX) / 2) < 1e-9, "D-583: side = min(width, height - 3) in device px, converted to css px");
 }
 
 if (failures > 0) {

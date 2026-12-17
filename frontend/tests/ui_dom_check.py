@@ -5464,6 +5464,53 @@ def main() -> int:
 
             check("d578-feature-legend-under-waveform", c_d578_feature_legend_under_waveform)
 
+            def c_d583_legend_icons_32px_and_waveform_icons_square():
+                # D-583: (a) the legend icons in the song detail dialog are at least 32x32 px
+                # (h-8 w-8) and square; (b) the feature icons on the waveform cards stay
+                # exactly square (1:1 bounding box) despite preserveAspectRatio="none" of the
+                # bars svg (they render in the css-px overlay svg)
+                flags_t2 = {str(i): ["zaag"] for i in range(100, 220)}
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags=flags_t2)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-flag-zaag']"):
+                    _settle(0.25)
+                driver.set_window_size(1280, 2000)
+                _settle(0.5)
+                # (b) waveform flag icon square on the queue card (overlay svg, css-px units)
+                icon_box = driver.execute_script(
+                    "const el = document.querySelector(\"[data-testid='queue-item-2-waveform-flag-zaag']\");"
+                    "if (!el) return null;"
+                    "const r = el.getBoundingClientRect();"
+                    "const svg = el.closest('svg');"
+                    "return {w: r.width, h: r.height, vb: svg ? svg.getAttribute('viewBox') : null, par: svg ? svg.getAttribute('preserveAspectRatio') : null};"
+                )
+                assert icon_box, "D-583: waveform flag icon must exist on the card"
+                assert abs(icon_box["w"] - icon_box["h"]) <= 1.0, f"D-583: waveform flag icon must be square, got {icon_box['w']}x{icon_box['h']}"
+                assert icon_box["vb"] and icon_box["vb"].split(" ").length == 4 and icon_box["vb"].split(" ")[2] != "100", f"D-583: icons render in the css-px overlay svg (viewBox '0 0 cssW cssH'), not the stretched bars svg: {icon_box}"
+                # (a) legend icon >= 32x32 px and square in the dialog
+                has("cover-2").click()
+                has("song-detail-feature-legend")
+                _settle(0.5)
+                legend_icon = driver.execute_script(
+                    "const e = document.querySelector(\"[data-testid='song-detail-feature-legend-zaag']\");"
+                    "if (!e) return null;"
+                    "const svg = e.querySelector('svg');"
+                    "const r = svg.getBoundingClientRect();"
+                    "return {w: r.width, h: r.height};"
+                )
+                assert legend_icon, "D-583: legend entry icon must exist"
+                assert legend_icon["w"] >= 32 and legend_icon["h"] >= 32, f"D-583: legend icon at least 32x32 px: {legend_icon}"
+                assert abs(legend_icon["w"] - legend_icon["h"]) <= 1.0, f"D-583: legend icon square: {legend_icon}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                # restore the seeded state for later checks
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+
+            check("d583-legend-icons-32px-and-waveform-icons-square", c_d583_legend_icons_32px_and_waveform_icons_square)
+
             def c_d579_coverage_counts_stored_wave_not_frontier():
                 # D-579: the coverage circle shows stored/expected blocks of the
                 # EFFECTIVELY STORED wave, never the play frontier waveform_blocks_collected.

@@ -200,3 +200,53 @@ export function computeGroupIconGeometries(
   }
   return out;
 }
+
+// D-583: the same icon geometry in CSS PIXELS for an overlay svg whose viewBox is
+// "0 0 cssWidth cssHeight" (1 unit = 1 css px on screen in BOTH axes). The bars svg uses
+// preserveAspectRatio="none" with viewBox "0 0 W_dev 100", so its x and y units scale
+// differently (1 x-unit = 1/dpr css px, 1 y-unit = cssHeight/100 css px) and an icon
+// drawn there with a uniform scale is stretched unless cssHeight * dpr == 100. Rendered
+// in the css-px overlay instead, a square icon (equal side in x and y units) is exactly
+// square on screen. The >= GROUP_ICON_MIN_PX threshold and the height margin stay in
+// DEVICE pixels, exactly as in computeGroupIconGeometries.
+export interface GroupIconGeometryCss {
+  group: FeatureGroup;
+  x: number; // css px, top-left corner of the square icon
+  y: number; // css px, top-left corner (icon center sits exactly on the vertical midline)
+  size: number; // side length in css px (square)
+  widthPx: number; // total group width in css px
+}
+
+export function computeGroupIconGeometriesCss(
+  groups: readonly FeatureGroup[],
+  columns: readonly { x: number; width: number; blockStart: number; blockEnd: number }[],
+  cssHeight: number,
+  dpr: number,
+): GroupIconGeometryCss[] {
+  const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const hDev = Math.max(1, Math.floor(cssHeight * ratio) || 100); // block-area height in device px
+  const hCss = Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : hDev / ratio;
+  const out: GroupIconGeometryCss[] = [];
+  for (const g of groups) {
+    let x0: number | null = null;
+    let x1 = 0;
+    for (const c of columns) {
+      if (c.blockEnd <= g.start || c.blockStart > g.end) continue;
+      if (x0 === null) x0 = c.x;
+      x1 = Math.max(x1, c.x + c.width);
+    }
+    if (x0 === null) continue;
+    const widthDev = x1 - x0;
+    if (widthDev < GROUP_ICON_MIN_PX) continue; // no icon below 24 device px total width
+    const sizeDev = Math.min(widthDev, hDev - GROUP_ICON_HEIGHT_MARGIN_PX);
+    const size = sizeDev / ratio; // side length in css px
+    out.push({
+      group: g,
+      x: (x0 + x1) / 2 / ratio - size / 2, // horizontally centered in the group
+      y: hCss / 2 - size / 2, // vertically centered exactly on the midline
+      size,
+      widthPx: widthDev / ratio,
+    });
+  }
+  return out;
+}

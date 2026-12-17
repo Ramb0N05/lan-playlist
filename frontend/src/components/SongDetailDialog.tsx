@@ -228,7 +228,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                   style={{ color: FEATURE_COLORS[flag] }}
                   data-testid={`song-detail-feature-legend-${flag}`}
                 >
-                  <svg viewBox="0 0 100 100" className="h-3 w-3 shrink-0" aria-hidden="true">
+                  {/* D-583: legend icons are 32x32 px (h-8 w-8, still square via equal classes) */}
+                  <svg viewBox="0 0 100 100" className="h-8 w-8 shrink-0" aria-hidden="true">
                     <FeatureIcon flag={flag} x={0} y={0} size={100} />
                   </svg>
                   {flag}

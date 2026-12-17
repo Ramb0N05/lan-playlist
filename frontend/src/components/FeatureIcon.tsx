@@ -6,21 +6,24 @@ import type { FeatureFlag } from "../lib/featureFlags";
 
 const CONTOUR = "#262626"; // anthracite contours (D-572)
 
-// circular saw blade with coarse teeth (zaag)
+// circular saw blade with coarse teeth (zaag) - D-583: the teeth are angled like on a
+// real circular saw blade: every tooth is a trapezoid/hook whose leading (cutting) edge
+// slants from the blade rim up to a short flat tip, instead of a plain radial triangle
 function SawBlade() {
   const teeth: string[] = [];
   const cx = 50;
   const cy = 50;
   const n = 12;
+  const r0 = 34;
+  const r1 = 46;
   for (let i = 0; i < n; i++) {
-    const a0 = (i / n) * 2 * Math.PI;
-    const a1 = ((i + 0.5) / n) * 2 * Math.PI;
-    const a2 = ((i + 1) / n) * 2 * Math.PI;
-    const r0 = 34;
-    const r1 = 46;
-    teeth.push(
-      `M${cx + r0 * Math.cos(a0)} ${cy + r0 * Math.sin(a0)}L${cx + r1 * Math.cos(a1)} ${cy + r1 * Math.sin(a1)}L${cx + r0 * Math.cos(a2)} ${cy + r0 * Math.sin(a2)}Z`,
-    );
+    const da = (2 * Math.PI) / n;
+    const a0 = i * da; // base front (rim)
+    const a1 = a0 + 0.55 * da; // tip front - slanted cutting edge between a0 and a1
+    const a2 = a0 + 0.85 * da; // tip back - short flat tip between a1 and a2
+    const a3 = a0 + da; // base back (rim)
+    const p = (r: number, a: number) => `${cx + r * Math.cos(a)} ${cy + r * Math.sin(a)}`;
+    teeth.push(`M${p(r0, a0)}L${p(r1, a1)}L${p(r1, a2)}L${p(r0, a3)}Z`);
   }
   return (
     <g>

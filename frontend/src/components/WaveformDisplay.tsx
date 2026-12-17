@@ -28,7 +28,7 @@ import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject
 import { computeWaveformLayout } from "../lib/waveformLayout";
 import {
   buildFeatureGroups,
-  computeGroupIconGeometries,
+  computeGroupIconGeometriesCss,
   blockTintInfo,
   mergeTintInfos,
   FEATURE_TINT_MIX_PCT,
@@ -133,13 +133,17 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   // (h = max(0.5, v*50/255)); top half anchored at the midline growing up
   // (y = 50 - h), bottom half anchored at the midline growing down (y = 50)
   const cols = layout ? layout.columns : [];
-  // D-572: feature groups from the per-block flags (null = no flag data -> no groups);
-  // icon geometry in viewBox units, side = min(group width px, block-area height px - 3),
-  // centered on the midline y = 50, rendered only at >= GROUP_ICON_MIN_PX total width
+  // D-572: feature groups from the per-block flags (null = no flag data -> no groups).
+  // D-583: icon geometry in CSS PIXELS (computeGroupIconGeometriesCss) - the icons render
+  // in a separate overlay svg whose viewBox is "0 0 cssWidth cssHeight", so 1 unit = 1 px
+  // in both axes and every icon stays exactly square; the bars svg below uses
+  // preserveAspectRatio="none" (viewBox "0 0 W_dev 100") and would stretch them otherwise.
+  // side = min(group width, block-area height - 3) in device px, rendered only at
+  // >= GROUP_ICON_MIN_PX total device-px width, centered on the vertical midline
   const featureGroups: FeatureGroup[] = useMemo(() => buildFeatureGroups(featureFlags), [featureFlags]);
   const iconGeos = useMemo(() => {
     if (!layout || featureGroups.length === 0 || size.cssHeight <= 0) return [];
-    return computeGroupIconGeometries(featureGroups, cols, size.cssHeight * size.dpr);
+    return computeGroupIconGeometriesCss(featureGroups, cols, size.cssHeight, size.dpr);
   }, [featureGroups, cols, layout, size]);
   // D-574: per-block tint - every single flagged block tints its column (unflagged blocks and
   // group gap blocks stay neutral). A column aggregates its covered blocks' flags (union in
@@ -216,9 +220,31 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           colTint={colTint}
           colFill={colFill}
           gradients={gradients}
-          iconGeos={iconGeos}
           nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
         />
+      )}
+      {/* D-583 (A2): feature-group icons in their own overlay svg with a CSS-pixel viewBox
+          ("0 0 cssWidth cssHeight", preserveAspectRatio="none" is distortion-free here
+          because the viewBox aspect equals the element aspect) - 1 unit = 1 css px in both
+          axes, so every FeatureIcon stays exactly square no matter how the bars svg below
+          stretches; rendered after the bars (same z-0, later in DOM -> above bars, below
+          the z-10 badges), in BOTH render paths (rects and path), pointer-events-none.
+          Same testids as before: {testId}-flag-<winner> */}
+      {hasValues && iconGeos.length > 0 && size.cssWidth > 0 && size.cssHeight > 0 && (
+        <span aria-hidden="true" className="pointer-events-none absolute inset-0 z-0">
+          <svg viewBox={`0 0 ${size.cssWidth} ${size.cssHeight}`} preserveAspectRatio="none" className="h-full w-full">
+            {iconGeos.map((geo) => (
+              <FeatureIcon
+                key={`${geo.group.start}-${geo.group.end}`}
+                flag={geo.group.winner}
+                x={geo.x}
+                y={geo.y}
+                size={geo.size}
+                testId={`${testId}-flag-${geo.group.winner}`}
+              />
+            ))}
+          </svg>
+        </span>
       )}
       {/* D-541/D-542 + D-566: badge row Energy/Tonart/BPM - a right-anchored, absolutely
           positioned flex row with fixed-width slots and the fixed WAVEFORM_BADGE_GAP_PX
@@ -295,7 +321,6 @@ function WaveformBars({
   colTint,
   colFill,
   gradients,
-  iconGeos,
   nodeBudget,
 }: {
   spanRef: RefObject<HTMLSpanElement | null>;
@@ -308,25 +333,11 @@ function WaveformBars({
   colTint: Map<number, BlockTintInfo>; // D-574: column x -> merged per-block tint info (tooltip = flags of the covered blocks)
   colFill: (x: number) => string; // D-574: column x -> fill (currentColor | color-mix | gradient url)
   gradients: { id: string; colors: string[] }[]; // D-574: linearGradient defs for multi-flag columns
-  iconGeos: ReturnType<typeof computeGroupIconGeometries>; // D-572: feature-group icons (above bars, below text)
   nodeBudget: boolean;
 }) {
-  // D-572: feature icons render in BOTH render paths, directly on the bars (after them in
-  // document order) and always behind text/covers (the whole bars span is z-0, badges z-10)
-  const icons = (
-    <>
-      {iconGeos.map((geo) => (
-        <FeatureIcon
-          key={`${geo.group.start}-${geo.group.end}`}
-          flag={geo.group.winner}
-          x={geo.x}
-          y={geo.y}
-          size={geo.size}
-          testId={`${testId}-flag-${geo.group.winner}`}
-        />
-      ))}
-    </>
-  );
+  // D-583: the feature-group icons are NOT rendered here anymore - they live in the
+  // square-preserving css-px overlay svg of the parent component (rendered once for both
+  // render paths, above the bars, below the z-10 badges)
   // D-574: one linearGradient per multi-flag column, horizontal over the flag colors in
   // priority order; rendered in both render paths
   const defs = (
@@ -372,7 +383,6 @@ function WaveformBars({
           {defs}
           {pathDs.top.map((s, i) => segPath(s, "waveform-bar waveform-bar-top", `t${i}`))}
           {pathDs.bottom.map((s, i) => segPath(s, "waveform-bar waveform-bar-bottom", `b${i}`))}
-          {icons}
         </svg>
         )}
       </span>
@@ -406,7 +416,6 @@ function WaveformBars({
             </g>
           );
         })}
-        {icons}
       </svg>
       )}
     </span>
