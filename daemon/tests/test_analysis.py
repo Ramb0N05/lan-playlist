@@ -1085,3 +1085,88 @@ def test_d587_triplet_calibration_corpus():
         total_fp += sum(fired[c] for c in neg)
     assert total_neg > 0
     assert total_fp / total_neg <= 0.05, f"triplet_kick FP rate {total_fp}/{total_neg} > 5%"
+
+
+def test_d588_reverse_bass_synthetic_boundaries():
+    """D-588: the calibrated reverse_bass rule fires on the kick-on-beat + offbeat-bass
+    fixture (_feat_reverse) and rejects plain 4/4 kicks, 3-per-beat click trains and all
+    other feature fixtures - the D-569 synthetic contract is unchanged."""
+    from daemon.analysis import FEATURE_FLAG_REVERSE_BASS
+
+    for sig, want in [
+        (_feat_reverse(), True),
+        (_feat_clicks(per_beat=1, bpm=150.0), False),
+        (_feat_clicks(per_beat=3, bpm=170.0), False),
+        (_feat_zaag(), False),
+        (_feat_microwave(), False),
+        (_feat_metal(), False),
+    ]:
+        flags = _feed_and_collect(sig)
+        mid = {k: v for k, v in flags.items() if 20 <= k <= 60}
+        assert mid, "detection ran"
+        seen = {f for v in mid.values() for f in v}
+        assert (FEATURE_FLAG_REVERSE_BASS in seen) == want, (
+            f"reverse_bass={FEATURE_FLAG_REVERSE_BASS in seen}, want {want}, seen={sorted(seen)}"
+        )
+
+
+def test_d588_reverse_bass_calibration_corpus():
+    """D-588: on the real calibration corpus (LAN_PLAYLIST_CALIBRATION_DIR, skips without
+    it): each of the three reverse_bass songs (Make It Loud, Moment Of Creation, Heartbeat)
+    fires reverse_bass on at least 30% of the windows whose center block lies in a
+    reverse_bass label range, and at most 8% of all non-labeled windows of the corpus fire
+    (uptempo/DnB/metal negatives stay mostly clean; the residual FP concentrate in
+    zaag/triplet uptempo songs, see spec D-588)."""
+    import json
+
+    from daemon.analysis import FEATURE_FLAG_REVERSE_BASS
+
+    archive = _calibration_archive()
+    if archive is None:
+        pytest.skip("LAN_PLAYLIST_CALIBRATION_DIR not set or archive incomplete")
+    labels_path = archive / "labels.txt"
+    if not labels_path.is_file():
+        pytest.skip("labels.txt missing in the calibration archive")
+    gt: dict[str, list] = {}
+    cur = None
+    for line in labels_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("##"):
+            cur = line[2:].strip()
+            gt[cur] = []
+            continue
+        parts = line.split("\t")
+        assert len(parts) == 3, line
+        if "reverse_bass" in parts[2].strip():
+            gt[cur].append([int(round(float(parts[0]) * 10)), int(round(float(parts[1]) * 10))])
+    manifest = json.loads((archive / "feature_manifest.json").read_text(encoding="utf-8"))
+    total_neg = 0
+    total_fp = 0
+    for song in manifest["songs"]:
+        loaded = _load_calibration_song(archive / "songs" / song["file"])
+        if loaded is None:
+            pytest.skip("neither soundfile nor ffmpeg available")
+        y, sr = loaded
+        assert sr == SR
+        key = song["file"].removesuffix(".wav")
+        stem_key = next((k for k in gt if k.split(" - ")[0] == key.split(" - ")[0]), None)
+        ranges = gt.get(stem_key, [])
+        acc = SongAccumulator(sr, collect_feature_metrics=False)
+        block = sr // 10
+        fired: dict[int, bool] = {}
+        for i, start in enumerate(range(0, y.size, block)):
+            acc.feed(y[start : start + block], block_idx=i)
+            for k, v in acc.take_feature_flags().items():
+                fired[k] = FEATURE_FLAG_REVERSE_BASS in v
+        if ranges:
+            pos = [c for c in fired if any(a <= c <= b for a, b in ranges)]
+            if pos:
+                frac = sum(fired[c] for c in pos) / len(pos)
+                assert frac >= 0.30, f"{song['file']}: reverse_bass fired on only {frac:.2%} of labeled windows"
+        neg = [c for c in fired if not any(a <= c <= b for a, b in ranges)]
+        total_neg += len(neg)
+        total_fp += sum(fired[c] for c in neg)
+    assert total_neg > 0
+    assert total_fp / total_neg <= 0.08, f"reverse_bass FP rate {total_fp}/{total_neg} > 8%"

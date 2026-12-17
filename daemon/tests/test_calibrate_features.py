@@ -36,6 +36,7 @@ METRIC_KEYS = {
     "bpm", "pulse", "z_flat", "z_stat", "z_am", "z_wob", "z_sustain", "z_peak", "z_am_fast",
     "triplet_ac1", "triplet_ac3", "triplet_ratio", "triplet_scan_bpm",
     "bass_share", "offbeat_ratio", "wall_share", "wall_flat",
+    "rb_bac_l", "rb_bac_half", "rb_x0", "rb_xhalf", "rb_xl", "rb_z0", "rb_zhalf",  # D-588
 }
 
 

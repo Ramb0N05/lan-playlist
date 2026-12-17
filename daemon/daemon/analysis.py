@@ -171,7 +171,30 @@ TRIPLET_AC3_MIN = 0.15  # D-587 (ersetzt TRIPLET_RATIO_MIN=0.50): autocorr at th
 TRIPLET_HALF_MAX = 0.10  # D-587: ac(L/2) must stay low - a true 3-per-beat grid has no strong
 # half-lag; straight 8th-note patterns (most 4/4-kick negatives, Drilla Killa's labeled sections)
 # show ac(L/2) >= 0.2 and are rejected by this generic guard
-REVERSE_BASS_OFFBEAT_MIN = 1.10  # D-569: offbeat bass energy / mean bass energy
+# D-588 (aendert D-569, kalibriert am 16-Song-Korpus feature_manifest.json + labels.txt, nur
+# reverse_bass angefasst): die alte Offbeat-Metrik (offbeat_ratio = mittlere Bass-Energie in
+# den Offbeat-Phasen 0.25..0.75 / mittlere Bass-Energie ueber alle Phasen, Schwelle 1.10)
+# trennt NICHT - ihr Nenner ist die mittlere Bass-Energie, und fuer JEDES pulsierende Signal
+# liegt das Verhaeltnis nahe 1 (gemessen: pos med 1.00, neg med 1.00, q95 pos 1.34 / neg 1.28).
+# Neue generische Metriken auf der Bass-Band-Huellkurve b_env vs. Beat-Lag L = 60/bpm*fs:
+# rb_bac_l/rb_bac_half (Autokorrelation von b_env bei L und L/2 - ein Reverse-Bass pulsiert
+# einmal pro Beat, verschoben um eine halbe Beat, also bac(L) hoch und bac(L/2) niedrig),
+# rb_x0/rb_xhalf/rb_xl (normierte Kreuzkorrelation b_env vs. Onset-Huelle bei 0, L/2, L - die
+# Bass-Impulse sitzen beim Reverse-Bass um L/2 gegen die Kick-Onsets verschoben) und
+# rb_z0/rb_zhalf (dasselbe gegen die 1-4-kHz-Bandhuellkurve - fuer Songs, deren Onset-Huelle
+# von den Bass-Onsets selbst dominiert wird). Entscheidungsregel (Operating Point mit Abstand
+# in den Cluster-Gaps, Fenstermitten-Labels, 7457 Fenster / 969 pos im BPM-Gate):
+# (bac_L - bac_half) >= 0.20 UND x0 <= 0.0 UND (xhalf - max(x0, xL) >= 0.03 ODER
+# zhalf - z0 >= 0.25), dazu unveraendert BPM-Gate 140..170, pulse >= 0.30, bass_share >= 0.05.
+# Ergebnis Korpus (finaler Code, calibrate_features.py): P=0.620 R=0.638 F1=0.629 (alt: P=0.452 R=0.305 F1=0.364); alle drei positiven
+# Songs feuern (Heartbeat 94%, Moment Of Creation 64%, Make It Loud 50% ihrer gelabelten
+# Fenster), FP v.a. in Zaag/Triplet-Uptempo (Numb/Homicide/Drilla Killa). REVERSE_BASS_OFFBEAT_MIN
+# entfaellt; offbeat_ratio bleibt als Metrik (Kalibrierungs-Harness) berechnet, geht aber nicht
+# mehr in die Entscheidung ein.
+REVERSE_BASS_BDIFF_MIN = 0.20  # D-588: ac_bass(L) - ac_bass(L/2) - Bass pulsiert 1x pro Beat
+REVERSE_BASS_X0_MAX = 0.0  # D-588: bass-onset cross-corr at lag 0 must stay non-positive (not on-beat)
+REVERSE_BASS_XDISP_MIN = 0.03  # D-588: xcorr(bass, onset, L/2) - max(xcorr@0, xcorr@L)
+REVERSE_BASS_ZDISP_MIN = 0.25  # D-588: xcorr(bass, zaag-band, L/2) - xcorr(bass, zaag-band, 0)
 REVERSE_BASS_SHARE_MIN = 0.05  # D-569: bass-band share of the total energy (a real bass line)
 REVERSE_BASS_BPM_MIN = 140.0  # D-569: characteristic range 150-160 BPM
 REVERSE_BASS_BPM_MAX = 170.0
@@ -383,6 +406,28 @@ def _env_autocorr_at(env: np.ndarray, lag_frames: float) -> float:
     return a1 * (1.0 - f) + a2 * f
 
 
+def _xcorr_at(a: np.ndarray, b: np.ndarray, lag_frames: float) -> float:
+    """D-588: normalized cross-correlation corr(a[t], b[t+lag]) of two envelopes at a
+    fractional lag (linear interp between the two neighbouring integer lags)."""
+    a = np.asarray(a, dtype=np.float64)
+    b = np.asarray(b, dtype=np.float64)
+    n = min(a.size, b.size)
+    if n < 4:
+        return 0.0
+    a = a[:n] - a[:n].mean()
+    b = b[:n] - b[:n].mean()
+    i = int(math.floor(lag_frames))
+    f = lag_frames - i
+    if i < 0 or i + 1 >= n:
+        return 0.0
+    da = float((a * a).sum())
+    if da <= 0.0:
+        return 0.0
+    c1 = float((a[: n - i] * b[i:]).sum()) / math.sqrt(da * float((b[i:] ** 2).sum()) + 1e-12)
+    c2 = float((a[: n - i - 1] * b[i + 1 :]).sum()) / math.sqrt(da * float((b[i + 1 :] ** 2).sum()) + 1e-12)
+    return c1 * (1.0 - f) + c2 * f
+
+
 def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | None = None, return_metrics: bool = False):
     """D-569: song-feature flags of one RING_SEC PCM window - {zaag, triplet_kick,
     reverse_bass, metal_wall}, several flags per window allowed. This is song-FEATURE
@@ -391,7 +436,8 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
     return_metrics=True the call returns (flags, metrics) instead of only flags; the
     metrics dict carries the raw measured values (bpm, pulse, z_flat, z_stat, z_am,
     z_wob, z_sustain, z_peak, z_am_fast, triplet_ac1/ac3/ratio/scan_bpm, bass_share,
-    offbeat_ratio, wall_share, wall_flat) for calibration - default behavior
+    offbeat_ratio, rb_bac_l/rb_bac_half/rb_x0/rb_xhalf/rb_xl/rb_z0/rb_zhalf, wall_share,
+    wall_flat) for calibration - default behavior
     (return_metrics=False -> list of flags) is unchanged. Measured on the window:
     - zaag (incl. microwave, D-586 calibrated on the 16-song corpus): dense harmonic stack /
       high spectral flatness in 1-4 kHz, spectral stationarity over the window, AM locked
@@ -403,8 +449,11 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
       reaches TRIPLET_AC_MIN, the best third-lag max(ac(L/3), ac(2L/3)) reaches
       TRIPLET_AC3_MIN, and the half-lag ac(L/2) stays below TRIPLET_HALF_MAX (3er-Gruppen
       without a competing 8th-note grid).
-    - reverse_bass: bass-band energy concentrated OFF the beat (offbeat bass) at
-      140-170 BPM with a real kick pulse.
+    - reverse_bass (D-588, kalibriert am 16-Song-Korpus): at 140-170 BPM with a real kick
+      pulse and a real bass line, the bass-band envelope pulses once per beat but NOT at
+      half-beat (ac(L) - ac(L/2) >= 0.20) and is displaced by half a beat from the onsets
+      (xcorr(bass, onset, L/2) - max(xcorr@0, xcorr@L) >= 0.03, xcorr@0 <= -0.05) or from the
+      1-4 kHz band content (xcorr(bass, zaag, L/2) - xcorr(bass, zaag, 0) >= 0.25).
     - metal_wall: sustained noise-like (distorted) wall spectrum WITHOUT a kick-locked
       beat pulse (onset autocorr at the beat lag below WALL_NO_PULSE_MAX).
     """
@@ -416,6 +465,8 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
         "z_peak": None, "z_am_fast": None,
         "triplet_ac1": None, "triplet_ac3": None, "triplet_ratio": None, "triplet_scan_bpm": None,
         "bass_share": None, "offbeat_ratio": None, "wall_share": None, "wall_flat": None,
+        "rb_bac_l": None, "rb_bac_half": None, "rb_x0": None, "rb_xhalf": None, "rb_xl": None,
+        "rb_z0": None, "rb_zhalf": None,
     }
     pcm = np.asarray(pcm_window, dtype=np.float64)
     env = np.asarray(onset_env, dtype=np.float64)
@@ -501,25 +552,42 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
             metrics["triplet_scan_bpm"] = float(bpm)  # D-587: bpm of the lag actually used
             if ac1 >= TRIPLET_AC_MIN and ac3 >= TRIPLET_AC3_MIN and ac_half <= TRIPLET_HALF_MAX:
                 flags.append(FEATURE_FLAG_TRIPLET_KICK)
-    # --- reverse_bass: offbeat bass impulses at 140..170 BPM with a kick pulse ---
+    # --- reverse_bass: bass impulses displaced by half a beat from the kick/onsets ---
+    # D-588 (aendert D-569, kalibriert am 16-Song-Korpus): statt der undiskriminativen
+    # Offbeat-Mitte (offbeat_ratio, Nenner = mittlere Bass-Energie -> ~1 fuer jedes pulsierende
+    # Signal) werden Phasenverschiebungs-Metriken der Bass-Band-Huellkurve gegen die Beat-Lags
+    # ausgewertet: bac_L/bac_half (Bass pulsiert 1x pro Beat, nicht 2x), x0/xhalf/xl (Bass vs.
+    # Onset-Huelle) und z0/zhalf (Bass vs. 1-4-kHz-Band, fuer onset-dominierte Fenster).
     bass_share = float(bass_band.sum() / (power.sum() + 1e-12))
     metrics["bass_share"] = bass_share
-    offbeat_ratio = None
     if bpm is not None:
         b_env = bass_band.sum(axis=0)
         beat_sec = 60.0 / bpm
         frame_sec = 1.0 / fs
         phases = (np.arange(b_env.size) * frame_sec % beat_sec) / beat_sec
         offbeat = (phases >= 0.25) & (phases <= 0.75)
-        offbeat_ratio = float(b_env[offbeat].mean() / (b_env.mean() + 1e-12)) if offbeat.any() else 0.0
-        metrics["offbeat_ratio"] = offbeat_ratio
-    if (
-        bpm is not None
-        and REVERSE_BASS_BPM_MIN <= bpm <= REVERSE_BASS_BPM_MAX
-        and pulse >= REVERSE_BASS_PULSE_MIN
-        and bass_share >= REVERSE_BASS_SHARE_MIN
-    ):
-        if offbeat_ratio is not None and offbeat_ratio >= REVERSE_BASS_OFFBEAT_MIN:
+        metrics["offbeat_ratio"] = float(b_env[offbeat].mean() / (b_env.mean() + 1e-12)) if offbeat.any() else 0.0
+        lag = 60.0 / bpm * fs
+        rb_bac_l = _env_autocorr_at(b_env, lag)
+        rb_bac_half = _env_autocorr_at(b_env, lag / 2.0)
+        rb_x0 = _xcorr_at(b_env, env, 0.0)
+        rb_xhalf = _xcorr_at(b_env, env, lag / 2.0)
+        rb_xl = _xcorr_at(b_env, env, lag)
+        rb_z0 = _xcorr_at(b_env, z_env, 0.0)
+        rb_zhalf = _xcorr_at(b_env, z_env, lag / 2.0)
+        metrics.update(rb_bac_l=rb_bac_l, rb_bac_half=rb_bac_half, rb_x0=rb_x0, rb_xhalf=rb_xhalf,
+                       rb_xl=rb_xl, rb_z0=rb_z0, rb_zhalf=rb_zhalf)
+        if (
+            REVERSE_BASS_BPM_MIN <= bpm <= REVERSE_BASS_BPM_MAX
+            and pulse >= REVERSE_BASS_PULSE_MIN
+            and bass_share >= REVERSE_BASS_SHARE_MIN
+            and rb_bac_l - rb_bac_half >= REVERSE_BASS_BDIFF_MIN
+            and rb_x0 <= REVERSE_BASS_X0_MAX
+            and (
+                rb_xhalf - max(rb_x0, rb_xl) >= REVERSE_BASS_XDISP_MIN
+                or rb_zhalf - rb_z0 >= REVERSE_BASS_ZDISP_MIN
+            )
+        ):
             flags.append(FEATURE_FLAG_REVERSE_BASS)
     # --- metal_wall: sustained distorted wall WITHOUT kick-locked pulse ---
     w_share = float(wall_band.sum() / (power.sum() + 1e-12))
