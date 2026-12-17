@@ -4,7 +4,7 @@
 // the effectively stored wave, coverage 0..100 with 100 only at present >= expected (99.9%
 // still shows 99), clamps. D-579: cardCoverage counts stable across plays (no restart at 0
 // per play, no drop after a near-100% play) - the play frontier is not an input.
-import { expectedBlockCount, countPresentBlocks, coveragePercent, cardCoverage, COVERAGE_BLOCK_MS } from "../src/lib/coverage.ts";
+import { expectedBlockCount, countPresentBlocks, coveragePercent, cardCoverage, missingBlocks, COVERAGE_BLOCK_MS } from "../src/lib/coverage.ts";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -120,6 +120,19 @@ for (const mode of ["partial_refetch", "full_revalidation"]) {
 }
 eq(cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isCurrent: true, recordMode: null }).pulsing, false, "card: no pulse without record mode");
 eq(cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isCurrent: false, recordMode: "initial" }).pulsing, false, "card: no pulse when not current");
+
+// D-584: missingBlocks - expected minus present, clamped at 0; expected falls back to the
+// value list length when no totalBlocks is given (api mode)
+{
+  const wave = [1, null, 2, null, 3]; // 3 present of 5
+  eq(missingBlocks(10, wave), 7, "D-584: 10 expected, 3 present -> 7 missing");
+  eq(missingBlocks(3, wave), 0, "D-584: 3 expected, 3 present -> 0 missing");
+  eq(missingBlocks(2, wave), 0, "D-584: clamped at 0 (more present than expected)");
+  eq(missingBlocks(null, wave), 2, "D-584: no totalBlocks -> expected = values.length (5) -> 2 missing");
+  eq(missingBlocks(undefined, null), 0, "D-584: no values, no expected -> 0");
+  eq(missingBlocks(100, null), 100, "D-584: no values at all -> all expected blocks missing");
+  eq(missingBlocks(0, wave), 2, "D-584: expected 0 is not a valid raster -> falls back to values.length");
+}
 
 if (failures > 0) {
   console.error(`${failures} coverage_unit_check assertion(s) failed`);

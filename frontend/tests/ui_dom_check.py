@@ -5206,7 +5206,7 @@ def main() -> int:
                 cov = has("song-detail-waveform-coverage")
                 assert cov.is_displayed(), "D-575: coverage circle visible on desktop"
                 assert cov.text.strip() == "✓", f"D-575: 100% coverage -> check mark: {cov.text!r}"
-                assert cov.get_attribute("title") == "Coverage", "D-575: tooltip title=Coverage"
+                assert cov.get_attribute("title") == "Coverage 100 % – vollständig", "D-584: complete -> hover title says fully covered"
                 assert "bg-emerald-600" in (cov.get_attribute("class") or ""), "D-575: complete -> emerald"
                 assert "coverage-pulse" not in (cov.get_attribute("class") or ""), "D-575: complete -> no pulse"
                 assert "%" not in cov.text, "D-575: no percent sign in the circle"
@@ -5218,6 +5218,7 @@ def main() -> int:
                 _settle(0.8)
                 cov = has("song-detail-waveform-coverage")
                 assert cov.text.strip() == "50", f"D-575: 300/600 blocks -> 50: {cov.text!r}"
+                assert cov.get_attribute("title") == "Coverage 50 % – 300 Blöcke fehlen", f"D-584: partial -> hover title lists the missing blocks: {cov.get_attribute('title')!r}"
                 assert "bg-emerald-600" not in (cov.get_attribute("class") or ""), "D-575: partial -> not emerald"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 # mobile viewport -> circle still visible (all viewports since the D-575
@@ -5511,6 +5512,97 @@ def main() -> int:
                 set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
 
             check("d583-legend-icons-32px-and-waveform-icons-square", c_d583_legend_icons_32px_and_waveform_icons_square)
+
+            def c_d584_coverage_missing_hover_and_export_button():
+                # D-584: (a) hovering the coverage circle shows the still missing blocks in
+                # the title (covered in d575); here: the export button next to the circle -
+                # same size (h-6 w-6), directly left (bottom-1 right-8), desktop-only on the
+                # cards (hidden md:flex), all viewports in the dialog, testids
+                # {row}-waveform-coverage-export / song-detail-waveform-export; clicking it
+                # downloads waveform-<track>-<ts>.json via the server export endpoint
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000)
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(300)}, "partial", 60000)
+                # t1 gets NO recording row -> its card has no waveform data -> no export button
+                def _del_t1(db):
+                    from sqlalchemy import delete as _delete
+
+                    db.execute(_delete(TrackWaveformRecording).where(
+                        TrackWaveformRecording.event_id == 1, TrackWaveformRecording.spotify_track_id == "t1"
+                    ))
+                _with_db(daemon_db, _del_t1)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    _settle(0.25)
+                driver.set_window_size(1280, 2000)  # desktop
+                _settle(0.5)
+                geo = driver.execute_script(
+                    "const cov = document.querySelector(\"[data-testid='queue-item-2-waveform-coverage']\");"
+                    "const btn = document.querySelector(\"[data-testid='queue-item-2-waveform-coverage-export']\");"
+                    "const row = document.querySelector(\"[data-testid='queue-item-2']\");"
+                    "if (!cov || !btn || !row) return null;"
+                    "const c = cov.getBoundingClientRect(); const b = btn.getBoundingClientRect(); const r = row.getBoundingClientRect();"
+                    "return {"
+                    " covSize: [c.width, c.height], btnSize: [b.width, b.height],"
+                    " btnRightGap: r.right - b.right, btnBottomGap: r.bottom - b.bottom,"
+                    " covTitle: cov.getAttribute('title'), btnTitle: btn.getAttribute('title'),"
+                    " btnVisible: btn.offsetParent !== null || getComputedStyle(btn).display !== 'none'"
+                    "};"
+                )
+                assert geo, "D-584: coverage circle and export button must exist on the card with waveform data"
+                assert geo["btnSize"] == [24, 24] or abs(geo["btnSize"][0] - 24) <= 1 and abs(geo["btnSize"][1] - 24) <= 1, f"D-584: export button same size as coverage circle (h-6 w-6 = 24px): {geo['btnSize']}"
+                assert abs(geo["btnSize"][0] - geo["covSize"][0]) <= 1 and abs(geo["btnSize"][1] - geo["covSize"][1]) <= 1, f"D-584: export button exactly as large as the coverage symbol: {geo}"
+                assert abs(geo["btnRightGap"] - 32) <= 1.5, f"D-584: export button at right-8 (32px from card right): {geo['btnRightGap']}"
+                assert abs(geo["btnBottomGap"] - 4) <= 1.5, f"D-584: export button at bottom-1 (4px from card bottom): {geo['btnBottomGap']}"
+                assert geo["btnVisible"], "D-584: export button visible on desktop card"
+                assert geo["btnTitle"] == "Waveform als JSON exportieren", f"D-584: german button title: {geo['btnTitle']!r}"
+                assert geo["covTitle"] == "Coverage 100 % – vollständig", f"D-584: complete card hover title: {geo['covTitle']!r}"
+                # card without waveform data -> no export button (t1 has no recording here)
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform-coverage-export']"), "D-584: no export button without waveform data"
+                # mobile: card button hidden (hidden md:flex), circle hidden too
+                driver.set_window_size(375, 900)
+                _settle(0.5)
+                btn_m = driver.execute_script(
+                    "const btn = document.querySelector(\"[data-testid='queue-item-2-waveform-coverage-export']\");"
+                    "return btn ? getComputedStyle(btn).display : null;"
+                )
+                assert btn_m in (None, "none"), f"D-584: card export button desktop-only (hidden md:flex): {btn_m}"
+                driver.set_window_size(1280, 2000)
+                # dialog: export button on ALL viewports + click downloads a JSON file
+                has("cover-2").click()
+                has("song-detail-waveform-export")
+                _settle(0.5)
+                driver.execute_script(
+                    "window.__downloads = [];"
+                    "const orig = HTMLAnchorElement.prototype.click;"
+                    "HTMLAnchorElement.prototype.click = function() { window.__downloads.push(this.download); };"
+                )
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-waveform-export']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.execute_script("return window.__downloads || [];"):
+                    _settle(0.25)
+                downloads = driver.execute_script("return window.__downloads || [];")
+                assert downloads and downloads[0].startswith("waveform-t2-") and downloads[0].endswith(".json"), f"D-584: click downloads waveform-t2-*.json: {downloads}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                _settle(0.5)
+                driver.set_window_size(375, 900)
+                has("cover-2").click()
+                has("song-detail-waveform-export")
+                _settle(0.5)
+                btn_d = driver.execute_script(
+                    "const btn = document.querySelector(\"[data-testid='song-detail-waveform-export']\");"
+                    "return btn ? getComputedStyle(btn).display : null;"
+                )
+                assert btn_d not in (None, "none"), f"D-584: dialog export button visible on mobile too (all viewports): {btn_d}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                driver.set_window_size(1280, 2000)
+                # restore the seeded state for later checks
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
+
+            check("d584-coverage-missing-hover-and-export-button", c_d584_coverage_missing_hover_and_export_button)
 
             def c_d579_coverage_counts_stored_wave_not_frontier():
                 # D-579: the coverage circle shows stored/expected blocks of the

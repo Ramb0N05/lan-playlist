@@ -719,6 +719,49 @@ def test_d536_admin_playlist_waveform_complete(client, api_db, seeded, monkeypat
     assert r.json()["complete"] == {}
 
 
+# --- D-584: waveform JSON export endpoint (values + history + flags + metrics) ---
+
+
+def test_d584_waveform_export_endpoint(client, api_db, seeded, monkeypatch):
+    from app.models import TrackWaveformRecording
+
+    event = seeded["event"]
+    _seed_recording(api_db, event, "t-exp", range(100), 10000, status="partial", plays=2, pending=1)
+    row = api_db.execute(select(TrackWaveformRecording).where(
+        TrackWaveformRecording.event_id == event.id, TrackWaveformRecording.spotify_track_id == "t-exp"
+    )).scalar_one()
+    row.analysis_history = _json.dumps({"blocks": {"0": [[0.5, 0.5], [0.6, 0.6]]}, "bpm": [120.0, 121.0], "flags": {"5": [["zaag"]]}})
+    row.feature_flags = _json.dumps({"5": ["zaag"]})
+    row.energy_score = 77
+    row.bpm = 120.5
+    row.track_key = 3
+    row.track_mode = 1
+    api_db.commit()
+    r = client.get("/api/public/waveforms/t-exp/export")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["spotify_track_id"] == "t-exp"
+    assert body["event_id"] == event.id
+    assert body["status"] == "partial" and body["block_ms"] == 100 and body["duration_ms"] == 10000
+    assert body["values"] == {str(i): [0.5, 0.5] for i in range(100)}  # raw blocks incl. gaps
+    assert body["analysis_history"]["blocks"]["0"] == [[0.5, 0.5], [0.6, 0.6]]  # measurement history
+    assert body["analysis_history"]["flags"] == {"5": [["zaag"]]}
+    assert body["feature_flags"] == {"5": ["zaag"]}
+    assert body["energy_score"] == 77 and body["bpm"] == 120.5
+    assert body["track_key"] == 3 and body["track_mode"] == 1
+    assert body["recording_plays"] == 2 and body["revalidation_pending"] == 1
+    assert body["exported_at"]
+    # unknown track -> 404 with German message
+    r = client.get("/api/public/waveforms/t-unknown/export")
+    assert r.status_code == 404
+    assert r.json()["error"]["message"] == "Keine Aufnahme vorhanden"
+    # outside daemon mode -> 404 as well
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("app.routes.public.get_settings", lambda: SimpleNamespace(waveform_source="api"))
+    assert client.get("/api/public/waveforms/t-exp/export").status_code == 404
+
+
 # --- D-544: waveform_record_mode of the current song (status + SSE snapshot) ---
 
 

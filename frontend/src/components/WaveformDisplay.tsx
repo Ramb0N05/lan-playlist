@@ -37,6 +37,7 @@ import {
 } from "../lib/featureFlags";
 import { FeatureIcon } from "./FeatureIcon";
 import { camelotCode, camelotColor, tonalityTitle, type Tonality } from "../lib/tonality";
+import { missingBlocks } from "../lib/coverage";
 
 // D-504: SVG node budget per visible page - beyond 50,000 waveform bar nodes the bars
 // switch to path rendering (one path per channel half, same look, same testids)
@@ -70,6 +71,8 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   coveragePulsing = false,
   coverageTestId,
   coverageDesktopOnly = false,
+  onExportWaveform,
+  exportTestId,
 }: {
   values: ([number, number] | null)[] | null | undefined;
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) - fixed bar positions
@@ -89,6 +92,8 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   coveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
   coverageTestId?: string; // D-575: data-testid of the circle (undefined -> no circle)
   coverageDesktopOnly?: boolean; // D-575: true on the cards (hidden md:flex), false in the dialog (all viewports)
+  onExportWaveform?: () => void; // D-584: export handler - button rendered only when set (call sites set it only when waveform data exists)
+  exportTestId?: string; // D-584: data-testid of the export button (rendered only together with onExportWaveform)
 }) {
   const hasValues = values != null && values.length > 0;
   const spanRef = useRef<HTMLSpanElement>(null);
@@ -205,6 +210,13 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   const energyVisible = energy != null;
   const showBadges = tonality != null || bpm != null || energyVisible;
   const showCoverage = coverageTestId != null && coverage != null;
+  // D-584: hover title of the coverage circle lists the still missing blocks
+  // (expected raster minus present blocks of the effectively stored wave)
+  const coverageMissing = showCoverage ? missingBlocks(totalBlocks ?? null, values) : 0;
+  const coverageTitle = coverageDone
+    ? "Coverage 100 % – vollständig"
+    : `Coverage ${coverage} % – ${coverageMissing} Block${coverageMissing === 1 ? "" : "e"} fehlen`;
+  const showExport = onExportWaveform != null && exportTestId != null;
   if (!hasValues && !showBadges && !showCoverage) return null; // D-485: no data -> no placeholder, render nothing
   return (
     <>
@@ -296,13 +308,31 @@ export const WaveformDisplay = memo(function WaveformDisplay({
       {showCoverage && (
         <span
           data-testid={coverageTestId}
-          title="Coverage"
+          // D-584: hover shows the number of still missing blocks (or "vollständig" at 100%)
+          title={coverageTitle}
           className={`absolute bottom-1 right-1 z-10 flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold ${
             coverageDesktopOnly ? "hidden md:flex" : ""
           } ${coverageDone ? "bg-emerald-600 text-emerald-50" : "bg-neutral-800/80 text-neutral-200"} ${coveragePulsing ? "coverage-pulse" : ""}`}
         >
           {coverageDone ? "✓" : coverage}
         </span>
+      )}
+      {/* D-584: export button directly left of the coverage circle - same size (h-6 w-6),
+          same positioning logic (bottom-1, right-8 so it sits right next to the circle at
+          right-1), same desktop-only rule as the coverage circle (hidden md:flex on the
+          cards, all viewports in the dialog); rendered only when the call site provides a
+          handler (i.e. waveform data exists) */}
+      {showExport && (
+        <button
+          type="button"
+          data-testid={exportTestId}
+          title="Waveform als JSON exportieren"
+          aria-label="Waveform als JSON exportieren"
+          onClick={onExportWaveform}
+          className={`absolute bottom-1 right-8 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-neutral-800/80 text-[10px] text-neutral-200 hover:bg-neutral-700 ${coverageDesktopOnly ? "hidden md:flex" : ""}`}
+        >
+          ⬇
+        </button>
       )}
     </>
   );

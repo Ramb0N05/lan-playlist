@@ -375,6 +375,56 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
     return {"waveforms": out, "bpms": bpms, "keys": keys, "complete": complete, "energies": energies, "flags": flags}  # D-536/D-549/D-570: maps empty in api/off mode
 
 
+@router.get("/waveforms/{track_id}/export")
+def public_waveform_export(track_id: str, db: Session = Depends(get_db)):
+    """D-584: DB-only JSON export of one song's waveform recording - the raw 100 ms
+    blocks (seconds), the full measurement history (analysis_history, incl. per-block
+    block history and flags), the feature flags and all stored metrics of the
+    TrackWaveformRecording row. Never calls the Spotify API. Daemon mode only;
+    404 without a recording row (also outside daemon mode)."""
+    from fastapi import HTTPException
+
+    if get_settings().waveform_source != "daemon":
+        raise HTTPException(status_code=404, detail={"error": {"code": "no_recording", "message": "Keine Aufnahme vorhanden"}})
+    from ..services import waveform_recording
+
+    event = _active_event(db)
+    row = waveform_recording.get_recording(db, event.id, track_id) if event is not None else None
+    if row is None:
+        raise HTTPException(status_code=404, detail={"error": {"code": "no_recording", "message": "Keine Aufnahme vorhanden"}})
+
+    def _loads(raw):
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw)
+        except Exception:
+            return None
+
+    return {
+        "spotify_track_id": track_id,
+        "event_id": event.id,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "duration_ms": row.duration_ms,
+        "status": row.status,
+        "block_ms": row.block_ms,
+        "recording_plays": row.recording_plays,
+        "revalidation_pending": row.revalidation_pending,
+        "noise_pending_count": row.noise_pending_count,
+        "bpm": row.bpm,
+        "track_key": row.track_key,
+        "track_mode": row.track_mode,
+        "median_dbfs": row.median_dbfs,
+        "dynamics_db": row.dynamics_db,
+        "silence_share": row.silence_share,
+        "energy_score": row.energy_score,
+        "intro_peak_db": row.intro_peak_db,
+        "values": _loads(row.seconds),
+        "analysis_history": _loads(row.analysis_history),
+        "feature_flags": _loads(row.feature_flags),
+    }
+
+
 @router.get("/stats/charts")
 def public_stats_charts(db: Session = Depends(get_db)):
     """Aggregate chart data for the public page: songs per user (no budgets), adds per day

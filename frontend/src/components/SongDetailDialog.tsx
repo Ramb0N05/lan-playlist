@@ -19,6 +19,7 @@ import { WaveformDisplay } from "./WaveformDisplay";
 import { FeatureIcon } from "./FeatureIcon";
 import { copyText } from "../lib/clipboard";
 import { cardCoverage } from "../lib/coverage";
+import { exportWaveformJson } from "../lib/export";
 import { formatDateTime } from "../lib/datetime";
 import { FEATURE_COLORS, FEATURE_FLAG_PRIORITY } from "../lib/featureFlags";
 import type { Tonality } from "../lib/tonality";
@@ -211,6 +212,10 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 coverageDone={coverageDone}
                 coveragePulsing={coveragePulsing}
                 coverageTestId="song-detail-waveform-coverage"
+                // D-584: waveform JSON export button next to the coverage circle (all
+                // viewports in the dialog, like the circle); only when waveform data exists
+                onExportWaveform={wf?.values && song.spotify_track_id ? () => void exportWaveformJson(song.spotify_track_id!) : undefined}
+                exportTestId={wf?.values && song.spotify_track_id ? "song-detail-waveform-export" : undefined}
               />
               {playheadPct !== null && <Playhead variant="line" percent={playheadPct} testId="song-detail-playhead" />}
             </div>

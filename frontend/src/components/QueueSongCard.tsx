@@ -8,6 +8,7 @@ import { formatDuration } from "./ui";
 import { Playhead } from "./Playhead";
 import { WaveformDisplay } from "./WaveformDisplay";
 import type { Tonality } from "../lib/tonality";
+import { exportWaveformJson } from "../lib/export";
 
 export interface QueueSongItem {
   position: number;
@@ -154,6 +155,10 @@ export const QueueSongCard = memo(function QueueSongCard({
           coveragePulsing={waveformCoveragePulsing}
           coverageTestId={waveformCoverage != null ? `${testIds.row}-waveform-coverage` : undefined}
           coverageDesktopOnly
+          // D-584: waveform JSON export button next to the coverage circle (same size and
+          // desktop-only rule); rendered only when waveform data and a track id exist
+          onExportWaveform={waveform && item.spotify_track_id ? () => void exportWaveformJson(item.spotify_track_id!) : undefined}
+          exportTestId={waveform && item.spotify_track_id ? `${testIds.row}-waveform-coverage-export` : undefined}
         />
       )}
       {/* D-565: the current row's fill bar is the shared "bar" playhead variant */}

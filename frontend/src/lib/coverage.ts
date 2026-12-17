@@ -32,6 +32,13 @@ export function coveragePercent(presentBlocks: number, expectedBlocks: number): 
   return Math.floor((present / expectedBlocks) * 100);
 }
 
+// D-584: number of blocks still missing for a full raster - expected minus present,
+// clamped at 0. expected falls back to the value list length (api mode has no totalBlocks)
+export function missingBlocks(expectedBlocks: number | null | undefined, values: readonly (unknown | null)[] | null | undefined): number {
+  const expected = Number.isFinite(expectedBlocks as number) && (expectedBlocks as number) > 0 ? Math.floor(expectedBlocks as number) : values ? values.length : 0;
+  return Math.max(0, expected - countPresentBlocks(values));
+}
+
 // D-575/D-579: per-card coverage computation shared by PublicHome, UserView and
 // SongDetailDialog. expected = wf.totalBlocks (daemon raster) or the fallback
 // expectedBlockCount(duration_ms); present = the non-null values of the effectively stored
