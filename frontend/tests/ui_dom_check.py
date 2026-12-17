@@ -1323,11 +1323,13 @@ def main() -> int:
             driver.get(BACKEND_URL)  # pristine state (CDP override/cookies reset), full reload required
             has("chart-public-partial-plays")  # wait for chart-public-partial-plays instead of fixed sleep
             # E2: the partial plays chart renders with the same "#position title" labels
-            pdata = driver.execute_script(
+            # (retry: the recharts <text> labels can paint slightly after the container -
+            # a single immediate read flakes under CI load)
+            pdata = wait_js(
                 "const c = document.querySelector(\"[data-testid='chart-public-partial-plays']\");"
                 "if (!c) return null;"
-                "return {ticks: Array.from(c.querySelectorAll('text')).map((t) => t.textContent).filter(Boolean),"
-                " h: c.getBoundingClientRect().height};"
+                "const ticks = Array.from(c.querySelectorAll('text')).map((t) => t.textContent).filter(Boolean);"
+                "return ticks.length ? {ticks: ticks, h: c.getBoundingClientRect().height} : null;"
             )
             assert pdata, "chart-public-partial-plays not rendered"
             # D-445: the partial chart hides song titles - category labels are "#{position}" only
@@ -5371,8 +5373,11 @@ def main() -> int:
                     "const cs = getComputedStyle(cardEl);"
                     "return {vw: window.innerWidth, vh: window.innerHeight, dlg: {left: dlg.left, top: dlg.top, w: dlg.width, h: dlg.height}, card: {left: card.left, top: card.top, w: card.width, h: card.height}, radius: cs.borderTopLeftRadius, overflow: cs.overflowY};"
                 )
-                assert abs(mgeo["card"]["w"] - mgeo["vw"]) <= 1.5 and abs(mgeo["card"]["h"] - mgeo["vh"]) <= 1.5, f"D-577: mobile card fills the viewport (fullscreen): {mgeo}"
-                assert abs(mgeo["card"]["left"]) <= 1.5 and abs(mgeo["card"]["top"]) <= 1.5, f"D-577: mobile card at the viewport origin: {mgeo}"
+                # the wrapper is fixed inset-0, so the card must fill the WHOLE wrapper
+                # (compare against the wrapper rect - window.innerWidth includes the
+                # headless scrollbar and is ~15px wider than the layout viewport)
+                assert abs(mgeo["card"]["w"] - mgeo["dlg"]["w"]) <= 1.5 and abs(mgeo["card"]["h"] - mgeo["dlg"]["h"]) <= 1.5, f"D-577: mobile card fills the fullscreen wrapper: {mgeo}"
+                assert abs(mgeo["card"]["left"] - mgeo["dlg"]["left"]) <= 1.5 and abs(mgeo["card"]["top"] - mgeo["dlg"]["top"]) <= 1.5, f"D-577: mobile card at the wrapper origin: {mgeo}"
                 assert mgeo["radius"] == "0px", f"D-577: mobile card rounded-none: {mgeo['radius']}"
                 assert mgeo["overflow"] == "auto", f"D-577: mobile card overflow-y-auto: {mgeo['overflow']}"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
@@ -5469,6 +5474,8 @@ def main() -> int:
                 # (track change -> row finalized partial) the card still shows 99 - no drop.
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(1990)}, "growing", 200000, bpm=120.0, plays=1, pending=0)
                 _force_t1_session()  # session mode from the row: plays=1 -> full_revalidation
+                # non-flat samples (p90-p10 > NOISE_DYN_RANGE) so the play is NOT discarded as
+                # noise at play end (A3) and the stored block count survives the finalize
                 httpx.post(
                     f"{daemon_url}/api/device/heartbeat",
                     json={
@@ -5476,7 +5483,7 @@ def main() -> int:
                         "playback": {"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 13000},
                         "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
                         "default_device": "d1",
-                        "waveform_samples": [[i, [0.3, 0.3]] for i in range(130)],  # frontier of THIS play = 130
+                        "waveform_samples": [[i, [0.30 + 0.02 * (i % 3), 0.31]] for i in range(130)],  # frontier of THIS play = 130
                     },
                     headers={"X-Device-Token": "tok"},
                     timeout=5,
@@ -5506,7 +5513,13 @@ def main() -> int:
                     assert "coverage-pulse" in (covd.get_attribute("class") or ""), "D-579: dialog pulses in full_revalidation"
                     driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                     _settle(0.5)
-                    # play ends: track change to Adminsong (t2) -> t1 row finalized "partial"
+                    # play ends: track change to Adminsong (t2) -> t1 row finalized "partial".
+                    # Drop t1's legacy api TrackWaveform row first - in daemon mode the
+                    # waveforms endpoint serves that row unless a daemon recording exists, and
+                    # it would shadow the partial recording (300 api buckets -> 15%)
+                    from sqlalchemy import delete as _delete
+
+                    _with_db(daemon_db, lambda db: db.execute(_delete(TrackWaveform).where(TrackWaveform.spotify_track_id == "t1")))
                     set_device_report(daemon_db, {}, playback={"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 5000})
                     httpx.post(
                         f"{daemon_url}/api/device/heartbeat",
@@ -5530,8 +5543,16 @@ def main() -> int:
                     assert cov1b.text.strip() == "99", f"D-579: after play end the card still shows 99 (no drop): {cov1b.text!r}"
                     assert "coverage-pulse" not in (cov1b.get_attribute("class") or ""), "D-579: no pulse after play end (not current anymore)"
                 finally:
-                    # restore the seeded states for later checks
+                    # restore the seeded states for later checks (incl. t1's api TrackWaveform row)
+                    from sqlalchemy import select as _sel
+
+                    def _restore_api_wave(db):
+                        if db.execute(_sel(TrackWaveform).where(TrackWaveform.spotify_track_id == "t1")).scalar_one_or_none() is None:
+                            now = to_iso(datetime.now(timezone.utc))
+                            db.add(TrackWaveform(spotify_track_id="t1", buckets=_json.dumps([(i * 7) % 256 for i in range(300)]), status="ok", last_attempt_at=now, created_at=now))
+
                     set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                    _with_db(daemon_db, _restore_api_wave)
                     _force_t1_session()
                     driver.set_window_size(1280, 2000)
 
