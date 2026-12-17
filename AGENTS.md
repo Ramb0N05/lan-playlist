@@ -22,9 +22,16 @@ R-01: Repository layout follows spec section 21 (`backend/`, `daemon/`, `fronten
 R-02: One Docker container via `docker-compose.yml`; SQLite in a volume; LAN-only, no reverse proxy, no public exposure.
 R-03: The daemon heartbeat (ANF-107) carries `log`/`log_ack` (MOD-130) and, in waveform mode `daemon` (D-470..D-473), `waveform_samples`/`waveform_ack` plus the `waveform_record_requested` request - see the README daemon section.
 
-## CI (C-01..C-02)
+## CI (C-01..C-03)
 C-01: All automated tests run in GitHub Actions; after each push, check workflow results and fix until green.
 C-02: Workflows: `ci` (pytest backend+daemon with mocks, vite build), `container` (docker build + compose + smoke), `ui-tests` (Chromium DOM checks, screenshot per case as artifact), `windows-daemon` (daemon Windows paths + PyInstaller exe).
+C-03: Agent CI polling protocol (adaptive, no blind waits). Every job records `started`/`finished` epoch seconds and writes one JSON line per job to `$GITHUB_STEP_SUMMARY` and to the artifact `ci-timing-<job>` (file `ci-timing/ci-timing-<job>.json`, retention 30 days): `{"workflow","job","conclusion","duration_sec","started_at","finished_at"}`.
+  1. List runs: `gh run list --repo Ramb0N05/lan-playlist --branch main --limit 20 --json databaseId,name,status,conclusion,createdAt,updatedAt`
+  2. Job durations: `gh run view <run-id> --json jobs --jq '.jobs[] | {name, conclusion, startedAt, finishedAt}'`; alternatively download the `ci-timing-*` artifacts and read `ci-timing.json`.
+  3. Expected duration per job = median of (finishedAt - startedAt) over the last 10 completed runs of that job; fallbacks: ci 360 s, container 600 s, integration 300 s, windows 600 s.
+  4. Adaptive polling: elapsed = now - startedAt of the run; expected = expected duration; remaining = expected - elapsed; poll interval = clamp(remaining / 4, 5 s, 30 s) while remaining > 0, then every 10 s. Never fixed blind waits. Example: with expected 360 s do not wait 9 minutes straight; poll wider early and tighter near the expected finish.
+  5. Hard limit: 2 * expected + 600 s. If the run is still `running` at the hard limit, run `gh run rerun <run-id>` exactly once, keep polling, then report to the user. Documented negative example: an agent waited 290 s, the job was still running, then waited a blind 240 s more; the job finished after ~340 s - about 200 s wasted.
+  6. C-01 stays: after every push, poll until all affected workflows have conclusion `success` or the hard limit is reached.
 
 ## Secrets (X-01)
 X-01: No secrets in the repo; `.env` is gitignored, `.env.example` holds placeholders only (NFR-011).

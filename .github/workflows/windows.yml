@@ -16,6 +16,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Timing start
+        id: timing
+        run: echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
       # only daemon/** changes trigger this workflow; the platform-independent daemon
       # tests run once on ubuntu in ci.yml (-k "not windows" there, -k "windows" here)
       - uses: dorny/paths-filter@v3
@@ -50,3 +53,28 @@ jobs:
         with:
           name: lan-playlist-daemon-exe
           path: daemon/dist/lan-playlist-daemon.exe
+      - name: Timing summary (ci-timing.json + step summary)
+        if: always()
+        continue-on-error: true
+        env:
+          TIMING_STARTED: ${{ steps.timing.outputs.started }}
+          TIMING_JOB: ${{ github.job }}
+          TIMING_WF: ${{ github.workflow }}
+        run: |
+          end=$(date +%s)
+          start="$TIMING_STARTED"
+          dur=$((end - start))
+          conc="failure"; [ "${{ success() }}" = "true" ] && conc="success"
+          started_iso=$(date -u -d "@$start" +%Y-%m-%dT%H:%M:%SZ)
+          finished_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          line=$(printf '{"workflow":"%s","job":"%s","conclusion":"%s","duration_sec":%d,"started_at":"%s","finished_at":"%s"}' "$TIMING_WF" "$TIMING_JOB" "$conc" "$dur" "$started_iso" "$finished_iso")
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p ci-timing
+          echo "$line" > "ci-timing/ci-timing-${{ github.job }}.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: ci-timing-${{ github.job }}
+          path: ci-timing/ci-timing-${{ github.job }}.json
+          retention-days: 30
