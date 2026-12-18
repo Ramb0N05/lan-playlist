@@ -352,3 +352,79 @@ def test_public_status_day_index_zero_without_event(client, db, event):
     r = client.get("/api/public/status")
     assert r.status_code == 200
     assert r.json()["day_index"] == 0
+
+
+# --- D-601: admin endpoint clears all play counters of the active event ---
+
+
+def test_d601_clear_play_counters_resets_plays_and_partials(db, event):
+    from app.services.play_counters import bump_counter, clear_play_counters
+
+    _song(db, event, "tC", 1)
+    _song(db, event, "tD", 2)
+    bump_counter(db, event.id, "tC", plays=3, partial_plays=2)
+    bump_counter(db, event.id, "tD", plays=1, partial_plays=5)
+    db.commit()
+    n = clear_play_counters(db, event.id)
+    db.commit()
+    assert n == 2
+    for tid in ("tC", "tD"):
+        c = _counter(db, event, tid)
+        assert c.plays == 0 and c.partial_plays == 0
+    # other events are untouched
+    from datetime import timedelta as _td
+
+    other = Event(name="Alt", start_ts=to_iso(datetime.now(timezone.utc) - _td(days=10)),
+                  end_ts=to_iso(datetime.now(timezone.utc) - _td(days=9)), latest_add_time=None,
+                  active_playlist_id="pl-old", status="finished",
+                  location_lat=1.0, location_lng=1.0, timezone="Europe/Berlin",
+                  created_at=to_iso(datetime.now(timezone.utc)))
+    db.add(other)
+    db.commit()
+    bump_counter(db, other.id, "tC", plays=7, partial_plays=1)
+    db.commit()
+    assert clear_play_counters(db, event.id) == 2  # all rows of the event are always (re-)cleared
+    assert _counter(db, other, "tC").plays == 7  # other event untouched
+
+
+def test_d601_clear_endpoint_clears_and_audits(client, db, event):
+    import json
+
+    from app.models import AuditLog
+    from app.services.play_counters import bump_counter
+
+    bump_counter(db, event.id, "tC", plays=2, partial_plays=1)
+    bump_counter(db, event.id, "tD", plays=4, partial_plays=0)
+    db.commit()
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin-password-123"})
+    assert r.status_code == 200
+    r = client.post("/api/admin/playlist/play-stats/clear")
+    assert r.status_code == 200
+    assert r.json() == {"cleared": 2}
+    db.commit()
+    for tid in ("tC", "tD"):
+        c = _counter(db, event, tid)
+        assert c.plays == 0 and c.partial_plays == 0
+    entries = db.execute(select(AuditLog).where(AuditLog.action == "play_stats_clear")).scalars().all()
+    assert len(entries) == 1
+    payload = json.loads(entries[0].payload_json)
+    assert payload["event_id"] == event.id and payload["cleared"] == 2
+
+
+def test_d601_clear_endpoint_permission_and_no_event(client, db, event):
+    from app.auth.passwords import hash_password
+    from app.models import User
+
+    db.add(User(username="plain", role="user", password_hash=hash_password("user-password-123"), login_disabled=0, created_at=to_iso(datetime.now(timezone.utc))))
+    db.commit()
+    r = client.post("/api/auth/login", json={"username": "plain", "password": "user-password-123"})
+    assert r.status_code == 200
+    assert client.post("/api/admin/playlist/play-stats/clear").status_code == 403
+    # no active event -> clean 404
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin-password-123"})
+    assert r.status_code == 200
+    event.status = "finished"
+    db.commit()
+    r = client.post("/api/admin/playlist/play-stats/clear")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "no_event"

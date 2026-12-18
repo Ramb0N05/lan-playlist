@@ -81,6 +81,17 @@ def song_duration_ms(db: Session, event_id: int, spotify_track_id: str) -> int:
     return cache.duration_ms if cache is not None else 0
 
 
+def clear_play_counters(db: Session, event_id: int) -> int:
+    """D-601: reset ALL play counter rows of the event to plays = 0 and partial_plays = 0
+    (full plays and partial plays in one step). Returns the number of affected rows."""
+    rows = db.execute(select(SongPlayCounter).where(SongPlayCounter.event_id == event_id)).scalars().all()
+    for counter in rows:
+        counter.plays = 0
+        counter.partial_plays = 0
+    db.flush()
+    return len(rows)
+
+
 def backfill_play_counters(db: Session) -> int:
     """Startup backfill: rate every not-yet-rated PlayHistory row (same rating logic
     as play_confirmation) and apply its transition to the counters. Idempotent via

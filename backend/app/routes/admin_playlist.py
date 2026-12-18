@@ -311,6 +311,27 @@ async def invalidate_song_waveform(song_id: int, db: Session = Depends(get_db), 
     return {"ok": True}
 
 
+@router.post("/play-stats/clear")
+async def clear_play_stats(db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """D-601: reset ALL play counter rows of the active event to plays = 0 and
+    partial_plays = 0 (full plays and partial plays in one step). Permission like the
+    waveform-invalidate endpoints (playlist.edit); no active event -> 404.
+    Response {"cleared": n}; audit action play_stats_clear with event_id and row count."""
+    from ..services import audit, play_counters
+
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(404, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    n = play_counters.clear_play_counters(db, event.id)
+    audit.log_action(
+        db, "play_stats_clear",
+        {"event_id": event.id, "cleared": n},
+        actor_user_id=actor.id,
+    )
+    db.commit()
+    return {"cleared": n}
+
+
 @router.put("/reorder")
 async def reorder(payload: ReorderRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.reorder"))):
     event = _active_event(db)
