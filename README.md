@@ -97,10 +97,12 @@ playing AND a waveform recording is requested, the configured `heartbeat_interva
 (default 1 s) while playing, **5 s** when idle; state changes still trigger immediate
 (throttled) extra beats. After every playback report with a position the daemon sets
 the capture anchor (position + monotonic timestamp) and invalidates it on playing/track
-changes (D-501) - the capture thread interpolates each 100 ms block's index from that
-anchor instead of calling the (on Linux slow, multi-subprocess) MPRIS `get_state()` per
-block, so no blocks are lost; a seek (> 500 ms deviation) snaps the mapping to the new
-anchor. In waveform mode
+changes (D-501) - the capture thread derives each 100 ms block's index from the consumed
+frame count plus the anchor basis instead of calling the (on Linux slow, multi-subprocess)
+MPRIS `get_state()` per block, so no blocks are lost; a seek (> 500 ms deviation) snaps the
+mapping to the new anchor (D-607: the index is `snap_basis + frames_since_snap /
+BLOCK_FRAMES - 1`, strictly monotonic per read, no wall clock / FIONREAD in the index
+path, so burst reads after a stall can no longer collide). In waveform mode
 `daemon` (D-471/D-472) it additionally carries `waveform_samples` ((block_index, [l, r])
 stereo pairs per 100 ms block since the last `waveform_ack`, acknowledged via
 `waveform_ack` in the response, D-484). Since D-591 (protocol v2) the samples are sent
@@ -161,6 +163,32 @@ it empirically by comparing the waveform against the progress bar (D-538). The e
 value (estimate + surcharge) is applied via `capture.set_output_latency_ms` and logged
 in English at startup and on every change; existing recordings keep the old mapping, so
 trigger the admin invalidation once to re-record.
+Real loopback latency measurement (D-610/D-611): besides the queryable estimate, the
+daemon measures the REAL loopback latency (what the monitor actually delays) with a
+configurable method `waveform_latency_mode` (TOML key, env `DAEMON_WAVEFORM_LATENCY_MODE`;
+`click` = short click via `paplay` into the default sink, onset measured in the monitor
+record; `passive` = music onset at play start in the loopback; `lazy` = one time-to-first-
+byte measurement at the first capture start, no re-measurement before the song end;
+`hybrid` = time-to-first-byte at stream open plus click refinement before the song end;
+`active` (default) = time-to-first-byte at monitor stream open, re-measured in the last
+5 s before `duration_ms`). Measured once at daemon start and again shortly before the
+song end; results are cached in `latency_state.json` (shared with the D-596 alsa-factor
+cache) and logged. At a stop/track change the measured latency drives the tail-drain
+duration (D-609: the drain runs BEFORE the anchor change with the OLD anchor and reads at
+least the latency long; the stream stays open across the track change). With
+`waveform_auto_latency` (TOML key, env `DAEMON_WAVEFORM_AUTO_LATENCY`, default `true`)
+the measured latency REPLACES the correction completely (effective = measured, neither the
+provider estimate nor `waveform_latency_compensation_ms` is added, log shows
+`mode=auto source=measured(...)`); with `false` the legacy behavior applies
+(estimate + surcharge, `mode=legacy`). The librosa analysis runs on its own worker
+thread (D-608), so the capture read loop never stalls on analysis, and the capture
+thread auto-restarts after a crash instead of waiting for the next play start (D-613).
+Backend side, `WAVEFORM_ACK_MODE` (env, default `lazy`; `dominant` = legacy immediate
+ack, `replay` = lazy plus an explicit `waveform_replay` marker on merge failure) controls
+when `waveform_ack` is sent: with `lazy` (default since D-612) the ack for a batch rides
+with the NEXT beat's response, only after that batch's merge committed; on merge failure no
+ack is sent and the daemon resends the unacked blocks (lossless, since the daemon resends
+`> last_ack` every beat anyway).
 Pure ALSA setups are not a loopback source on their own (snd-aloop would need explicit
 routing). `numpy` and `librosa` (ISC license, D-524) are **core Python dependencies** of the
 daemon (evaluated key/BPM analysis of the PCM, see `daemon/daemon/analysis.py`) - they come
