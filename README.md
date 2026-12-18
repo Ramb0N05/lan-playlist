@@ -249,7 +249,7 @@ All automated tests run in GitHub Actions in a single `ci` workflow (`.github/wo
 - `frontend-build`: `npm ci` + `vite build`, uploads the `frontend-dist` artifact
 - `chromium-dom-checks` (needs `frontend-build`, runs only when `frontend/**`, `backend/**` or `pytest.ini` change): downloads `frontend-dist`, installs the backend test deps from `backend/pyproject.toml` (pip-cached) plus selenium, and drives headless Chromium through `frontend/tests/ui_dom_check.py`; screenshots are uploaded as the `ui-screenshots` artifact on failure
 
-## Calibration datasets and references (D-582)
+## Calibration datasets and references (D-582, final run D-590)
 
 The daemon's key/BPM analysis (`daemon/daemon/analysis.py`) is calibrated offline against four corpora (see `calibration_report.md` and `daemon/tools/`); all audio is processed **in-memory only** (zip/tar members via `BytesIO`, ffmpeg decode via pipe) and never written to disk or committed - the local download cache `calibration_cache/` is gitignored:
 
@@ -258,6 +258,8 @@ The daemon's key/BPM analysis (`daemon/daemon/analysis.py`) is calibrated offlin
 - GTZAN (1000 30 s excerpts, 10 genres): key labels by Li, T. and Chan, A. B. (City University of Hong Kong, http://visal.cs.cityu.edu.hk/downloads/#gtzankeys); tempo labels after Lerch (mir-datasets list, http://www.marsyas.info/tempo/)
 - Extended Ballroom: Marchand, U. and Peeters, G., "The Extended Ballroom Dataset", ISMIR 2016 Late-Breaking Session (4180 30 s previews, 13 dance styles, annotated tempo); Knees, P. et al. (2015), ISMIR, 364-370 (Ballroom tempo annotations)
 - Key-profile templates: Krumhansl & Kessler (1982) and Temperley, Kostka & Payne (1999); Faraldo (2017) for the EDM key-dataset methodology
+
+The four song-feature flags (zaag, triplet_kick, reverse_bass, metal_wall, D-569/D-586..D-589) were calibrated on the own archive; the final full-corpus run incl. a held-out validation split, per-flag P/R/F1 and the BPM/key Soll/Ist table are documented in `calibration_report.md` (section D-590).
 
 ## License
 
