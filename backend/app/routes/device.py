@@ -512,19 +512,24 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                     repeat_play = jump_back > REPEAT_JUMP_BACK_MS
             if not waveform_recording.needs_recording(db, wf_event.id, wf_track):
                 return None, None
-            # D-497: the request carries the recording mode (initial |
-            # full_revalidation | partial_refetch); D-493: only in partial_refetch
-            # mode it also carries the missing block indices of the window
-            # [current_block, current_block + 100] so the daemon captures exactly
-            # those blocks; refreshed with every heartbeat
+            # D-591: the request is the protocol-v2 object (action/scope/warmup/analysis);
+            # the legacy "mode" string rides in parallel for one minor version so old
+            # daemons keep working unchanged (K2 downward compatibility). D-497/D-493:
+            # scope "partial" (legacy mode "partial_refetch") also carries the missing
+            # block indices so the daemon captures exactly those blocks; refreshed with
+            # every heartbeat
             try:
                 cur_block = max(0, int(float(new_playback.get("position_ms") or 0) // 100))
             except (TypeError, ValueError):
                 cur_block = 0
             req = {
+                "action": "start",
                 "spotify_track_id": wf_track,
                 "duration_ms": wf_duration,
-                "mode": wf_mode,
+                "scope": "partial" if wf_mode == "partial_refetch" else "full",
+                "warmup": "warm",
+                "analysis": {"features": True, "bpm": True, "key": True},
+                "mode": wf_mode,  # D-591: legacy field for old daemons (parallel, one minor)
             }
             if wf_mode == "partial_refetch":
                 req["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)

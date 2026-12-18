@@ -47,20 +47,27 @@ ALLOWED_COMMANDS = {
     "open_playlist", "client_start", "client_restart", "list_devices", "set_device",
     # D-103: skip + client shuffle/loop control
     "next", "set_shuffle", "set_loop",
-    # D-516: proactive waveform record push from the backend (args identical to the
-    # heartbeat field waveform_record_requested)
+    # D-516/D-591: proactive waveform record push from the backend (args are the v2
+    # request object, identical to the heartbeat field waveform_record_requested)
     "waveform_record",
 }
 
 
 def _apply_waveform_record(capture, args: dict) -> bool:
-    """D-516: apply a pushed waveform_record command - same semantics as the
-    waveform_record_requested handling in the heartbeat loop: in mode
-    "partial_refetch" the missing_blocks list limits the capture to exactly those
-    blocks, in every other mode the whole track is captured; then request + start."""
+    """D-516/D-591: apply a pushed waveform_record command - same semantics as the
+    waveform_record_requested handling in the heartbeat loop. The args are the v2
+    request object {action: start|stop, scope: full|partial, missing_blocks?, ...};
+    a legacy args dict with only "mode" is still accepted (mode "partial_refetch" ->
+    scope partial). scope partial limits the capture to exactly the missing_blocks
+    target set, every other scope/mode captures the whole track; action "stop"
+    withdraws the request; otherwise request + start."""
     if capture is None:
         return False
-    if args.get("mode") == "partial_refetch":
+    if args.get("action") == "stop":
+        capture.set_requested(False)
+        return True
+    legacy_partial = args.get("mode") == "partial_refetch"
+    if args.get("scope") == "partial" or legacy_partial:
         capture.set_target_blocks(args.get("missing_blocks"))
     else:
         capture.set_target_blocks(None)
@@ -209,11 +216,13 @@ def create_listener(config, control, devices, capture=None) -> FastAPI:
                     return {"ok": True, "state": {"percent": result["percent"]}}
                 return result if isinstance(result, dict) else {"ok": True, "state": {"percent": result}}
             elif cmd == "waveform_record":
-                # D-516: proactive record push from the backend (fire-and-forget from the
-                # heartbeat handler); the heartbeat field stays as refresh/fallback
+                # D-516/D-591: proactive record push from the backend (fire-and-forget from the
+                # heartbeat handler); the heartbeat field stays as refresh/fallback. Args are the
+                # v2 request object (action/scope/missing_blocks/...); the legacy "mode" string is
+                # still accepted.
                 if not _apply_waveform_record(capture, args):
                     return {"ok": False, "error": {"code": "no_capture", "message": "Kein Waveform-Capture verfügbar"}}
-                return {"ok": True, "state": {"waveform_record": {"spotify_track_id": args.get("spotify_track_id"), "mode": args.get("mode")}}}
+                return {"ok": True, "state": {"waveform_record": {"spotify_track_id": args.get("spotify_track_id"), "action": args.get("action", "start"), "scope": args.get("scope", "partial" if args.get("mode") == "partial_refetch" else "full"), "mode": args.get("mode")}}}
             elif cmd == "list_devices":
                 return {"ok": True, "state": {"devices": devices.list_devices()}}
             elif cmd == "set_device":

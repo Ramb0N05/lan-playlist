@@ -700,9 +700,9 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
             await task
         except (asyncio.CancelledError, Exception):
             pass
-    # D-527: transport is gated on the request of a PREVIOUS beat - beat 0 goes out before
-    # any request, from beat 1 on the buffered samples are transported while requested
-    assert "waveform_samples" not in sends[0]
+    # D-591: transport is gated on PLAYING only (no request gate in the daemon) - beat 0
+    # already carries A's unacked sample
+    assert sends[0]["waveform_samples"] == [[1800, [0.9, 0.9]]]
     assert sends[1]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # A's unacked sample sent while A plays
     assert sends[2]["waveform_samples"] == [[1800, [0.9, 0.9]]]  # still unacked (ack stayed 1000), beat 2 still A (flip at 1001.5)
     assert cap.discarded == 0  # D-545: the track change no longer discards - pending moves to the prev buffer

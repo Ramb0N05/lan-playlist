@@ -103,19 +103,27 @@ block, so no blocks are lost; a seek (> 500 ms deviation) snaps the mapping to t
 anchor. In waveform mode
 `daemon` (D-471/D-472) it additionally carries `waveform_samples` ((block_index, [l, r])
 stereo pairs per 100 ms block since the last `waveform_ack`, acknowledged via
-`waveform_ack` in the response, D-484), and the backend answers with
-`waveform_record_requested` when it wants the daemon to record the current track - the
-request carries the recording `mode` (`initial` / `full_revalidation` /
-`partial_refetch`, D-497) and, only in `partial_refetch` mode, also `missing_blocks`,
-the block indices the recording still lacks in the
-window [current block, current block + 100] (10 s), so the daemon captures exactly those
-gaps (D-493); `loopback_available` rides along in the heavy payload. Additionally the
+`waveform_ack` in the response, D-484). Since D-591 (protocol v2) the samples are sent
+on EVERY beat while a track plays - there is no request gate in the daemon anymore; the
+backend discards samples without an active recording session (D-592). Every beat also
+carries `waveform_events`: the event list since the last beat - a `position` entry
+(position + observation timestamp) plus `track_change` / `pause` / `play` / `shuffle` /
+`loop` state changes (D-591, feeds the live display D-599). The backend answers with
+`waveform_record_requested` as a structured object (D-591):
+`{action: "start"|"stop", spotify_track_id, duration_ms, scope: "full"|"partial",
+missing_blocks?, warmup: "warm"|"cold", analysis: {features, bpm, key}}`; `scope:
+"partial"` carries `missing_blocks`, the block indices the recording still lacks, so
+the daemon captures exactly those gaps; the legacy `mode` string (`initial` /
+`full_revalidation` / `partial_refetch`, D-497) rides in parallel for one minor version
+so old daemons keep working, and old backends' mode-only requests are still accepted
+(missing fields fall back to the old behavior). `loopback_available` rides along in the
+heavy payload. Additionally the
 backend pushes a play start with a recording-needed waveform ACTIVELY to the daemon as
 the listener command `waveform_record` (args identical to the heartbeat field:
-`spotify_track_id`, `duration_ms`, `mode`, optional `missing_blocks`) via a
+`spotify_track_id`, `duration_ms`, `action`, `scope`, optional `missing_blocks`) via a
 fire-and-forget background task - the daemon starts the capture immediately instead of
 waiting for the next beat (D-516); the heartbeat field stays as refresh/fallback and the
-`waveform_ack` semantics are unchanged. No protocol change, no broadcast/multicast - the
+`waveform_ack` semantics are unchanged. No broadcast/multicast - the
 network assessment stays at ~3-6 KB/s backend<->daemon. Background tasks the backend
 spawns from worker threads (record push, immediate watchdog tick, shuffle auto-disable)
 run loop-safely (D-517): on the main event loop via `run_coroutine_threadsafe`, otherwise

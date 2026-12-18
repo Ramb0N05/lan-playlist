@@ -216,6 +216,30 @@ def test_heartbeat_record_request_only_when_data_missing(db, event, song, device
     assert req["missing_blocks"] == [i for i in range(1, 151)]
 
 
+def test_d591_heartbeat_record_request_is_v2_object_with_legacy_mode(db, event, song, device, monkeypatch):
+    # D-591: waveform_record_requested is the protocol-v2 object (action/scope/warmup/
+    # analysis); the legacy "mode" string rides in parallel for old daemons
+    _daemon_mode(monkeypatch)
+    res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    req = res["waveform_record_requested"]
+    assert req["action"] == "start"
+    assert req["spotify_track_id"] == "trk-rec" and req["duration_ms"] == 10000
+    assert req["scope"] == "full"  # initial mode -> full capture
+    assert req["warmup"] == "warm"
+    assert req["analysis"] == {"features": True, "bpm": True, "key": True}
+    assert req["mode"] == "initial"  # legacy parallel field (downward compatible, K2)
+    assert "missing_blocks" not in req  # only scope partial carries the list
+    # partial_refetch -> scope partial + missing_blocks (legacy mode kept)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[0, [0.5, 0.5]]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    wr.get_recording(db, event.id, "trk-rec").recording_plays = 2
+    db.commit()
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}), db=db, x_device_token="tok")
+    req = res["waveform_record_requested"]
+    assert req["scope"] == "partial" and req["mode"] == "partial_refetch"
+    assert isinstance(req["missing_blocks"], list) and len(req["missing_blocks"]) > 0
+
+
 def test_heartbeat_ignores_waveform_fields_in_api_mode(db, event, song, device, monkeypatch):
     _api_mode(monkeypatch)
     res = device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]]]), db=db, x_device_token="tok")

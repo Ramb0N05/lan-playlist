@@ -21,6 +21,17 @@ provider (devices.default_output_latency) estimates the current default sink's
 latency, the configured surcharge waveform_latency_compensation_ms is added, and
 the effective value is applied to the capture (set_output_latency_ms) once at start,
 on every default-sink change at a heavy beat, and once per play start.
+
+D-591: communication protocol v2. The backend's waveform_record_requested is now a
+structured object {action: start|stop, spotify_track_id, duration_ms, scope:
+full|partial, missing_blocks?, warmup: warm|cold, analysis: {features, bpm, key}};
+the legacy "mode" string is still accepted (and still sent by the backend in
+parallel for one minor version - old daemons keep working). waveform_samples are
+sent on EVERY beat while a track plays (no request gate in the daemon anymore; the
+backend discards samples without an active session, D-592). Each beat additionally
+carries waveform_events - the list of events since the last beat: a position entry
+plus track_change/pause/play/shuffle/loop state changes. Downward compatible:
+missing fields fall back to the old behavior.
 """
 
 from __future__ import annotations
@@ -84,23 +95,26 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, waveform_samples_prev: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, feature_flags: list | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, waveform_samples_prev: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, feature_flags: list | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None, waveform_events: list | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
     D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
-    stereo pairs since the last waveform_ack - only present when there is something
-    to send, so without a recording request the daemon stays completely silent
-    about waveforms. D-545: the optional "waveform_samples_prev" field carries the
-    previous track's pending samples (same list format) - present exactly when the
-    prev buffer is not empty, INDEPENDENT of recording_active/playing, resent on
-    every beat until the backend answers waveform_ack_prev. D-519/D-524: the optional
-    "analysis" dict carries ONLY the evaluated values track_key (0..11) / track_mode
-    (0/1) / bpm - never PCM or spectral data; "final_analysis" carries the same
-    evaluated values recomputed from the FULL song accumulation, sent once with the
-    beat that observes the track change/stop. D-569: the optional "feature_flags" field
-    carries (block_index, [flag, ...]) pairs since the last waveform_ack - only the
-    evaluated flag names (zaag/triplet_kick/reverse_bass/metal_wall), never PCM or spectral
-    data; absent for old backends (downward compatible)."""
+    stereo pairs since the last waveform_ack. D-591: the field is present whenever a
+    track plays and there is something to send - the request gate moved to the backend
+    (D-592); without playing the daemon stays silent about waveforms. D-545: the
+    optional "waveform_samples_prev" field carries the previous track's pending samples
+    (same list format) - present exactly when the prev buffer is not empty, INDEPENDENT
+    of recording_active/playing, resent on every beat until the backend answers
+    waveform_ack_prev. D-519/D-524: the optional "analysis" dict carries ONLY the
+    evaluated values track_key (0..11) / track_mode (0/1) / bpm - never PCM or spectral
+    data; "final_analysis" carries the same evaluated values recomputed from the FULL
+    song accumulation, sent once with the beat that observes the track change/stop.
+    D-569: the optional "feature_flags" field carries (block_index, [flag, ...]) pairs
+    since the last waveform_ack - only the evaluated flag names
+    (zaag/triplet_kick/reverse_bass/metal_wall), never PCM or spectral data; absent for
+    old backends (downward compatible). D-591: the optional "waveform_events" field
+    carries the event list since the last beat (position/track_change/pause/play/
+    shuffle/loop) - present whenever the list is non-empty, independent of recording."""
     if playback is None:
         playback = _safe(control.get_state, {"playing": False, "error": "unavailable"})
     payload = {
@@ -114,6 +128,8 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
         payload["waveform_samples"] = waveform_samples
     if waveform_samples_prev:
         payload["waveform_samples_prev"] = waveform_samples_prev  # D-545: previous track's end blocks
+    if waveform_events:
+        payload["waveform_events"] = waveform_events  # D-591: events since the last beat
     if feature_flags:
         payload["feature_flags"] = [[int(i), [str(f) for f in fl]] for i, fl in feature_flags]  # D-569
     if isinstance(analysis, dict):
@@ -176,8 +192,9 @@ async def send_heartbeat(
     rtt_ms: float | None = None,
     offset_ms: float | None = None,
     get_state_ms: float | None = None,
+    waveform_events: list | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, waveform_samples_prev, loopback_available, analysis, final_analysis, feature_flags, position_ts, rtt_ms, offset_ms, get_state_ms)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, waveform_samples_prev, loopback_available, analysis, final_analysis, feature_flags, position_ts, rtt_ms, offset_ms, get_state_ms, waveform_events)
     client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
     response = await client.post(
         f"{config.app_url}/api/device/heartbeat",
@@ -206,7 +223,13 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     acked block index and deletes the samples locally, and a "waveform_record_requested"
     starts the capture. D-545: on a track change the pending samples move into the prev
     buffer and are sent as "waveform_samples_prev" on every beat until the response
-    answers "waveform_ack_prev" (which empties only the prev buffer)."""
+    answers "waveform_ack_prev" (which empties only the prev buffer). D-591: protocol
+    v2 - waveform_samples are transported on every beat while a track plays (no
+    request gate in the daemon), the waveform_record_requested response is a
+    structured object (action start|stop, scope full|partial, warmup, analysis flags;
+    the legacy "mode" string is still accepted), and every beat carries
+    waveform_events (position/track_change/pause/play/shuffle/loop since the last
+    beat) for the live display."""
     send = send or send_heartbeat
     sleep = sleep or asyncio.sleep
     monotonic = monotonic or time.monotonic
@@ -234,6 +257,13 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     latency_surcharge_ms = float(getattr(config, "waveform_latency_compensation_ms", 0.0) or 0.0)
     last_default_sink: str | None = None
     last_effective_latency_ms: float | None = None
+    # D-591: waveform event accumulation (events since the last SENT beat) + the
+    # analysis-flag subset of the current record request (defaults = all on, the
+    # behavior of old backends that send no analysis object)
+    pending_events: list[dict] = []
+    last_shuffle: bool | None = None
+    last_loop: str | None = None
+    analysis_flags = {"features": True, "bpm": True, "key": True}
 
     def _provider_latency_info():
         fn = getattr(devices, "default_output_latency", None)
@@ -292,6 +322,28 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         position_ts = time.time()  # D-521: position observed right after get_state()
         key = (bool(playback.get("playing")), playback.get("title"), playback.get("artist"))
         track_changed = last_key is not None and key != last_key
+        playing = bool(isinstance(playback, dict) and playback.get("playing"))
+        # D-591: waveform event accumulation - state changes since the last SENT beat
+        # are collected here and ride with the next beat as waveform_events (a beat
+        # that is not sent keeps them pending); the position entry is added at send time
+        if track_changed and last_key is not None:
+            same_title = last_key[1] == playback.get("title") and last_key[2] == playback.get("artist")
+            if same_title and last_key[0] and not playing:
+                pending_events.append({"type": "pause", "title": playback.get("title"), "artist": playback.get("artist")})
+            elif same_title and not last_key[0] and playing:
+                pending_events.append({"type": "play", "title": playback.get("title"), "artist": playback.get("artist")})
+            else:
+                pending_events.append({"type": "track_change", "title": playback.get("title"), "artist": playback.get("artist"), "playing": playing})
+        if isinstance(playback, dict):
+            sh = playback.get("shuffle")
+            lp = playback.get("loop")
+            if sh is not None and sh != last_shuffle:
+                pending_events.append({"type": "shuffle", "enabled": bool(sh)})
+                last_shuffle = sh
+            if lp is not None and lp != last_loop:
+                pending_events.append({"type": "loop", "mode": str(lp)})
+                last_loop = lp
+        pos = playback.get("position_ms") if isinstance(playback, dict) else None  # D-591: also feeds the position event
         if capture is not None:
             # D-501: anchor handling - invalidate on playing/track change, then set a
             # fresh anchor from this get_state() (position present); the capture
@@ -304,7 +356,6 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 final_analysis = capture.final_analysis()
                 capture.invalidate_anchor()
                 capture.reset_analysis()  # D-519: no leakage of the previous track's key/BPM
-            pos = playback.get("position_ms") if isinstance(playback, dict) else None
             if pos is not None:
                 # D-507: the anchor timestamp is taken AFTER get_state() completes -
                 # on Linux that call is a subprocess chain with 100-500 ms latency, and
@@ -315,7 +366,6 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         # D-502: adaptive interval - 0.5 s while playing with an active recording
         # request, the configured interval while playing (replaces the old 1 s
         # playing stage, backwards compatible), 5 s when idle
-        playing = bool(isinstance(playback, dict) and playback.get("playing"))
         if capture is not None and playing:
             if last_key is None or track_changed:
                 # D-538: once per PLAY START (before the stream opens via ensure_started)
@@ -362,34 +412,55 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 wf_kwargs: dict = {}
                 if capture is not None:
                     capture.sync_playback(playback)
-                    # D-527: transport only while a recording is requested - the capture
-                    # itself runs from play start (warm stream), but unrequested samples
-                    # must not reach the backend (they would merge into rows and flip
-                    # complete rows to growing)
-                    wf_samples = capture.samples_since(last_waveform_ack) if recording_active else []
+                    # D-591: transport while PLAYING (the request gate moved to the
+                    # backend, D-592 - unrequested samples are discarded server-side);
+                    # the capture itself runs from play start (warm stream, D-527)
+                    wf_samples = capture.samples_since(last_waveform_ack) if playing else []
                     if wf_samples:
-                        wf_kwargs["waveform_samples"] = wf_samples  # silent when empty (no request -> no data)
+                        wf_kwargs["waveform_samples"] = wf_samples  # silent when empty (not playing -> no data)
                     # D-545: the previous track's pending samples ride with EVERY beat while
                     # the prev buffer is non-empty - independent of recording_active/playing
                     wf_prev = capture.prev_samples()
                     if wf_prev:
                         wf_kwargs["waveform_samples_prev"] = wf_prev
                     if recording_active and playing:
-                        # D-519: transport ONLY the evaluated values (key/mode/bpm)
-                        wf_kwargs["analysis"] = capture.analysis()
-                        # D-569: transport ONLY the evaluated per-block feature flags
+                        # D-519/D-591: transport ONLY the evaluated values (key/mode/bpm),
+                        # filtered by the request's analysis flags (missing object -> all on,
+                        # the old-backend behavior)
+                        analysis = capture.analysis()
+                        if isinstance(analysis, dict):
+                            filtered = {}
+                            if analysis_flags.get("key"):
+                                if analysis.get("track_key") is not None:
+                                    filtered["track_key"] = analysis["track_key"]
+                                if analysis.get("track_mode") is not None:
+                                    filtered["track_mode"] = analysis["track_mode"]
+                            if analysis_flags.get("bpm") and analysis.get("bpm") is not None:
+                                filtered["bpm"] = analysis["bpm"]
+                            wf_kwargs["analysis"] = filtered
+                        # D-569/D-591: transport ONLY the evaluated per-block feature flags
                         # (block_index, [flag, ...]) since the last waveform_ack; acked by
-                        # the same waveform_ack as the samples
-                        flags_fn = getattr(capture, "flags_since", None)
-                        wf_flags = flags_fn(last_waveform_ack) if callable(flags_fn) else []
-                        if wf_flags:
-                            wf_kwargs["feature_flags"] = wf_flags
+                        # the same waveform_ack as the samples; gated by the request's
+                        # analysis.features flag (missing -> on)
+                        if analysis_flags.get("features"):
+                            flags_fn = getattr(capture, "flags_since", None)
+                            wf_flags = flags_fn(last_waveform_ack) if callable(flags_fn) else []
+                            if wf_flags:
+                                wf_kwargs["feature_flags"] = wf_flags
                     if final_analysis is not None:
                         # D-524: end-of-song evaluated values with the change beat
                         wf_kwargs["final_analysis"] = final_analysis
                         final_analysis = None
                     if include_heavy:
                         wf_kwargs["loopback_available"] = capture.loopback_available
+                # D-591: waveform_events - a position entry for this beat plus all state
+                # changes accumulated since the last SENT beat; independent of recording
+                wf_events = []
+                if pos is not None:
+                    wf_events.append({"type": "position", "position_ms": pos, "observed_ts": position_ts})
+                wf_events.extend(pending_events)
+                if wf_events:
+                    wf_kwargs["waveform_events"] = wf_events
                 # D-521: send the position observation timestamp + the previous beat's
                 # RTT/clock offset so the backend can compute the per-beat transport delay
                 sent_ts = time.time()
@@ -425,31 +496,50 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                         # delete the new track's not-yet-sent low indices from _pending)
                         capture.ack_prev()
                     if "waveform_record_requested" in result:
-                        recording_active = True  # D-502: drives the 0.5 s beat interval
                         req = result["waveform_record_requested"]
-                        req_track = req.get("spotify_track_id") if isinstance(req, dict) else None
-                        # D-497: the request carries the recording mode; only in mode
-                        # "partial_refetch" the missing_blocks list limits the capture to
-                        # exactly those target blocks, in every other mode (initial,
-                        # full_revalidation) the whole track is captured (target None)
-                        req_mode = req.get("mode") if isinstance(req, dict) else None
-                        if req_mode == "partial_refetch":
-                            capture.set_target_blocks(req.get("missing_blocks") if isinstance(req, dict) else None)
+                        # D-591: protocol v2 request object; a legacy request without
+                        # "action" (only the old "mode" string) is treated as action
+                        # "start" - old backends keep working unchanged
+                        req_action = req.get("action") if isinstance(req, dict) else None
+                        if req_action == "stop":
+                            # D-591/D-592: the backend asks the daemon to stop recording
+                            # (e.g. a silence/noise play or the session end) - transport of
+                            # analysis/flags stops, samples keep flowing while playing
+                            recording_active = False
+                            capture.set_requested(False)
                         else:
-                            capture.set_target_blocks(None)
-                        if req_track is not None and last_wf_request_track is not None and req_track != last_wf_request_track and not track_changed:
-                            # D-480: the requested track changed without a playback-key change
-                            # (e.g. backend restart mid-song) - same reset, but never on a beat
-                            # that already reset above (would drop the new track's samples)
-                            last_waveform_ack = -1
-                            capture.discard_pending()
-                        if req_track is not None:
-                            last_wf_request_track = req_track
-                        capture.set_requested(True)
-                        capture.ensure_started()
+                            recording_active = True  # D-502: drives the 0.5 s beat interval
+                            req_track = req.get("spotify_track_id") if isinstance(req, dict) else None
+                            # D-497/D-591: scope "partial" (legacy: mode "partial_refetch")
+                            # limits the capture to exactly the missing_blocks target set;
+                            # every other scope/mode captures the whole track (target None)
+                            req_mode = req.get("mode") if isinstance(req, dict) else None
+                            req_scope = req.get("scope") if isinstance(req, dict) else None
+                            if req_scope == "partial" or req_mode == "partial_refetch":
+                                capture.set_target_blocks(req.get("missing_blocks") if isinstance(req, dict) else None)
+                            else:
+                                capture.set_target_blocks(None)
+                            # D-591: granular analysis flags of the request; a request
+                            # WITHOUT an analysis object (legacy mode-only request) resets
+                            # to all-on - the old-backend behavior
+                            if isinstance(req, dict) and isinstance(req.get("analysis"), dict):
+                                analysis_flags = {k: bool(req["analysis"].get(k, True)) for k in ("features", "bpm", "key")}
+                            elif isinstance(req, dict) and "analysis" not in req:
+                                analysis_flags = {"features": True, "bpm": True, "key": True}
+                            if req_track is not None and last_wf_request_track is not None and req_track != last_wf_request_track and not track_changed:
+                                # D-480: the requested track changed without a playback-key change
+                                # (e.g. backend restart mid-song) - same reset, but never on a beat
+                                # that already reset above (would drop the new track's samples)
+                                last_waveform_ack = -1
+                                capture.discard_pending()
+                            if req_track is not None:
+                                last_wf_request_track = req_track
+                            capture.set_requested(True)
+                            capture.ensure_started()
                     else:
                         recording_active = False
                         capture.set_requested(False)
+                pending_events.clear()  # D-591: the events rode with this beat
                 last_sent = monotonic()
                 last_key = key
                 last_listener = listener

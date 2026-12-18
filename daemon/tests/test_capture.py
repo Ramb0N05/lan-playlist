@@ -249,24 +249,28 @@ async def test_heartbeat_loop_transports_samples_and_applies_ack():
     ]
     await _drive(clock, sends, responses, cap)
     assert cap.requested is True
-    assert cap.started is True  # D-527: playing started the capture (warm stream), the request gates transport
-    # D-527: the first beat goes out before any request -> no samples; from the next beat on
-    # (recording_active) the buffered samples are transported until acked
-    assert "waveform_samples" not in sends[0]
+    assert cap.started is True  # D-527: playing started the capture (warm stream)
+    # D-591: samples are transported on EVERY beat while playing - no request gate in
+    # the daemon anymore (the backend discards unrequested samples, D-592)
+    assert sends[0]["waveform_samples"] == [[0, [0.5, 0.4]], [1, [0.7, 0.7]], [2, [0.6, 0.6]]]
     assert sends[1]["waveform_samples"] == [[0, [0.5, 0.4]], [1, [0.7, 0.7]], [2, [0.6, 0.6]]]  # not yet acked
     assert "waveform_samples" not in sends[2]  # acked -> silent again
     assert cap.pending == {}  # confirmed samples deleted locally
 
 
-async def test_heartbeat_loop_silent_without_request():
+async def test_heartbeat_loop_silent_without_playing_but_samples_while_playing_without_request():
     clock = FakeClock()
     cap = StubCapture()
-    cap.pending = {}
+    cap.pending = {3: [0.5, 0.5]}
     sends = []
     await _drive(clock, sends, [{"ok": True}] * 3, cap)
     assert cap.requested is False
-    assert cap.started is True  # D-527: the stream starts at play start (warm capture)...
-    assert all("waveform_samples" not in s for s in sends)  # ...but without a request no waveform data is transported
+    assert cap.started is True  # D-527: the stream starts at play start (warm capture)
+    # D-591: no request gate in the daemon anymore - samples flow on every beat while
+    # playing (the backend discards them without an active session, D-592)
+    assert all(s.get("waveform_samples") == [[3, [0.5, 0.5]]] for s in sends)
+    assert all("waveform_events" in s for s in sends)  # D-591: every beat carries the position event
+    assert all(s["waveform_events"][0]["type"] == "position" for s in sends)
 
 
 async def test_heartbeat_loop_resends_until_ack():
@@ -282,7 +286,7 @@ async def test_heartbeat_loop_resends_until_ack():
         {"ok": True, "waveform_record_requested": req},
     ]
     await _drive(clock, sends, responses, cap, max_beats=4)
-    assert "waveform_samples" not in sends[0]  # D-527: no request yet on the first beat
+    assert sends[0]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.7, 0.7]], [2, [0.9, 0.9]]]  # D-591: while playing, no request gate
     assert sends[1]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.7, 0.7]], [2, [0.9, 0.9]]]  # resend until acked
     assert sends[2]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.7, 0.7]], [2, [0.9, 0.9]]]  # ack of beat 2 arrives with its response
     assert sends[3]["waveform_samples"] == [[2, [0.9, 0.9]]]  # only unacked samples afterwards
@@ -550,6 +554,156 @@ async def test_heartbeat_recording_mode_transport():
     assert cap.targets == {7, 8}
 
 
+# --- D-591: protocol v2 - request object, events list, samples while playing ---
+
+
+async def test_d591_v2_request_object_action_scope_and_analysis_flags():
+    # D-591: the v2 request object - action "start" with scope "partial" sets exactly the
+    # missing_blocks targets; action "stop" withdraws the request; the analysis flags of
+    # the request gate the transported analysis/feature fields (legacy request without
+    # action/analysis -> start + all flags on)
+    clock = FakeClock()
+    cap = StubCapture()
+    sends = []
+    responses = [
+        {"ok": True, "waveform_record_requested": {"action": "start", "spotify_track_id": "t1", "duration_ms": 10000, "scope": "partial", "missing_blocks": [5, 6], "warmup": "warm", "analysis": {"features": True, "bpm": False, "key": True}}},
+        {"ok": True, "waveform_record_requested": {"action": "start", "spotify_track_id": "t1", "duration_ms": 10000, "scope": "full", "analysis": {"features": False, "bpm": True, "key": True}}},
+        {"ok": True, "waveform_record_requested": {"action": "stop", "spotify_track_id": "t1", "duration_ms": 10000, "scope": "full"}},
+        {"ok": True},  # no request -> not recording
+    ]
+    await _drive(clock, sends, responses, cap, max_beats=4)
+    assert cap.targets is None  # beat 2 (scope full) reset the targets, stop kept them
+    assert cap.requested is False  # the stop request withdrew it
+
+
+async def test_d591_analysis_flags_filter_transported_values():
+    # D-591: analysis {"bpm": False} suppresses the bpm field; features False suppresses
+    # feature_flags; a legacy request (no analysis object) transports everything
+    clock = FakeClock()
+
+    class FlagCap(StubCapture):
+        def __init__(self):
+            super().__init__()
+            self.pending = {0: [0.5, 0.5]}
+
+        def analysis(self):
+            return {"track_key": 3, "track_mode": 1, "bpm": 128.0}
+
+        def flags_since(self, ack_max):
+            return [[0, ["zaag"]]]
+
+    cap = FlagCap()
+    sends = []
+    responses = [
+        {"ok": True, "waveform_record_requested": {"action": "start", "spotify_track_id": "t1", "scope": "full", "analysis": {"features": True, "bpm": False, "key": True}}},
+        {"ok": True, "waveform_record_requested": {"action": "start", "spotify_track_id": "t1", "scope": "full", "analysis": {"features": False, "bpm": True, "key": False}}},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "mode": "initial"}},  # legacy: all on
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "t1", "mode": "initial"}},
+    ]
+    await _drive(clock, sends, responses, cap, max_beats=4)
+    # the analysis transport is gated on the request of the PREVIOUS beat (recording_active)
+    assert "analysis" not in sends[0]  # no request seen yet
+    a1 = sends[1].get("analysis", {})
+    assert a1.get("track_key") == 3 and a1.get("track_mode") == 1 and "bpm" not in a1  # bpm flag off
+    assert sends[1].get("feature_flags") == [[0, ["zaag"]]]  # features flag on
+    a2 = sends[2].get("analysis", {})
+    assert a2.get("bpm") == 128.0 and "track_key" not in a2  # key flag off
+    assert "feature_flags" not in sends[2]  # features flag off
+    a3 = sends[3].get("analysis", {})
+    assert a3.get("bpm") == 128.0 and a3.get("track_key") == 3  # legacy request -> all on
+    assert sends[3].get("feature_flags") == [[0, ["zaag"]]]
+
+
+async def test_d591_waveform_events_position_track_change_pause_shuffle_loop():
+    # D-591: every beat carries a position event; state changes since the last SENT beat
+    # are appended (track_change / pause / shuffle / loop)
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+
+    class SeqControl:
+        def get_state(self):
+            if clock.t < 1001.0:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 1000, "shuffle": False, "loop": "off"}
+            if clock.t < 1002.0:
+                return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500, "shuffle": True, "loop": "track"}
+            return {"playing": False, "title": "B", "artist": "Y", "position_ms": 900, "shuffle": True, "loop": "track"}
+
+    cap = StubCapture()
+    cap.pending = {}
+    sends = []
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), SeqControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 3:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    ev0 = sends[0]["waveform_events"]
+    # first beat: position entry plus the INITIAL shuffle/loop state (reported once)
+    assert ev0[0]["type"] == "position" and ev0[0]["position_ms"] == 1000
+    assert {"type": "shuffle", "enabled": False} in ev0 and {"type": "loop", "mode": "off"} in ev0
+    ev1 = [e for e in sends[1]["waveform_events"] if e["type"] != "position"]
+    assert {"type": "track_change", "title": "B", "artist": "Y", "playing": True} in ev1
+    assert {"type": "shuffle", "enabled": True} in ev1
+    assert {"type": "loop", "mode": "track"} in ev1
+    ev2 = [e for e in sends[2]["waveform_events"] if e["type"] != "position"]
+    assert ev2 == [{"type": "pause", "title": "B", "artist": "Y"}]  # same title, playing -> false
+
+
+async def test_d591_build_payload_carries_waveform_events():
+    payload = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False,
+                            playback={"playing": True, "title": "T"}, waveform_events=[{"type": "position", "position_ms": 5}])
+    assert payload["waveform_events"] == [{"type": "position", "position_ms": 5}]
+    payload = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False,
+                            playback={"playing": True, "title": "T"}, waveform_events=[])
+    assert "waveform_events" not in payload  # empty -> field omitted (downward compatible)
+
+
+def test_d591_listener_waveform_record_accepts_v2_object(monkeypatch):
+    # D-591: the listener command waveform_record takes the v2 request object
+    # (action/scope/missing_blocks); legacy mode-only args still work
+    from daemon import listener as listener_mod
+
+    class Cap:
+        def __init__(self):
+            self.targets = "unset"
+            self.requested = False
+            self.started = False
+
+        def set_target_blocks(self, blocks):
+            self.targets = None if blocks is None else set(blocks)
+
+        def set_requested(self, r):
+            self.requested = r
+
+        def ensure_started(self):
+            self.started = True
+
+    cap = Cap()
+    assert listener_mod._apply_waveform_record(cap, {"action": "start", "scope": "partial", "missing_blocks": [3, 4]}) is True
+    assert cap.targets == {3, 4} and cap.requested is True and cap.started is True
+    assert listener_mod._apply_waveform_record(cap, {"action": "start", "scope": "full"}) is True
+    assert cap.targets is None
+    assert listener_mod._apply_waveform_record(cap, {"action": "stop"}) is True
+    assert cap.requested is False
+    # legacy form: mode partial_refetch without action/scope
+    assert listener_mod._apply_waveform_record(cap, {"mode": "partial_refetch", "missing_blocks": [9]}) is True
+    assert cap.targets == {9} and cap.requested is True
+
+
 # --- D-501: anchor interpolation (heartbeat-set anchor, no get_state per block) ---
 
 
@@ -687,8 +841,9 @@ async def test_d527_capture_started_at_play_start_leading_samples_sent_on_reques
     ]
     await _drive(clock, sends, responses, cap, max_beats=3)
     assert cap.started is True  # D-527: started at the first playing beat, before/with the request
-    assert "waveform_samples" not in sends[0]  # first beat: request not yet applied -> no transport
-    assert sends[1]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.6, 0.6]], [2, [0.7, 0.7]]]  # leading blocks transported once requested
+    # D-591: no request gate anymore - the leading blocks go out on the FIRST beat already
+    assert sends[0]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.6, 0.6]], [2, [0.7, 0.7]]]
+    assert sends[1]["waveform_samples"] == [[0, [0.5, 0.5]], [1, [0.6, 0.6]], [2, [0.7, 0.7]]]  # leading blocks transported while playing
     assert sends[2]["waveform_samples"] == [[2, [0.7, 0.7]]]  # ack 1 (inclusive) applied -> only block 2 left
     assert cap.pending == {2: [0.7, 0.7]}
 
