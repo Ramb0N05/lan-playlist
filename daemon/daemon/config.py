@@ -10,7 +10,7 @@ TOML keys: app_url, device_token, spotify_executable_path, restart_on_exit,
 listener_port, heartbeat_interval_sec, waveform_latency_compensation_ms,
 alsa_ring_buffer_latency_factor (D-596, optional, 0.05..1.0),
 waveform_latency_mode (D-610, optional, click|passive|lazy|hybrid|active,
-default active).
+default active), waveform_auto_latency (D-611, optional bool, default true).
 """
 
 from __future__ import annotations
@@ -45,6 +45,28 @@ DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR = None
 # values fall back to the default (documented in spec/new.md).
 LATENCY_MODES = ("click", "passive", "lazy", "hybrid", "active")
 DEFAULT_WAVEFORM_LATENCY_MODE = "active"
+
+# D-611 (P5): apply the measured real loopback latency automatically (default true) -
+# true: effective latency = measured (neither the provider estimate nor
+# waveform_latency_compensation_ms is added); false: legacy behavior, effective =
+# provider estimate + waveform_latency_compensation_ms. Invalid/missing -> default true.
+DEFAULT_WAVEFORM_AUTO_LATENCY = True
+_TRUE_STRINGS = ("1", "true", "yes", "on")
+_FALSE_STRINGS = ("0", "false", "no", "off")
+
+
+def parse_bool_flag(raw, default: bool) -> bool:
+    """D-611: bool config flag from TOML (real bool) or env (string); invalid -> default."""
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    text = str(raw).strip().lower()
+    if text in _TRUE_STRINGS:
+        return True
+    if text in _FALSE_STRINGS:
+        return False
+    return default
 
 DEFAULT_CONFIG_PATHS = [
     Path("lan-playlist-daemon.toml"),
@@ -81,6 +103,7 @@ class DaemonConfig:
     waveform_latency_compensation_ms: float = DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS  # D-538
     alsa_ring_buffer_latency_factor: float | None = DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR  # D-596
     waveform_latency_mode: str = DEFAULT_WAVEFORM_LATENCY_MODE  # D-610
+    waveform_auto_latency: bool = DEFAULT_WAVEFORM_AUTO_LATENCY  # D-611
 
     @classmethod
     def from_env(cls) -> "DaemonConfig":
@@ -141,6 +164,9 @@ class DaemonConfig:
         waveform_latency_mode = str(raw_mode).strip().lower() if raw_mode is not None else DEFAULT_WAVEFORM_LATENCY_MODE
         if waveform_latency_mode not in LATENCY_MODES:
             waveform_latency_mode = DEFAULT_WAVEFORM_LATENCY_MODE
+        # D-611: auto-apply of the measured loopback latency (bool flag, default true)
+        raw_auto = get("waveform_auto_latency", "DAEMON_WAVEFORM_AUTO_LATENCY", DEFAULT_WAVEFORM_AUTO_LATENCY)
+        waveform_auto_latency = parse_bool_flag(raw_auto, DEFAULT_WAVEFORM_AUTO_LATENCY)
         return cls(
             app_url=str(app_url).rstrip("/"),
             device_token=str(device_token),
@@ -151,4 +177,5 @@ class DaemonConfig:
             waveform_latency_compensation_ms=waveform_latency_compensation_ms,
             alsa_ring_buffer_latency_factor=alsa_factor,
             waveform_latency_mode=waveform_latency_mode,
+            waveform_auto_latency=waveform_auto_latency,
         )

@@ -3724,6 +3724,7 @@ class _D610Probe:
         self.start_ms = start_ms
         self.re_ms = re_ms
         self.remeasure_calls = []
+        self.mode = "active"
 
     def measure_start(self):
         return self.start_ms
@@ -3842,3 +3843,101 @@ async def test_d610_heartbeat_measures_at_start_uses_measured_for_drain_and_reme
     assert cap.drain_latency_ms == pytest.approx(2100.0)
     assert cap.order[:2] == ["drain_tail", "take_pending_as_prev"] or cap.order[0] == "drain_tail"
     assert "invalidate_anchor" in cap.order and cap.order.index("drain_tail") < cap.order.index("invalidate_anchor")
+
+
+# --- D-611 (P5): waveform_auto_latency - auto-apply of the measured loopback latency ---
+
+
+def test_d611_config_auto_latency_toml_env_invalid(monkeypatch, tmp_path):
+    from daemon.config import DaemonConfig
+
+    monkeypatch.setenv("DAEMON_APP_URL", "http://app.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
+    monkeypatch.setenv("DAEMON_CONFIG", str(tmp_path / "cfg.toml"))
+    monkeypatch.delenv("DAEMON_WAVEFORM_AUTO_LATENCY", raising=False)
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\n")
+    assert DaemonConfig.from_env().waveform_auto_latency is True  # default
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_auto_latency=false\n")
+    assert DaemonConfig.from_env().waveform_auto_latency is False
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_auto_latency=true\n")
+    assert DaemonConfig.from_env().waveform_auto_latency is True
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_auto_latency='bogus'\n")
+    assert DaemonConfig.from_env().waveform_auto_latency is True  # invalid -> default true
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\n")
+    monkeypatch.setenv("DAEMON_WAVEFORM_AUTO_LATENCY", "0")
+    assert DaemonConfig.from_env().waveform_auto_latency is False  # env fallback
+
+
+class _D611Capture(_D610Capture):
+    pass
+
+
+async def _d611_drive(clock, sends, cfg, cap, probe, max_beats=3):
+    from daemon.heartbeat import heartbeat_loop
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "include_heavy": include_heavy})
+        return {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(cfg, ScriptedControl(clock), _D538Devices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap, latency_probe=probe)
+    )
+    try:
+        for _ in range(20000):
+            if len(sends) >= max_beats:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+async def test_d611_auto_latency_default_uses_measured(caplog):
+    # D-611: waveform_auto_latency default true - the measured latency REPLACES the
+    # correction completely (no provider estimate, no surcharge added)
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.waveform_latency_compensation_ms = 1000.0
+    cap = _D611Capture()
+    probe = _D610Probe(start_ms=1900.0)
+    sends = []
+    with caplog.at_level(logging.INFO):
+        await _d611_drive(clock, sends, cfg, cap, probe, max_beats=2)
+    assert cap.latency_ms == pytest.approx(1900.0)  # measured only, not 341.33+1000
+    start_logs = [r for r in caplog.records if "waveform output latency" in r.message and "mode=auto" in r.message]
+    assert start_logs, [r.message for r in caplog.records]
+    assert "source=measured(active)" in start_logs[0].message and "effective_ms=1900.00" in start_logs[0].message
+
+
+async def test_d611_auto_latency_false_uses_legacy(caplog):
+    # D-611: waveform_auto_latency false -> legacy behavior: effective = provider
+    # estimate + waveform_latency_compensation_ms, the measured value is ignored
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.waveform_latency_compensation_ms = 1000.0
+    cfg.waveform_auto_latency = False
+    cap = _D611Capture()
+    probe = _D610Probe(start_ms=1900.0)
+    sends = []
+    with caplog.at_level(logging.INFO):
+        await _d611_drive(clock, sends, cfg, cap, probe, max_beats=2)
+    assert cap.latency_ms == pytest.approx(341.33 + 1000.0)
+    start_logs = [r for r in caplog.records if "waveform output latency" in r.message and "mode=legacy" in r.message]
+    assert start_logs and "source=node.max-latency" in start_logs[0].message and "surcharge_ms=1000.00" in start_logs[0].message
+
+
+async def test_d611_auto_without_measurement_falls_back_to_legacy(caplog):
+    # D-611: auto mode but the probe could not measure (None) -> legacy fallback
+    clock = FakeClock()
+    cfg = FakeConfig()
+    cfg.waveform_latency_compensation_ms = 100.0
+    cap = _D611Capture()
+    probe = _D610Probe(start_ms=None)
+    sends = []
+    with caplog.at_level(logging.INFO):
+        await _d611_drive(clock, sends, cfg, cap, probe, max_beats=2)
+    assert cap.latency_ms == pytest.approx(341.33 + 100.0)
+    assert any("mode=legacy" in r.message for r in caplog.records)

@@ -277,6 +277,13 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
             return None
         return _safe(fn, None)  # provider never raises; None = defined failure state
 
+    # D-611 (P5): decision tree (first match wins, defaults for missing/invalid values) -
+    # waveform_auto_latency true (default) AND a measured loopback latency available ->
+    # effective = measured (neither the provider estimate nor the surcharge is added);
+    # waveform_auto_latency false (or no measurement available) -> legacy: effective =
+    # provider estimate + waveform_latency_compensation_ms
+    auto_latency = bool(getattr(config, "waveform_auto_latency", True))
+
     def _apply_latency(info, default_sink, force_log: bool = False, changed_from=None) -> None:
         nonlocal last_default_sink, last_effective_latency_ms
         estimate = 0.0
@@ -292,35 +299,45 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
             source = str(info.get("source") or "none")
             if isinstance(info.get("details"), dict):
                 details = info["details"]
-        effective = estimate + latency_surcharge_ms
+        if auto_latency and measured_latency_ms is not None:
+            # D-611: auto mode - the measured real loopback latency REPLACES the correction
+            # completely (estimate and surcharge are NOT added)
+            effective = float(measured_latency_ms)
+            mode = "auto"
+            source = f"measured({latency_probe.mode})" if latency_probe is not None else "measured"
+        else:
+            effective = estimate + latency_surcharge_ms
+            mode = "legacy"
         capture.set_output_latency_ms(effective)
         if force_log:
             logger.info(
-                "waveform output latency: sink=%s estimate_ms=%.2f source=%s surcharge_ms=%.2f effective_ms=%.2f details=%s",
-                sink, estimate, source, latency_surcharge_ms, effective, details,
+                "waveform output latency: mode=%s sink=%s estimate_ms=%.2f source=%s surcharge_ms=%.2f effective_ms=%.2f measured_ms=%s details=%s",
+                mode, sink, estimate, source, latency_surcharge_ms, effective,
+                ("%.2f" % measured_latency_ms) if measured_latency_ms is not None else "none", details,
             )
         elif changed_from is not None:
             logger.info(
-                "waveform output latency: default sink changed %s -> %s (estimate_ms=%.2f source=%s surcharge_ms=%.2f effective_ms=%.2f)",
-                changed_from, sink, estimate, source, latency_surcharge_ms, effective,
+                "waveform output latency: default sink changed %s -> %s (mode=%s estimate_ms=%.2f source=%s surcharge_ms=%.2f effective_ms=%.2f)",
+                changed_from, sink, mode, estimate, source, latency_surcharge_ms, effective,
             )
         elif last_effective_latency_ms is None or abs(effective - last_effective_latency_ms) > 1e-9:
             # play-start refresh: log only when the effective value changed since the last query
             logger.info(
-                "waveform output latency updated: effective_ms=%.2f sink=%s estimate_ms=%.2f source=%s surcharge_ms=%.2f",
-                effective, sink, estimate, source, latency_surcharge_ms,
+                "waveform output latency updated: mode=%s effective_ms=%.2f sink=%s estimate_ms=%.2f source=%s surcharge_ms=%.2f",
+                mode, effective, sink, estimate, source, latency_surcharge_ms,
             )
         last_default_sink = sink
         last_effective_latency_ms = effective
 
+    if capture is not None and latency_probe is not None:
+        # D-610: measure the real loopback latency once at daemon start (mode-dependent,
+        # cached in latency_state.json and logged by the probe) - BEFORE the first
+        # _apply_latency, so the start application can already use it (D-611 auto mode)
+        measured_latency_ms = latency_probe.measure_start()
     if capture is not None:
         # D-538: one provider query at daemon start, applied and logged (sink, parsed
         # values, source, surcharge, effective value)
         _apply_latency(_provider_latency_info(), None, force_log=True)
-    if capture is not None and latency_probe is not None:
-        # D-610: measure the real loopback latency once at daemon start (mode-dependent,
-        # cached in latency_state.json and logged by the probe)
-        measured_latency_ms = latency_probe.measure_start()
     while True:
         now = monotonic()
         status = get_status()
