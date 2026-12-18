@@ -37,7 +37,7 @@ def api_calls(day: str | None = Query(default=None), db: Session = Depends(get_d
 
 
 @router.get("/events/{event_id}/export")
-def export_event(event_id: int, format: str = Query(default="json", pattern="^(csv|json)$"), db: Session = Depends(get_db), admin: User = Depends(require_permission("stats.view"))):
+def export_event(event_id: int, format: str = Query(default="json", pattern="^(csv|json)$"), db: Session = Depends(get_db), admin: User = Depends(require_permission("stats.export"))):
     event = db.get(Event, event_id)
     if event is None:
         raise HTTPException(404, {"error": {"code": "not_found", "message": "Event nicht gefunden"}})

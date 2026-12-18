@@ -506,6 +506,7 @@ PERMISSION_CASES = [
     ("monitoring.control", "POST", "/api/admin/playback/webapi/pause", {"args": {}}),
     ("logs.audit.view", "GET", "/api/admin/audit", None),  # B5: renamed from audit.view
     ("stats.view", "GET", "/api/admin/stats/live", None),
+    ("stats.export", "GET", "/api/admin/events/{eid}/export?format=json", None),  # export gated by its own permission, not stats.view
     ("device.manage", "GET", "/api/admin/devices", None),
     ("spotify.auth", "GET", "/api/admin/spotify/status", None),
     ("roles.manage", "GET", "/api/admin/roles", None),
@@ -572,6 +573,14 @@ def test_permission_matrix_403_without_200_with(client, api_db, seeded, monkeypa
         api_db.add(User(username=uname, role=role_name, password_hash=hash_password("password-123"), login_disabled=0, created_at=to_iso(now)))
         api_db.commit()
         assert _login(client, uname, "password-123").status_code == 200
+        if perm == "stats.export":
+            # ANF-084 blocks the export of a still-running event with 403 even with the
+            # permission - finish the event so the with-permission call can reach 200
+            from app.models import Event as _Event
+
+            ev = api_db.get(_Event, seeded["event"].id)
+            ev.status = "finished"
+            api_db.commit()
         r = client.request(method, path, json=payload)
         assert r.status_code in (200, 201), f"{perm}: expected 200/201 with permission, got {r.status_code}: {r.text[:200]} ({path})"
         client.cookies.clear()

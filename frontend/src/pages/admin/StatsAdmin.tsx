@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { usePollingQuery } from "../../hooks/polling";
 import { api } from "../../api/client";
-import type { ApiCallsDay, LiveStats } from "../../api/types";
+import type { ApiCallsDay, LiveStats, Me } from "../../api/types";
 import { Card, formatDuration, formatSec } from "../../components/ui";
 import { Bar, BarChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -25,6 +25,10 @@ const FAMILY_COLORS: Record<string, string> = {
 export function StatsAdmin() {
   const stats = usePollingQuery<LiveStats>(["live-stats"], "/api/admin/stats/live");
   const s = stats.data;
+  // stats.export gates the export card: observe the shared ["me"] query owned by
+  // App.tsx (never fetch from here); without the permission the card is not in the DOM
+  const me = useQuery<Me>({ queryKey: ["me"], queryFn: () => api.get<Me>("/api/auth/me"), enabled: false, retry: false, staleTime: Infinity }).data;
+  const canExport = !!me?.permissions?.["stats.export"];
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   // on demand: no polling for the curve, only refetch when the day changes
   const apiCalls = useQuery<ApiCallsDay>({
@@ -173,18 +177,20 @@ export function StatsAdmin() {
           </ResponsiveContainer>
         </div>
       </Card>
-      <Card>
-        <h2 className="mb-2 text-lg font-semibold">Export</h2>
-        <div className="flex gap-2" data-testid="export-box">
-          <a className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white" href={`/api/admin/events/${s?.event_id ?? 0}/export?format=csv`} data-testid="export-csv">
-            CSV exportieren
-          </a>
-          <a className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white" href={`/api/admin/events/${s?.event_id ?? 0}/export?format=json`} data-testid="export-json">
-            JSON exportieren
-          </a>
-        </div>
-        <div className="mt-1 text-xs text-neutral-500">Export erst nach Veranstaltungsende verfügbar (ANF-084).</div>
-      </Card>
+      {canExport && (
+        <Card>
+          <h2 className="mb-2 text-lg font-semibold">Export</h2>
+          <div className="flex gap-2" data-testid="export-box">
+            <a className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white" href={`/api/admin/events/${s?.event_id ?? 0}/export?format=csv`} data-testid="export-csv">
+              CSV exportieren
+            </a>
+            <a className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white" href={`/api/admin/events/${s?.event_id ?? 0}/export?format=json`} data-testid="export-json">
+              JSON exportieren
+            </a>
+          </div>
+          <div className="mt-1 text-xs text-neutral-500">Export erst nach Veranstaltungsende verfügbar (ANF-084).</div>
+        </Card>
+      )}
     </div>
   );
 }

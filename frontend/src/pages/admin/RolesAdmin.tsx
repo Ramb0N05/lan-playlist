@@ -28,7 +28,7 @@ const PERMISSION_GROUPS: [string, string[]][] = [
   ["Veranstaltung", ["events.manage", "events.view"]],
   ["Monitoring", ["monitoring.control", "monitoring.view"]],
   ["Logs", ["logs.audit.view", "logs.backend.view", "logs.daemon.view"]],  // D-106 + B5
-  ["System", ["device.manage", "roles.manage", "spotify.auth", "stats.view"]],
+  ["System", ["device.manage", "roles.manage", "spotify.auth", "stats.export", "stats.view"]],
 ];
 
 function permissionGroups(allPerms: string[]): [string, string[]][] {

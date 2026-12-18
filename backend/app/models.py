@@ -76,6 +76,7 @@ PERMISSIONS = [
     "monitoring.view",
     "monitoring.control",
     "stats.view",
+    "stats.export",  # default off for custom roles; the admin role gets it automatically via ALL_PERMISSIONS
     "device.manage",
     "spotify.auth",
     "roles.manage",
