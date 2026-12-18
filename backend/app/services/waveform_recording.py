@@ -131,9 +131,19 @@ FEATURE_FLAGS = ("zaag", "triplet_kick", "reverse_bass", "metal_wall")
 # is adjusted by ENERGY_FEATURE_MAX_ADJUST * (2*tekk_share - 1) - monotonically rising
 # boost with growing tekk shares, monotonically falling penalty with their absence (a row
 # WITH flag data but none of the three flags is measurably penalized). Rows with
-# metal_share > 0 are exempt (neither boost nor penalty); rows without flag data (NULL)
+# metal_share > 0 take the D-600 metal boost instead; rows without flag data (NULL)
 # are unchanged.
 ENERGY_FEATURE_MAX_ADJUST = 10.0  # D-571: max |adjust| of the energy score (points)
+
+# D-600 (aendert D-571): metal_wall BOOSTS the energy score instead of the D-571 exemption.
+# metal_share = share of the stored blocks carrying metal_wall among all stored blocks (rows
+# with flag data only; feature_flags None stays unchanged); the boost
+# ENERGY_METAL_MAX_ADJUST * metal_share is monotone in metal_share and hard-capped at
+# ENERGY_METAL_CAP - rows with metal_share > 0 can never reach 96-100. Calibrated on the
+# test_track_metrics.py fixtures: metal/hardrock (D-564 base 75-76) with metal_wall on all
+# blocks land at 90-91, near the cap.
+ENERGY_METAL_MAX_ADJUST = 15.0  # D-600: max metal boost (points) at metal_share = 1.0
+ENERGY_METAL_CAP = 95  # D-600: hard cap of the energy score for rows with metal_share > 0
 
 
 def pulse_score(blocks: dict[int, list[float]], bpm: float | None) -> float | None:
@@ -183,11 +193,12 @@ def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = No
     """D-549 (aendert D-564, D-570/D-571): track metrics computed EXCLUSIVELY from the raw stored
     [l, r] RMS blocks (0..1 per channel, never from normalized 0..255 display values
     or api-mode buckets); bpm is the daemon-reported tempo of the recording row.
-    D-571 (F4): feature_flags = {block_idx: [flags]} of the row (None = no flag data ->
+    D-571/D-600 (F4): feature_flags = {block_idx: [flags]} of the row (None = no flag data ->
     unchanged, altrow exemption). With flag data present: the tekk shares
     zaag/triplet_kick/reverse_bass over all stored blocks adjust the energy score by
     ENERGY_FEATURE_MAX_ADJUST * (2*mean_share - 1) (boost monotone in the shares, penalty
-    monotone falling with their absence); metal_share > 0 exempts the row from both.
+    monotone falling with their absence); metal_share > 0 takes the D-600 metal boost
+    ENERGY_METAL_MAX_ADJUST * metal_share instead, hard-capped at ENERGY_METAL_CAP (95).
 
     - block dBFS = 20*log10((l+r)/2); a block level <= 0 yields no dBFS value
     - a non-silent block has level >= SILENCE_FLOOR
@@ -252,7 +263,7 @@ def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = No
             # D-549/D-564 general branch: 70 loud + 30 dynamics (recalibrated divisor) - 20 silence
             dyn = max(0.0, min(1.0, ((dynamics_db or 0.0)) / DYNAMICS_DIVISOR_DB))
             energy_score = int(max(0, min(100, round(ENERGY_LOUD_WEIGHT * loud + ENERGY_DYN_WEIGHT * dyn - ENERGY_SIL_WEIGHT * sil))))
-        # D-571 (F4): feature-flag adjustment of the energy score (None = no flag data -> unchanged)
+        # D-571/D-600 (F4): feature-flag adjustment of the energy score (None = no flag data -> unchanged)
         if feature_flags is not None and energy_score is not None:
             n = len(blocks)
             shares = {
@@ -260,7 +271,9 @@ def compute_track_metrics(blocks: dict[int, list[float]], bpm: float | None = No
                 for f in FEATURE_FLAGS
             }
             if shares["metal_wall"] > 0.0:
-                pass  # metal exemption: neither boost nor penalty
+                # D-600: metal boost instead of the D-571 exemption - monotone in
+                # metal_share, hard cap: metal rows never reach 96-100
+                energy_score = int(max(0, min(ENERGY_METAL_CAP, round(energy_score + ENERGY_METAL_MAX_ADJUST * shares["metal_wall"]))))
             else:
                 tekk_share = min(1.0, shares["zaag"] + shares["triplet_kick"] + shares["reverse_bass"])
                 energy_score = int(max(0, min(100, round(energy_score + ENERGY_FEATURE_MAX_ADJUST * (2.0 * tekk_share - 1.0)))))

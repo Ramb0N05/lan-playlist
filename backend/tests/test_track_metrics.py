@@ -452,9 +452,12 @@ def test_d571_tekk_without_tekk_flags_penalized_below_pure_pulse_score():
     assert e_sparse < e_base
 
 
-def test_d571_metal_exemption(db, event, song):
-    """D-571: a row with metal_wall flags (metal_share > 0) is neither boosted nor penalized -
-    the metal/hardrock D-564 anchor 70-85 is unchanged."""
+# --- D-600 (aendert D-571): metal_wall boosts the energy score instead of exempting it ---
+
+
+def test_d600_metal_wall_on_all_blocks_lands_near_cap_90_95():
+    """D-600: metal/hardrock fixtures with metal_wall on every block get the full metal boost
+    (base 75-76 + ENERGY_METAL_MAX_ADJUST 15.0) and land near the cap in 90-95."""
     for name, (bpm, levels) in {
         "metal_bpm_none": (None, _metal_levels()),
         "metal_bpm150": (150.0, _metal_levels(seed=43)),
@@ -464,8 +467,74 @@ def test_d571_metal_exemption(db, event, song):
         flags = {i: ["metal_wall"] for i in blocks}
         e_base = wr.compute_track_metrics(blocks, bpm=bpm)["energy_score"]
         e_metal = wr.compute_track_metrics(blocks, bpm=bpm, feature_flags=flags)["energy_score"]
-        assert e_metal == e_base, name  # exempt
-        assert 70 <= e_metal <= 85, f"{name}: {e_metal}"
+        assert e_metal > e_base, name  # boosted, no longer exempt
+        assert 90 <= e_metal <= 95, f"{name}: {e_metal} (base {e_base})"
+
+
+def test_d600_metal_cap_95_not_reachable_above():
+    """D-600: hard cap - a row with metal_share > 0 never reaches 96-100, even when the base
+    score plus the full boost would exceed 95 (uptempo tekk base 83 + 15 = 98 -> 95)."""
+    levels = _tekk_levels(210.0, 6, 3, 0.2, 0.55)
+    blocks = _fixture_blocks(levels)
+    flags = {i: ["metal_wall"] for i in blocks}
+    e_base = wr.compute_track_metrics(blocks, bpm=210.0)["energy_score"]
+    e_metal = wr.compute_track_metrics(blocks, bpm=210.0, feature_flags=flags)["energy_score"]
+    assert e_base + wr.ENERGY_METAL_MAX_ADJUST > 95  # uncapped would exceed the cap
+    assert e_metal == 95
+    # a partial metal_share scales the boost but still respects the cap
+    flags_half = {i: ["metal_wall"] for i in range(len(blocks) // 2)}
+    e_half = wr.compute_track_metrics(blocks, bpm=210.0, feature_flags=flags_half)["energy_score"]
+    assert e_half <= 95
+
+
+def test_d600_boost_monotone_in_metal_share():
+    """D-600: the metal boost is monotone non-decreasing in metal_share (more metal_wall
+    blocks -> higher score); metal_share = 0 (flag data present, no metal) takes the
+    D-571 tekk branch, not the metal branch."""
+    levels = _metal_levels()
+    blocks = _fixture_blocks(levels)
+    n = len(blocks)
+    e = []
+    for k in (n // 4, n // 2, n):
+        flags = {i: ["metal_wall"] for i in range(k)}
+        e.append(wr.compute_track_metrics(blocks, bpm=None, feature_flags=flags)["energy_score"])
+    assert all(b >= a for a, b in zip(e, e[1:])), e  # monotone rising with metal_share
+    assert e[0] < e[-1]
+    # flag data present but no metal_wall at all -> tekk branch (penalty), not metal boost
+    e_no_metal = wr.compute_track_metrics(blocks, bpm=None, feature_flags={})["energy_score"]
+    e_base = wr.compute_track_metrics(blocks, bpm=None)["energy_score"]
+    assert e_no_metal < e_base
+    assert e[0] > e_no_metal
+
+
+def test_d600_altrow_without_flag_data_unchanged():
+    """D-600: feature_flags=None (altrow, no flag data) leaves the energy score exactly
+    unchanged - no metal boost without flag data."""
+    blocks = _fixture_blocks(_metal_levels())
+    e_none = wr.compute_track_metrics(blocks, bpm=None, feature_flags=None)["energy_score"]
+    e_plain = wr.compute_track_metrics(blocks, bpm=None)["energy_score"]
+    assert e_none == e_plain
+    assert 70 <= e_none <= 85  # D-564 metal anchor unchanged for altrows
+
+
+def test_d600_apply_metrics_passes_row_flags(db, event, song):
+    """D-600: _apply_metrics feeds the parsed row.feature_flags into compute_track_metrics -
+    a recording row with metal_wall flags on all blocks gets the boosted (capped) energy
+    score; a NULL-flags row stays at the pure D-564 score."""
+    levels = _metal_levels()[:100]
+    wr.merge_samples(db, event.id, "trk-m", 10000, _blocks(levels))
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    e_altrow = row.energy_score  # feature_flags still NULL -> pure D-564
+    db.commit()
+    wr.merge_feature_flags(db, event.id, "trk-m", [[i, ["metal_wall"]] for i in range(100)])
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-m")
+    fixture = _fixture_blocks(_metal_levels()[:100])
+    e_boosted = wr.compute_track_metrics(fixture, bpm=None, feature_flags={i: ["metal_wall"] for i in fixture})["energy_score"]
+    assert e_boosted > e_altrow  # metal boost applied via the persisted flags
+    assert e_boosted <= wr.ENERGY_METAL_CAP
+    assert row.energy_score == e_boosted
 
 
 def test_d571_boost_penalty_monotone_in_tekk_shares():
@@ -484,10 +553,12 @@ def test_d571_boost_penalty_monotone_in_tekk_shares():
     flags_mix = {i: ["triplet_kick", "reverse_bass"] for i in blocks}
     e_mix = wr.compute_track_metrics(blocks, bpm=160.0, feature_flags=flags_mix)["energy_score"]
     assert e_mix == e[-1]  # same tekk_mean (=1.0) -> same boost
-    # metal flag on a single block exempts the whole row
+    # D-600: a metal_wall flag takes the metal branch (tiny boost, no tekk penalty) instead
+    # of the D-571 exemption - with tekk_share 0 the penalty branch would score e[0] (~-10)
     flags_metal = {0: ["metal_wall"]}
     e_metal = wr.compute_track_metrics(blocks, bpm=160.0, feature_flags=flags_metal)["energy_score"]
-    assert e_metal == wr.compute_track_metrics(blocks, bpm=160.0)["energy_score"]
+    assert e_metal > e[0]  # metal branch wins over the tekk penalty
+    assert e_metal <= wr.ENERGY_METAL_CAP
 
 
 def test_d571_apply_metrics_uses_row_flags(db, event, song):
