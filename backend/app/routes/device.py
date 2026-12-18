@@ -227,7 +227,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     "new": set(),
                     "levels": {},
                     "samples": [],
-                    "flags": {},  # D-570: deduped (idx, [flags]) pairs of this play for the revalidation majority merge
+                    "flags": [],  # D-597: ALL (idx, [flags]) measurements of this play - per-block majority at play end
                     "frontier": 0,
                     "baseline": {
                         "track_key": wf_row.track_key if wf_row is not None else None,
@@ -247,7 +247,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     "new": set(),
                     "levels": {},
                     "samples": [],
-                    "flags": {},  # D-570: deduped (idx, [flags]) pairs of this play for the revalidation majority merge
+                    "flags": [],  # D-597: ALL (idx, [flags]) measurements of this play - per-block majority at play end
                     "frontier": 0,
                     "baseline": {
                         "track_key": wf_row.track_key if wf_row is not None else None,
@@ -291,8 +291,10 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                 sess = _wf_sessions.get((wf_event_id, wf_track))
                 if sess is not None and sess.get("mode") is not None:
                     for idx, fl in waveform_recording.parse_feature_flags(feature_flags):
-                        if idx not in sess["flags"]:
-                            sess["flags"][idx] = fl
+                        # D-597: keep every delivered measurement of this play (the daemon
+                        # aggregates per block over all covering windows, D-597); the
+                        # revalidation majority merge at play end sees them all
+                        sess["flags"].append([idx, fl])
                     waveform_recording.merge_feature_flags(s, wf_event_id, wf_track, feature_flags)
                     if delta is None:
                         delta = {

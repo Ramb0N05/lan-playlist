@@ -833,31 +833,42 @@ def test_d569_feature_flags_on_synthetic_signals():
             assert f not in seen, f"unexpected {f} in {sorted(seen)}"
 
 
-def test_d569_flags_assigned_to_window_center_block_with_stride():
-    """D-569: detection runs every FEATURE_STRIDE_BLOCKS-th fed block and the flag set is
-    assigned to the WINDOW-CENTER block (block_idx - ring_blocks // 2)."""
-    from daemon.analysis import FEATURE_STRIDE_BLOCKS, RING_SEC, SongAccumulator
+def test_d597_flags_aggregated_over_all_covering_windows_per_block():
+    """D-597 (aendert D-569): every detection window votes on ALL blocks it covers
+    ([block_idx - ring_blocks + 1, block_idx]); a block is emitted exactly once, when its
+    LAST covering window has fired (block_idx >= b + ring_blocks - 1), with the strict
+    majority over all its covering-window votes."""
+    from daemon.analysis import FEATURE_STRIDE_BLOCKS, RING_SEC, SongAccumulator, _majority_flags
+
+    # majority unit checks (per flag > half of the votes)
+    assert _majority_flags([("zaag",), ("zaag",), ()]) == ["zaag"]  # 2/3 > half
+    assert _majority_flags([("zaag",), (), ()]) == []  # 1/3 is not > half
+    assert _majority_flags([("zaag",)]) == ["zaag"]  # single vote = its own flags
+    assert _majority_flags([]) == []
+    assert _majority_flags([("zaag", "metal_wall"), ("metal_wall",)]) == ["metal_wall"]
 
     acc = SongAccumulator(SR)
     block = SR // 10
-    sig = _feat_zaag(dur=14.0)
+    sig = _feat_zaag(dur=25.0)  # 250 blocks > ring (100) -> many windows fire
     seen = {}
     for i, start in enumerate(range(0, sig.size, block)):
         acc.feed(sig[start : start + block], block_idx=i)
         for k, v in acc.take_feature_flags().items():
+            assert k not in seen, f"block {k} emitted twice"
             seen[k] = v
     assert seen, "no flags detected"
-    # with a full ring (ring_blocks = RING_SEC*10), detection runs every stride-th block
-    # (blocks_fed % stride == 0, block_idx = blocks_fed - 1) and the flags land on the
-    # window-center block k = idx - ring_blocks//2
-    full_ring_blocks = int(round(RING_SEC * SR / block))
-    full = {k: v for k, v in seen.items() if k >= full_ring_blocks // 2 + FEATURE_STRIDE_BLOCKS}
-    assert full, "no detections with a full ring"
-    for k in full:
-        assert (k + full_ring_blocks // 2 + 1) % FEATURE_STRIDE_BLOCKS == 0, f"block {k} not a stride/center"
-    ks = sorted(full)
-    diffs = {b - a for a, b in zip(ks, ks[1:])}
-    assert diffs == {FEATURE_STRIDE_BLOCKS}
+    ring_blocks = int(round(RING_SEC * SR / block))  # 100
+    # first emitted block is 0, once block_idx reached ring_blocks - 1 (all its covering
+    # windows fired); emission then advances block by block
+    assert min(seen) == 0
+    ks = sorted(seen)
+    assert ks == list(range(min(ks), max(ks) + 1))  # contiguous, no gaps from dedup
+    # zaag fires on the whole synthetic signal -> the per-block majority carries zaag
+    zaag_blocks = [k for k, v in seen.items() if "zaag" in v]
+    assert len(zaag_blocks) >= 0.8 * len(seen)
+    # each emitted block collected ring_blocks // stride = 20 covering-window votes
+    # (verified structurally: emission only after block_idx >= b + ring_blocks - 1)
+    assert max(seen) <= 250 - ring_blocks  # last emitted block within the signal
 
 
 def test_d569_reset_clears_feature_flags():
@@ -872,6 +883,7 @@ def test_d569_reset_clears_feature_flags():
     assert acc.take_feature_flags() or acc._feature_flags
     acc.reset()
     assert acc._feature_flags == {}
+    assert acc._feature_votes == {}  # D-597: the covering-window votes are cleared too
     assert acc.take_feature_flags() == {}
 
 

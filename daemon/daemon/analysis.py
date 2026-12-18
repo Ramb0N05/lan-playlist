@@ -122,13 +122,14 @@ KEY_PROFILE_SETS = (
 BPM_MIN = 60.0
 BPM_MAX = 240.0  # D-564 (R5, aendert D-528): uptempo/frenchcore reach 200-230+, so the range now spans 60..240
 
-# --- D-569: per-block song-feature flags (evaluated values only - song-feature
+# --- D-569/D-597: per-block song-feature flags (evaluated values only - song-feature
 # recognition, NOT genre classification and NOT song identification; only the flag names
 # ever leave the daemon). Detection runs on the RING_SEC PCM window, throttled to every
-# FEATURE_STRIDE_BLOCKS-th fed block; the resulting flag set is assigned to the block at
-# the WINDOW CENTER (center = block_idx - ring_blocks // 2), so a feature measured over
-# the window lands on the block the window is centered on. FEATURE_STRIDE_BLOCKS scales
-# with RING_SEC (RING_SEC / 2), so the amortized per-block detection cost stays at the
+# FEATURE_STRIDE_BLOCKS-th fed block. D-597: the window's flag set is aggregated into
+# EVERY block the window covers (one vote per window per block); a block's flag set is
+# the strict majority over all its covering windows and is emitted once the last
+# covering window has fired (~ring_blocks later). FEATURE_STRIDE_BLOCKS scales with
+# RING_SEC (RING_SEC / 2), so the amortized per-block detection cost stays at the
 # order of one 2 s window transform per block, independent of RING_SEC.
 FEATURE_FLAG_ZAAG = "zaag"
 FEATURE_FLAG_TRIPLET_KICK = "triplet_kick"
@@ -223,6 +224,21 @@ WALL_AM_FAST_MIN = 0.05  # D-589: detrended 1-4 kHz band-env autocorr at the bea
 WALL_PEAK_MIN = 2.0  # D-589: z_peak floor - a distorted-guitar wall carries pitched harmonic
 # content (pos q05 2.53); broadband impulsive clicks (synthetic kick trains, z_peak ~1.2)
 # are spectrally flat but NOT a wall
+
+
+def _majority_flags(votes: list) -> list[str]:
+    """D-597: strict-majority merge of one block's window measurements - a flag counts
+    for the block when it was set in MORE than half of all covering windows (per flag
+    independent); a single vote yields exactly its own flags. Mirrors the backend's
+    majority_flags (D-570), which merges the per-PLAY measurements."""
+    if not votes:
+        return []
+    half = len(votes) / 2.0
+    out = []
+    for f in FEATURE_FLAGS:
+        if sum(1 for v in votes if f in v) > half:
+            out.append(f)
+    return sorted(out)
 
 
 def _mono(samples, channels: int = 2) -> np.ndarray:
@@ -665,9 +681,12 @@ class SongAccumulator:
         # D-528a: fixed PCM ring + global hop-grid frame cursor for the continuous envelope
         self._pcm_ring = np.zeros(0, dtype=np.float64)
         self._next_frame_abs = 0  # absolute sample position up to which env frames are emitted
-        # D-569: per-block song-feature flags (block_idx -> [flags]), assigned to the
-        # window-center block; cleared on reset (track change, analog to the analysis)
+        # D-569/D-597: per-block song-feature flags (block_idx -> [flags]); D-597: every
+        # block covered by a detection window gets that window's flags as one vote
+        # (_feature_votes, cleared on reset like the flags); a block is emitted once ALL
+        # its covering windows have fired, with the per-block majority over the votes
         self._feature_flags: dict[int, list[str]] = {}
+        self._feature_votes: dict[int, list[tuple[str, ...]]] = {}
         # D-580: per-window raw metrics (center block -> metrics dict), opt-in only
         self._feature_metrics: dict[int, dict] = {}
         self._blocks_fed = 0
@@ -713,9 +732,12 @@ class SongAccumulator:
 
     def feed(self, mono: np.ndarray, block_idx: int | None = None) -> None:
         """Accumulate one captured block (mono PCM) - chroma + ring-based onset + energy.
-        D-569: `block_idx` is the capture-side 100 ms block index; every
+        D-569/D-597: `block_idx` is the capture-side 100 ms block index; every
         FEATURE_STRIDE_BLOCKS-th fed block the song features of the RING_SEC window are
-        evaluated and assigned to the window-center block (block_idx - ring_blocks // 2)."""
+        evaluated and EVERY block covered by that window gets the flags as one vote; a
+        block is emitted (majority over all its covering-window votes) once its last
+        covering window has fired (block b is covered by windows ending at block_idx in
+        [b, b + ring_blocks - 1])."""
         mono = np.asarray(mono, dtype=np.float64)
         if mono.size == 0:
             return
@@ -740,20 +762,36 @@ class SongAccumulator:
         ):
             block_frames = max(1, self._sr // 10)
             ring_blocks = max(1, int(round(self._pcm_ring.size / block_frames)))
-            center = int(block_idx) - ring_blocks // 2  # D-569: window-center block assignment
             win_onset = np.concatenate([b[1] for b in list(self._window)[-ring_blocks:]])
             # D-580: return_metrics only when the calibration harness opted in
             res = detect_song_features(self._pcm_ring, win_onset, self._sr, return_metrics=self._collect_feature_metrics)
             flags, metrics = res if self._collect_feature_metrics else (res, None)
-            if center >= 0:
-                self._feature_flags[center] = flags
-                if metrics is not None:
-                    self._feature_metrics[center] = metrics
+            # D-597: aggregate over ALL blocks this window covers (window ends at
+            # block_idx, covers [block_idx - ring_blocks + 1, block_idx]); each covered
+            # block collects the window's flags as one vote
+            lo = int(block_idx) - ring_blocks + 1
+            for b in range(max(0, lo), int(block_idx) + 1):
+                self._feature_votes.setdefault(b, []).append(tuple(flags))
+            # a block is emitted once its LAST covering window has fired
+            # (b <= block_idx - ring_blocks + 1): majority over all its votes. Only once
+            # the ring is FULL - with a growing ring the early blocks are still covered
+            # by later windows and must not be emitted prematurely
+            # the ring is hop-aligned, so its size can sit a few frames below RING_SEC*sr;
+            # fullness is decided on the block grid instead
+            ring_full = ring_blocks >= max(1, int(round(RING_SEC * self._sr / block_frames)))
+            if ring_full:
+                emit_upto = int(block_idx) - ring_blocks + 1
+                for b in [b for b in self._feature_votes if b <= emit_upto]:
+                    votes = self._feature_votes.pop(b)
+                    self._feature_flags[b] = _majority_flags(votes)
+                    if metrics is not None:
+                        self._feature_metrics[b] = metrics
 
     def take_feature_flags(self) -> dict[int, list[str]]:
-        """D-569: return the accumulated per-block feature flags and clear them (called
-        by the capture after each fed block; the flags are transported as evaluated
-        values in the heartbeat)."""
+        """D-569/D-597: return the accumulated per-block feature flags and clear them
+        (called by the capture after each fed block; the flags are transported as
+        evaluated values in the heartbeat). Each block appears once, with the majority
+        over all its covering windows (D-597)."""
         out = self._feature_flags
         self._feature_flags = {}
         return out

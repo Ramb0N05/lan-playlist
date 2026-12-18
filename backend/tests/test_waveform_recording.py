@@ -2897,6 +2897,42 @@ def test_d570_heartbeat_carries_feature_flags_into_row_and_sse_delta(db, event, 
     assert all("feature_flags" not in d for d in deltas)
 
 
+def test_d597_play_session_keeps_all_flag_measurements_and_play_end_majority(db, event, song, device, monkeypatch):
+    """D-597: the per-play session keeps EVERY delivered (idx, [flags]) measurement (list,
+    no dedup) - the daemon aggregates each block over all covering windows and may
+    re-deliver refined values; the revalidation play-end merge then computes the strict
+    per-block majority over all measurements of the play (persistence D-570 unchanged:
+    live merge stays first-write-wins)."""
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    # stored partial row (blocks 0..49 of 100) with block 0 flag zaag, full_revalidation play
+    wr.merge_samples(db, event.id, "trk-rec", 10000, VARYING(50, base=0.3))
+    wr.merge_feature_flags(db, event.id, "trk-rec", [[0, ["zaag"]]])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    row = wr.get_recording(db, event.id, "trk-rec")
+    row.recording_plays = 1  # -> next play is full_revalidation (D-497)
+    db.commit()
+    # play start (song change beat) opens the session
+    device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
+    db.commit()
+    sess = device_routes._wf_sessions.get((event.id, "trk-rec"))
+    assert sess is not None and sess["mode"] == "full_revalidation"
+    # the play delivers block 0's flags three times with changing content (window refinements)
+    device_routes.heartbeat(_beat_flags({**PLAYING, "position_ms": 100}, samples=[[0, [0.6, 0.6]]], flags=[[0, ["zaag"]]]), db=db, x_device_token="tok")
+    device_routes.heartbeat(_beat_flags({**PLAYING, "position_ms": 200}, samples=[[1, [0.6, 0.6]]], flags=[[0, ["zaag", "metal_wall"]]]), db=db, x_device_token="tok")
+    device_routes.heartbeat(_beat_flags({**PLAYING, "position_ms": 300}, samples=[[2, [0.6, 0.6]]], flags=[[0, []]]), db=db, x_device_token="tok")
+    db.commit()
+    assert sess["flags"] == [[0, ["zaag"]], [0, ["metal_wall", "zaag"]], [0, []]]  # all kept (D-597)
+    # live row merge stays first-write-wins (D-570 unchanged)
+    assert wr._load_flags(wr.get_recording(db, event.id, "trk-rec"))[0] == ["zaag"]
+    # play end -> apply_revalidation merges all 3 measurements + stored seed via history:
+    # zaag 2/4 > half, metal_wall 1/4 not -> stored flags become zaag only
+    device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
+    db.commit()
+    assert wr._load_flags(wr.get_recording(db, event.id, "trk-rec"))[0] == ["zaag"]
+    device_routes._wf_sessions.clear()
+
+
 def test_d570_waveforms_endpoint_serves_flags_map(db, event, song, monkeypatch):
     """D-570: /api/public/waveforms carries the flags map in daemon mode (None per track
     without flag data), empty in api mode."""
