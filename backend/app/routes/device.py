@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -17,6 +18,31 @@ from ..services.playback import hash_token, match_daemon_track
 from ..timeutil import utcnow_iso
 
 router = APIRouter(prefix="/api/device", tags=["device"])
+
+logger = logging.getLogger("lan-playlist")
+
+# D-612 (P6): ack modes of the waveform_ack in the heartbeat response - lazy (default),
+# dominant (legacy D-567) or replay (lazy + explicit replay marker on merge failure)
+WAVEFORM_ACK_MODES = ("lazy", "dominant", "replay")
+DEFAULT_ACK_MODE = "lazy"
+
+
+def _waveform_ack_mode() -> str:
+    """D-612: the configured ack mode (env WAVEFORM_ACK_MODE, default lazy); an invalid
+    value falls back to lazy with a WARNING log (never aborts the heartbeat)."""
+    raw = getattr(get_settings(), "waveform_ack_mode", DEFAULT_ACK_MODE)
+    mode = str(raw or DEFAULT_ACK_MODE).strip().lower()
+    if mode not in WAVEFORM_ACK_MODES:
+        logger.warning("invalid WAVEFORM_ACK_MODE %r - falling back to %r", raw, DEFAULT_ACK_MODE)
+        return DEFAULT_ACK_MODE
+    return mode
+
+
+# D-612: per-device pending ack slot for lazy/replay modes - the batch of the PREVIOUS
+# beat is acked in the CURRENT response once its background merge committed (ok=True);
+# on merge failure (ok=False) no ack is sent (the daemon resends > last_ack) and replay
+# mode additionally sets the waveform_replay marker
+_wf_ack_pending: dict[int, dict] = {}
 
 # D-508: a repeat of the same song (same title/artist/playing key) whose position
 # jumps back by more than this is a new play - the play frontier resets
@@ -136,6 +162,9 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
     wf = work.get("waveform")
     if wf is None:
         return None
+    # D-612: the ack slot rides with the work - marked ok=True only after the merge
+    # transaction COMMITTED (write_txn returned), ok=False on any failure
+    ack_slot = wf.get("ack_slot")
 
     def _wf_writes(s: Session) -> dict | None:
         delta = None
@@ -360,7 +389,15 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                                  final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
         return delta
 
-    return write_txn(db, _wf_writes)
+    try:
+        delta = write_txn(db, _wf_writes)
+    except Exception:
+        if ack_slot is not None:
+            ack_slot["ok"] = False  # D-612: merge failed -> the batch is NOT acked
+        raise
+    if ack_slot is not None:
+        ack_slot["ok"] = True  # D-612: merge committed -> the batch may be acked
+    return delta
 
 
 # D-567: bounded wait of the heartbeat worker thread on its background write task. The
@@ -508,12 +545,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     hb_song = None
     if hb_event is not None and new_playback.get("title"):
         hb_song = match_daemon_track(db, hb_event.id, new_playback.get("title"), new_playback.get("artist"))
-    # D-472: response-side waveform values - waveform_ack comes from the payload itself
-    # (highest parsed block index of the batch, exactly what merge_samples returns);
-    # record_request is read from the recording row - in production BEFORE the background
-    # merge runs (the response must not wait for it), in tests AFTER the inline merge
-    # (same order as the old single-transaction heartbeat)
+    # D-472/D-612: response-side waveform values - record_request is read from the
+    # recording row - in production BEFORE the background merge runs (the response must
+    # not wait for it), in tests AFTER the inline merge (same order as the old
+    # single-transaction heartbeat). waveform_ack depends on WAVEFORM_ACK_MODE (D-612):
+    # dominant = legacy D-567 (highest parsed block index of the batch, immediately);
+    # lazy/replay = the PREVIOUS beat's batch, acked only after its merge committed
     waveform_ack = None
+    waveform_replay = False
     record_request = None
     wf_record_push = None  # D-516: (device_id, args) to push actively per /command on a play start
     wf_work: dict | None = None
@@ -524,9 +563,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         wf_song = None
         if wf_event is not None and new_playback.get("title"):
             wf_song = match_daemon_track(db, wf_event.id, new_playback.get("title"), new_playback.get("artist"))
+        candidate_ack = None
         if isinstance(waveform_samples, list) and waveform_samples and wf_event is not None and wf_song is not None:
             parsed = waveform_recording.parse_samples(waveform_samples)
-            waveform_ack = max((idx for idx, _ in parsed), default=-1)
+            candidate_ack = max((idx for idx, _ in parsed), default=-1)
+        ack_mode = _waveform_ack_mode()  # D-612: lazy (default) | dominant | replay
+        if ack_mode == "dominant":
+            # legacy D-567: ack = max parsed index of THIS batch, immediately
+            waveform_ack = candidate_ack
 
         def _compute_record_request() -> tuple[dict | None, tuple | None]:
             """record_request + optional active push from the CURRENT row state (reads only)."""
@@ -593,6 +637,20 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 "feature_flags": hb_feature_flags,  # D-570: evaluated per-block flags
                 "song_changed": song_changed,
             }
+            if ack_mode != "dominant":
+                # D-612 lazy/replay: deliver the PREVIOUS beat's batch now (its merge ran
+                # with the previous request), and park THIS batch as the pending slot -
+                # it is acked with the NEXT beat iff its merge committed (ok=True)
+                prev_slot = _wf_ack_pending.pop(device.id, None)
+                if prev_slot is not None:
+                    if prev_slot.get("ok") and isinstance(prev_slot.get("ack"), int):
+                        waveform_ack = prev_slot["ack"]
+                    elif not prev_slot.get("ok") and ack_mode == "replay":
+                        waveform_replay = True  # explicit replay marker on merge failure
+                if candidate_ack is not None:
+                    slot = {"ack": candidate_ack, "ok": False}
+                    _wf_ack_pending[device.id] = slot
+                    wf_work["ack_slot"] = slot
             from ..scheduler import jobs as jobs_mod
 
             if jobs_mod.main_loop_running():
@@ -704,6 +762,10 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         response["log_ack"] = log_ack  # MOD-130: daemon deletes confirmed entries
     if waveform_ack is not None:
         response["waveform_ack"] = waveform_ack  # D-472: daemon deletes confirmed samples
+    if waveform_replay:
+        # D-612 replay mode: explicit marker that the previous batch's merge FAILED and
+        # was not acked - old daemons ignore the unknown response field (downward compatible)
+        response["waveform_replay"] = True
     if waveform_ack_prev is not None:
         response["waveform_ack_prev"] = waveform_ack_prev  # D-545: daemon empties the prev buffer
     if record_request is not None:

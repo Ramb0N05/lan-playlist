@@ -54,6 +54,14 @@ class Settings(BaseSettings):
     # fails validation and aborts startup.
     waveform_source: Literal["off", "api", "daemon"] = "daemon"  # D-490: daemon loopback is the default source
 
+    # D-612 (P6): waveform_ack behavior - "lazy" (default: waveform_ack in the heartbeat
+    # response only AFTER the background merge of the batch committed, one beat
+    # delayed; on merge failure no ack, the daemon resends > last_ack; "replay" adds an
+    # explicit waveform_replay marker on merge failure), "dominant" (legacy D-567: ack =
+    # max parsed index immediately, before the merge). Invalid values fall back to
+    # "lazy" with a warning log (validated per request, not at startup).
+    waveform_ack_mode: str = "lazy"
+
 
 @lru_cache
 def get_settings() -> Settings:

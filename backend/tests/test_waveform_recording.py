@@ -28,8 +28,18 @@ from app.timeutil import to_iso
 
 
 def _daemon_mode(monkeypatch):
-    """Switch the routes under test to waveform_source mode 'daemon'."""
-    fake = lambda: SimpleNamespace(waveform_source="daemon")
+    """Switch the routes under test to waveform_source mode 'daemon'. The ack mode is
+    pinned to 'dominant' (legacy D-567 immediate ack) so the pre-D-612 assertions on the
+    first beat keep testing the merge behavior; the D-612 tests below set the mode
+    explicitly (lazy default / replay / invalid)."""
+    fake = lambda: SimpleNamespace(waveform_source="daemon", waveform_ack_mode="dominant")
+    monkeypatch.setattr("app.routes.device.get_settings", fake)
+    monkeypatch.setattr("app.routes.public.get_settings", fake)
+
+
+def _daemon_mode_ack(monkeypatch, mode):
+    """Daemon mode with an explicit WAVEFORM_ACK_MODE (D-612)."""
+    fake = lambda: SimpleNamespace(waveform_source="daemon", waveform_ack_mode=mode)
     monkeypatch.setattr("app.routes.device.get_settings", fake)
     monkeypatch.setattr("app.routes.public.get_settings", fake)
 
@@ -2988,3 +2998,106 @@ def test_d570_waveforms_endpoint_serves_flags_map(db, event, song, monkeypatch):
     _api_mode(monkeypatch)
     out = public_routes.public_waveforms(ids="trk-rec", db=db)
     assert out["flags"] == {}
+
+
+# --- D-612 (P6): WAVEFORM_ACK_MODE lazy (default) | dominant | replay ---
+
+
+def test_d612_lazy_default_acks_one_beat_later(db, event, song, device, monkeypatch):
+    # lazy (default): the first beat with samples gets NO ack yet (the merge runs with
+    # this request); the second beat carries waveform_ack = max index of the FIRST batch
+    _daemon_mode_ack(monkeypatch, "lazy")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    res1 = device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]], [1, [0.6, 0.6]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert "waveform_ack" not in res1  # not acked in the same beat (lazy)
+    res2 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}, samples=[[2, [0.7, 0.7]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert res2["waveform_ack"] == 1  # previous batch acked after its merge committed
+    res3 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 6000}), db=db, x_device_token="tok")
+    assert res3["waveform_ack"] == 2  # the second batch acked one beat later
+    assert "waveform_replay" not in res3
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+
+
+def test_d612_dominant_acks_immediately(db, event, song, device, monkeypatch):
+    # dominant = legacy D-567 behavior: ack = max parsed index of THIS batch, immediately
+    _daemon_mode_ack(monkeypatch, "dominant")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    res = device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]], [3, [0.6, 0.6]]]), db=db, x_device_token="tok")
+    assert res["waveform_ack"] == 3
+    assert device_routes._wf_ack_pending == {}  # dominant parks no pending slot
+    device_routes._wf_sessions.clear()
+
+
+def test_d612_replay_mode_merge_failure_sends_no_ack_and_replay_marker(db, event, song, device, monkeypatch):
+    # replay: like lazy, PLUS on merge failure no ack and an explicit waveform_replay
+    # marker in the next response (old daemons ignore the unknown field)
+    _daemon_mode_ack(monkeypatch, "replay")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    orig_merge = wr.merge_samples
+
+    def boom(*a, **k):
+        raise RuntimeError("simulated merge failure")
+
+    monkeypatch.setattr(wr, "merge_samples", boom)
+    with pytest.raises(RuntimeError):
+        device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]]]), db=db, x_device_token="tok")
+    slot = device_routes._wf_ack_pending[device.id]
+    assert slot == {"ack": 0, "ok": False}  # merge failed -> not acked
+    monkeypatch.setattr(wr, "merge_samples", orig_merge)
+    # next beat: previous batch failed -> replay marker, still no ack for it
+    res2 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}, samples=[[1, [0.6, 0.6]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert res2.get("waveform_replay") is True
+    assert "waveform_ack" not in res2  # the failed batch is never acked
+    # the working second batch parks a fresh slot; beat 3 acks it (no replay marker then)
+    res3 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 6000}), db=db, x_device_token="tok")
+    assert res3["waveform_ack"] == 1
+    assert "waveform_replay" not in res3
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+
+
+def test_d612_lazy_mode_merge_failure_no_ack_no_marker(db, event, song, device, monkeypatch):
+    # lazy: merge failure -> no ack on the next beat and NO replay marker (unlike replay)
+    _daemon_mode_ack(monkeypatch, "lazy")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    orig_merge = wr.merge_samples
+
+    def boom(*a, **k):
+        raise RuntimeError("simulated merge failure")
+
+    monkeypatch.setattr(wr, "merge_samples", boom)
+    with pytest.raises(RuntimeError):
+        device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]]]), db=db, x_device_token="tok")
+    monkeypatch.setattr(wr, "merge_samples", orig_merge)
+    res2 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}, samples=[[1, [0.6, 0.6]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert "waveform_ack" not in res2  # the failed batch is not acked...
+    assert "waveform_replay" not in res2  # ...and lazy sends no marker
+    res3 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 6000}), db=db, x_device_token="tok")
+    assert res3["waveform_ack"] == 1  # only the WORKING second batch is acked (one beat later)
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+
+
+def test_d612_invalid_ack_mode_falls_back_to_lazy_with_warning(db, event, song, device, monkeypatch, caplog):
+    import logging as _logging
+
+    _daemon_mode_ack(monkeypatch, "bogus")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    with caplog.at_level(_logging.WARNING):
+        res1 = device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]]]), db=db, x_device_token="tok")
+    assert any("WAVEFORM_ACK_MODE" in r.getMessage() and "bogus" in r.getMessage() for r in caplog.records)
+    assert "waveform_ack" not in res1  # invalid -> lazy: no same-beat ack
+    res2 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}), db=db, x_device_token="tok")
+    assert res2["waveform_ack"] == 0  # lazy behavior: acked one beat later
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
