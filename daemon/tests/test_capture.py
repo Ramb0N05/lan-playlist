@@ -161,10 +161,13 @@ class StubCapture:
         self.targets = None  # not yet set
         self.anchors = []  # D-501: (position_ms, ts) set_anchor calls
         self.invalidated = 0  # D-501: invalidate_anchor call count
-        self.output_latency_ms = 0.0  # D-538
+        self._output_latency_ms = 0.0  # D-538
 
     def set_output_latency_ms(self, ms):
-        self.output_latency_ms = ms  # D-538
+        self._output_latency_ms = ms  # D-538
+
+    def output_latency_ms(self):
+        return self._output_latency_ms  # D-609: heartbeat reads it for the drain
 
     def sync_playback(self, playback):
         self.playback = playback
@@ -174,6 +177,7 @@ class StubCapture:
 
     def invalidate_anchor(self):
         self.invalidated += 1
+        self.order = getattr(self, "order", []) + ["invalidate_anchor"]
 
     def set_requested(self, requested):
         self.requested = requested
@@ -197,11 +201,14 @@ class StubCapture:
 
     def take_pending_as_prev(self):  # D-545
         self.calls = getattr(self, "calls", []) + ["take_pending_as_prev"]
+        self.order = getattr(self, "order", []) + ["take_pending_as_prev"]
         self.prev = dict(self.pending)
         self.pending.clear()
 
-    def drain_tail(self, max_blocks=50):  # D-593
+    def drain_tail(self, max_blocks=50, latency_ms=None):  # D-593/D-609
         self.calls = getattr(self, "calls", []) + ["drain_tail"]
+        self.order = getattr(self, "order", []) + ["drain_tail"]
+        self.drain_latency_ms = latency_ms
         return 0
 
     def prev_samples(self):  # D-545
@@ -783,6 +790,89 @@ async def test_d593_heartbeat_drains_tail_before_take_pending_as_prev():
     # the change beat (sends[3], flip at t=1001.5) ran drain_tail BEFORE take_pending_as_prev
     assert cap.calls == ["drain_tail", "take_pending_as_prev"]
     assert sends[3]["waveform_samples_prev"] == [[1800, [0.9, 0.9]]]
+    # D-609: the drain ran with the capture's effective output latency (reads the real
+    # latency long) and BEFORE the anchor was invalidated (old anchor still set at drain)
+    assert cap.drain_latency_ms == 0.0  # stub default latency
+    assert cap.invalidated >= 1  # invalidated only AFTER the drain (order in cap.calls)
+
+
+async def test_d609_drain_runs_with_old_anchor_before_invalidate():
+    # D-609: at a track change the heartbeat drains the tail and moves the pending
+    # samples to prev BEFORE invalidate_anchor()/reset_analysis() - the old anchor is
+    # still in place during the drain, the stream is NOT closed (no close call exists)
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 180000}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500}
+
+    cap = StubCapture()
+    cap.pending = {1800: [0.9, 0.9]}
+    sends = []
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        return {"ok": True, "waveform_record_requested": {"spotify_track_id": "A", "duration_ms": 200000}}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 4:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    # order at the change beat: drain_tail -> take_pending_as_prev -> invalidate_anchor
+    assert cap.order[:3] == ["drain_tail", "take_pending_as_prev", "invalidate_anchor"], cap.order
+
+
+def test_d609_drain_tail_reads_at_least_latency_long():
+    # D-609: with latency_ms set, the drain reads at least latency/BLOCK_MS blocks even
+    # when FIONREAD reports less (the loopback buffer holds ~latency of old audio)
+    from daemon.capture import BLOCK_FRAMES
+
+    class _Clock:
+        t = 100.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+
+    class LatStream:
+        channels = 2
+
+        def __init__(self, blocks):
+            self._blocks = list(blocks)
+
+        def queued_bytes(self):
+            return 17640  # FIONREAD sees only ONE queued block
+
+        def read(self, frames):
+            clock.t += 0.1
+            return np.asarray(self._blocks.pop(0), dtype=np.float64), False
+
+    cap = WaveformCapture(monotonic=clock.monotonic)
+    cap.set_anchor(1000, 100.0)  # old anchor, basis (1000-50)//100 = 9
+    cap._stream = LatStream([[0.5] * (BLOCK_FRAMES * 2) for _ in range(5)])
+    drained = cap.drain_tail(latency_ms=500.0)  # 500 ms -> 5 blocks despite FIONREAD=1
+    assert drained == 5
+    assert [s[0] for s in cap.samples_since(-1)] == [9, 10, 11, 12, 13]  # old basis, +1 per read
+    # without latency_ms only the queued block is drained
+    cap2 = WaveformCapture(monotonic=clock.monotonic)
+    cap2.set_anchor(1000, 100.0)
+    cap2._stream = LatStream([[0.5] * (BLOCK_FRAMES * 2) for _ in range(5)])
+    assert cap2.drain_tail() == 1
 
 
 # --- D-607: monotonic frame-count block index (replaces the D-595 burst-correction path) ---

@@ -461,13 +461,15 @@ class WaveformCapture:
         with self._lock:
             self._prev_pending.clear()
 
-    def drain_tail(self, max_blocks: int = TAIL_DRAIN_MAX_BLOCKS) -> int:
-        """D-593: tail drain before take_pending_as_prev() - unread pipe data (FIONREAD)
-        is read and ingested with the last valid anchor, so the previous track's tail
-        blocks are not lost at a track change. Returns the number of blocks drained.
-        Defined fallback: without a queued_bytes-capable stream, on lock timeout (the
-        capture thread is inside a blocking read) or on a stream error, nothing is
-        drained (0)."""
+    def drain_tail(self, max_blocks: int = TAIL_DRAIN_MAX_BLOCKS, latency_ms: float | None = None) -> int:
+        """D-593/D-609: tail drain before take_pending_as_prev() - unread pipe data
+        (FIONREAD) is read and ingested with the last valid anchor (D-607: the shared
+        frame counter keeps the indices monotonic), so the previous track's tail blocks
+        are not lost at a track change. D-609: with `latency_ms` the drain reads at
+        least that latency worth of blocks (the loopback buffer holds ~latency of old
+        audio), capped at max_blocks. Returns the number of blocks drained. Defined
+        fallback: without a queued_bytes-capable stream, on lock timeout (the capture
+        thread is inside a blocking read) or on a stream error, nothing is drained (0)."""
         stream = self._stream
         queued_fn = getattr(stream, "queued_bytes", None)
         if stream is None or not callable(queued_fn):
@@ -477,6 +479,12 @@ class WaveformCapture:
         except Exception:
             return 0
         n_blocks = min(max_blocks, queued // BLOCK_BYTES)
+        if latency_ms is not None:
+            try:
+                latency_blocks = int((float(latency_ms) + BLOCK_MS - 1) // BLOCK_MS)
+            except (TypeError, ValueError):
+                latency_blocks = 0
+            n_blocks = min(max_blocks, max(n_blocks, latency_blocks))
         if n_blocks <= 0:
             return 0
         if not self._stream_lock.acquire(timeout=0.5):

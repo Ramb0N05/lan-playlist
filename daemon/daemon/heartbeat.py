@@ -354,6 +354,20 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 # song accumulation) ride with THIS beat - reset_analysis() below would
                 # discard the accumulation, so capture them first
                 final_analysis = capture.final_analysis()
+                if wf_reset_key != key:
+                    # D-480: the old waveform_ack is a block index of the PREVIOUS track - reset it
+                    last_waveform_ack = -1
+                    # D-609 (aendert D-593): drain the tail with the OLD anchor FIRST - the
+                    # stream stays open across the track change (the read gate is
+                    # `playing`), and the drain reads at least the effective latency long,
+                    # so the previous track's buffered end blocks are ingested with the OLD
+                    # anchor basis and move into the prev buffer; only afterwards the anchor
+                    # is invalidated and re-set from the new track's position below
+                    drain_fn = getattr(capture, "drain_tail", None)
+                    if callable(drain_fn):
+                        drain_fn(latency_ms=capture.output_latency_ms())
+                    capture.take_pending_as_prev()
+                    wf_reset_key = key
                 capture.invalidate_anchor()
                 capture.reset_analysis()  # D-519: no leakage of the previous track's key/BPM
             if pos is not None:
@@ -383,23 +397,9 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         else:
             interval = HEARTBEAT_IDLE_SEC
         poll = min(interval, MIN_IMMEDIATE_BEAT_GAP_SEC)
-        if capture is not None and track_changed and wf_reset_key != key:
-            # D-480: the old waveform_ack is a block index of the PREVIOUS track (e.g.
-            # its last block 1800) - with it, samples_since(ack) would never deliver the
-            # new track's blocks 0..1799. Reset the ack to -1. D-545: the previous
-            # track's unconfirmed samples are NOT dropped anymore - they move into the
-            # prev buffer and ride with the change beat as waveform_samples_prev, so the
-            # backend can still merge them into the PREVIOUS track's row.
-            # Once per key change, so a failed beat does not discard fresh samples.
-            last_waveform_ack = -1
-            # D-593: tail drain - unread pipe data (FIONREAD) is read and ingested with
-            # the last valid anchor BEFORE the pending split, so the previous track's
-            # tail blocks ride with the prev batch instead of being lost
-            drain_fn = getattr(capture, "drain_tail", None)
-            if callable(drain_fn):
-                drain_fn()
-            capture.take_pending_as_prev()
-            wf_reset_key = key
+        # D-480/D-545/D-609: the ack reset + tail drain + prev split on a track change
+        # moved UP into the track_changed block above (drain with the OLD anchor BEFORE
+        # invalidate_anchor/set_anchor), so the tail blocks are mapped with the old basis
         scheduled = (now - last_sent) >= interval
         immediate = key != last_key and (now - last_sent) >= MIN_IMMEDIATE_BEAT_GAP_SEC
         if scheduled or immediate:
