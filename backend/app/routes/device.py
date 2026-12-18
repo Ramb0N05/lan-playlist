@@ -525,14 +525,10 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 return None, None
             # D-591: the request is the protocol-v2 object (action/scope/warmup/analysis);
             # the legacy "mode" string rides in parallel for one minor version so old
-            # daemons keep working unchanged (K2 downward compatibility). D-497/D-493:
-            # scope "partial" (legacy mode "partial_refetch") also carries the missing
-            # block indices so the daemon captures exactly those blocks; refreshed with
-            # every heartbeat
-            try:
-                cur_block = max(0, int(float(new_playback.get("position_ms") or 0) // 100))
-            except (TypeError, ValueError):
-                cur_block = 0
+            # daemons keep working unchanged (K2 downward compatibility). D-497/D-594:
+            # scope "partial" (legacy mode "partial_refetch") also carries ALL missing
+            # raster indices (no window/cap since D-594) so the daemon captures exactly
+            # those blocks; refreshed with every heartbeat
             req = {
                 "action": "start",
                 "spotify_track_id": wf_track,
@@ -543,7 +539,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 "mode": wf_mode,  # D-591: legacy field for old daemons (parallel, one minor)
             }
             if wf_mode == "partial_refetch":
-                req["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)
+                req["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track)  # D-594: all missing raster indices
             # D-592: A3-Gates stay server-side - when the active session's levels so far
             # already classify the play as silence/noise, tell the daemon to stop the
             # recording (action "stop"); the play-end evaluation in _end_wf_play still

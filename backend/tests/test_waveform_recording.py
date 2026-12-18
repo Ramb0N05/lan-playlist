@@ -212,8 +212,8 @@ def test_heartbeat_record_request_only_when_data_missing(db, event, song, device
     req = res["waveform_record_requested"]
     assert req["spotify_track_id"] == "trk-rec"
     assert req["mode"] == "partial_refetch"  # D-497
-    # D-493 window [50, 150] plus D-546 lead gaps below the playhead (row has only block 0)
-    assert req["missing_blocks"] == [i for i in range(1, 151)]
+    # D-594: ALL missing raster indices (row has only block 0 of 100) - no window/cap
+    assert req["missing_blocks"] == list(range(1, 100))
 
 
 def test_d591_heartbeat_record_request_is_v2_object_with_legacy_mode(db, event, song, device, monkeypatch):
@@ -658,38 +658,41 @@ async def test_d492_recording_needed_field(db, event, song, device, monkeypatch)
     assert res["waveform_recording_needed"] is None
 
 
-# --- D-493: missing_blocks in the record request (targeted gap capture) ---
+# --- D-594: missing_blocks returns ALL missing raster indices (no window, no cap; aendert D-493/D-546) ---
 
 
-def test_d493_missing_blocks_window(db, event, song):
-    # blocks 0..9 and 20..29 present; current block 5 -> window [5, 105] minus present
+def test_d594_missing_blocks_all_raster(db, event, song):
+    # blocks 0..9 and 20..29 present of 2000 (200 s song) -> every other raster index missing
     wr.merge_samples(db, event.id, "trk-rec", 200000, [[i, [0.5, 0.5]] for i in range(10)] + [[i, [0.5, 0.5]] for i in range(20, 30)])
     db.commit()
-    missing = wr.missing_blocks(db, event.id, "trk-rec", 5)
-    assert missing == [i for i in range(5, 106) if not (i < 10 or 20 <= i < 30)]  # 10..19 and 30..105
+    missing = wr.missing_blocks(db, event.id, "trk-rec", 5)  # legacy args accepted, ignored
+    assert missing == [i for i in range(2000) if not (i < 10 or 20 <= i < 30)]
+    assert missing == sorted(missing) and len(missing) == 1980
     assert 0 not in missing and 9 not in missing and 20 not in missing and 29 not in missing
-    assert 105 in missing and 10 in missing and 19 in missing
-    # no row at all -> the whole window is missing
-    assert wr.missing_blocks(db, event.id, "trk-unknown", 0) == list(range(101))
+    assert 10 in missing and 1999 in missing
+    # no row at all -> no raster expectation -> empty list (was: the window range before)
+    assert wr.missing_blocks(db, event.id, "trk-unknown", 0) == []
 
 
-def test_d493_heartbeat_record_request_carries_missing_blocks(db, event, song, device, monkeypatch):
+def test_d594_heartbeat_record_request_carries_all_missing_blocks(db, event, song, device, monkeypatch):
     _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
     wr.merge_samples(db, event.id, "trk-rec", 200000, [[0, [0.5, 0.5]], [1, [0.6, 0.6]]])
     wr.get_recording(db, event.id, "trk-rec").recording_plays = 2  # D-497: partial_refetch mode
     db.commit()
     res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}), db=db, x_device_token="tok")  # current block 500
     req = res["waveform_record_requested"]
     assert req["spotify_track_id"] == "trk-rec"
-    assert req["mode"] == "partial_refetch"  # D-497
-    # D-493 window [500, 600] plus D-546 lead gaps below the playhead (capped at 200
-    # below block 500 -> lead [300, 499]; the row has only blocks 0..1, both below the lead)
-    assert req["missing_blocks"] == list(range(300, 601))
+    assert req["mode"] == "partial_refetch" and req["scope"] == "partial"  # D-497/D-591
+    # D-594: ALL missing raster indices (row duration 200000 -> raster 0..1999, row has 0..1)
+    assert req["missing_blocks"] == list(range(2, 2000))
     db.commit()
-    # after merging block 500, the next response's window no longer lists it
-    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}, samples=[[500, [0.7, 0.7]]]), db=db, x_device_token="tok")
-    assert 500 not in res["waveform_record_requested"]["missing_blocks"]
-    assert res["waveform_record_requested"]["missing_blocks"] == [i for i in range(300, 601) if i != 500]
+    # after the heartbeat the row duration follows the song (10000 ms -> raster 0..99) and
+    # merging block 42 removes it from the list
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 50000}, samples=[[42, [0.7, 0.7]]]), db=db, x_device_token="tok")
+    assert 42 not in res["waveform_record_requested"]["missing_blocks"]
+    assert res["waveform_record_requested"]["missing_blocks"] == [i for i in range(2, 100) if i != 42]
+    device_routes._wf_sessions.clear()
 
 
 # --- D-495: invalidate ALL waveforms of the active event ---
@@ -846,7 +849,7 @@ def test_d497_full_multi_pass_flow_via_heartbeat(db, event, song, device, monkey
     db.commit()
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row.recording_plays == 2 and row.revalidation_pending == 0  # small deviations confirmed
-    # play 3 (partial_refetch): request carries mode + missing_blocks window
+    # play 3 (partial_refetch): request carries mode + missing_blocks (all missing raster indices)
     wr.merge_samples(db, event.id, "trk-rec", 10000, [])  # no-op merge keeps row
     row = wr.get_recording(db, event.id, "trk-rec")
     row.status = "partial"  # pretend a gap opened (e.g. blocks lost)
@@ -859,8 +862,8 @@ def test_d497_full_multi_pass_flow_via_heartbeat(db, event, song, device, monkey
     res = device_routes.heartbeat(_play_beat(pos=0), db=db, x_device_token="tok")
     req = res["waveform_record_requested"]
     assert req["mode"] == "partial_refetch"
-    # window [0, 100] minus the present blocks 10..99 -> the deleted 0..9 plus 100
-    assert req["missing_blocks"] == list(range(0, 10)) + [100]
+    # D-594: raster 0..99 minus the present blocks 10..99 -> exactly the deleted 0..9
+    assert req["missing_blocks"] == list(range(0, 10))
     # the play actually delivers samples (same play, next beat) before it ends
     device_routes.heartbeat(_play_beat(pos=5000, samples=VARYING(100, base=0.3)), db=db, x_device_token="tok")
     device_routes.heartbeat(_play_beat(pos=10000, playing=False), db=db, x_device_token="tok")
@@ -1319,7 +1322,7 @@ def _d522_mastered(b: int) -> list[float]:
 def _d522_play(db, device, n_blocks=D522_BLOCKS, step=5, sample_fn=_d522_mastered, only_missing=False):
     """Simulate one full play: 0.5 s beats with `step` new blocks each (daemon at 10
     blocks/s), then the stop beat. only_missing=True emulates the daemon's
-    partial_refetch target filter (only blocks inside the missing_blocks window)."""
+    partial_refetch target filter (only the missing_blocks raster indices, D-594)."""
     device_routes._wf_sessions.clear()
     for i in range(1, n_blocks // step + 1):
         pos = i * step * 100
@@ -1760,8 +1763,8 @@ def test_d534_gap_refetch_request_despite_plays_ge_3(db, event, song, device, mo
     db.commit()
     req = res["waveform_record_requested"]
     assert req["mode"] == "partial_refetch"  # gap refetch despite plays == 3
-    # window [30, 130] (position 3000 ms), stored blocks 0..99 except 42
-    assert req["missing_blocks"] == [42] + list(range(100, 131))
+    # D-594: stored blocks 0..99 except 42 of raster 0..99 -> only 42 is missing
+    assert req["missing_blocks"] == [42]
     # same after a formerly complete row was damaged by discard_blocks
     wr.merge_samples(db, event.id, "trk-rec", 10000, [[42, [0.5, 0.5]]])
     wr.finalize_recording(db, event.id, "trk-rec", 10000)
@@ -2148,39 +2151,31 @@ def test_d545_prev_redelivery_dedup_per_block_index(db, event, song, device, mon
     device_routes._wf_sessions.clear()
 
 
-# --- D-546: missing_blocks also returns the gaps BELOW the playhead (lead window, capped) ---
+# --- D-594 (aendert D-546): missing_blocks = ALL missing raster indices, ascending, no cap ---
 
 
-def test_d546_missing_blocks_lead_window(db, event, song):
-    """D-546: gaps below current_block are returned first (lowest first), the forward
-    window [current_block, current_block + 100] stays complete; without lead gaps the
-    result is identical to before; the lead is capped at MISSING_BLOCKS_LEAD_CAP = 200."""
-    # present: 0..9, 50..59, 300..399; current_block = 300 -> lead gaps 10..49 and 60..299
+def test_d594_missing_blocks_no_cap_no_window(db, event, song):
+    """D-594: the gaps BELOW the playhead are no longer capped and the forward window is
+    gone - every missing raster index is returned, ascending. Payload bound: 2 floats per
+    missing block (~3600 floats at 1800 blocks for a 3-minute song)."""
+    # present: 0..9, 50..59, 300..399 of raster 0..1999 (200 s song)
     wr.merge_samples(db, event.id, "trk-rec", 200000, [[i, [0.5, 0.5]] for i in range(10)]
                       + [[i, [0.5, 0.5]] for i in range(50, 60)] + [[i, [0.5, 0.5]] for i in range(300, 400)])
     db.commit()
-    missing = wr.missing_blocks(db, event.id, "trk-rec", 300)
-    lead = [i for i in range(100, 300) if not (50 <= i < 60)]
-    fwd = [i for i in range(300, 401) if i < 300 or i >= 400]  # 300..399 present -> none... adjust below
-    fwd = [i for i in range(300, 401) if not (300 <= i < 400)]
-    assert missing == lead + fwd
-    assert missing[: len(lead)] == sorted(set(missing[: len(lead)]))  # lowest first
-    # no gaps below the playhead -> identical to the old behaviour (forward window only)
-    wr.merge_samples(db, event.id, "trk-rec2", 200000, [[i, [0.5, 0.5]] for i in range(300)])
+    missing = wr.missing_blocks(db, event.id, "trk-rec", 300)  # legacy current_block ignored
+    assert missing == [i for i in range(2000) if not (i < 10 or 50 <= i < 60 or 300 <= i < 400)]
+    assert missing == sorted(missing)  # ascending, gaps below AND above the playhead included
+    assert 10 in missing and 299 in missing and 400 in missing and 1999 in missing
+    # nothing stored at all -> the whole raster, uncapped (old D-546 cap was 200 lead + window)
+    wr.merge_samples(db, event.id, "trk-rec3", 200000, [])
     db.commit()
-    assert wr.missing_blocks(db, event.id, "trk-rec2", 300) == list(range(300, 401))
-    # lead cap: with current_block = 1000 and NOTHING stored, the lead is exactly
-    # MISSING_BLOCKS_LEAD_CAP indices below the playhead, then the forward window
-    missing = wr.missing_blocks(db, event.id, "trk-rec3", 1000)
-    assert missing[: wr.MISSING_BLOCKS_LEAD_CAP] == list(range(800, 1000))
-    assert missing[wr.MISSING_BLOCKS_LEAD_CAP:] == list(range(1000, 1101))
-    assert len(missing) == wr.MISSING_BLOCKS_LEAD_CAP + 101
-    # mixed case: gaps below AND above the playhead
-    wr.merge_samples(db, event.id, "trk-rec4", 200000, [[i, [0.5, 0.5]] for i in range(95, 105)])
+    wr.get_recording(db, event.id, "trk-rec3").seconds = "{}"
     db.commit()
-    missing = wr.missing_blocks(db, event.id, "trk-rec4", 100)
-    assert missing[:5] == [0, 1, 2, 3, 4] or missing[0] == 0  # lowest lead gap first
-    assert 0 in missing and 94 in missing and 99 not in missing and 100 not in missing and 105 in missing
+    assert wr.missing_blocks(db, event.id, "trk-rec3", 1000) == list(range(2000))
+    # complete row -> nothing missing
+    wr.merge_samples(db, event.id, "trk-rec4", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    db.commit()
+    assert wr.missing_blocks(db, event.id, "trk-rec4", 100) == []
 
 
 # --- D-547: BPM converges via the measurement-history median, no hard threshold ---

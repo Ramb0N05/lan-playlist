@@ -686,29 +686,21 @@ def finalize_recording(db: Session, event_id: int, track_id: str, duration_ms: i
     return row.status
 
 
-# D-546: lead-window cap - the missing indices BELOW the current playhead that
-# missing_blocks also returns (lowest first), at most this many. partial_refetch/gap
-# refetch only exists at coverage >= 0.98, i.e. at most 2% of the raster is missing
-# altogether, so the cap never binds there; it only bounds the payload of recordings
-# started mid-song (those run in the full_revalidation branch anyway, target None)
-MISSING_BLOCKS_LEAD_CAP = 200
-
-
-def missing_blocks(db: Session, event_id: int, track_id: str, current_block: int, window_blocks: int = 100) -> list[int]:
-    """D-493: the block indices the recording row still lacks inside the capture
-    window [current_block, current_block + window_blocks] (100 blocks = 10 s). The
-    list refreshes with every heartbeat response; gaps beyond the window stay in the
-    row and are captured through the same window on the next play of the song.
-    D-546: additionally the missing indices BELOW the playhead are returned first
-    (lowest first), capped at MISSING_BLOCKS_LEAD_CAP below current_block - so a
-    recording started mid-song also picks up its beginning through this window.
-    Without gaps below the playhead the result is identical to before."""
+def missing_blocks(db: Session, event_id: int, track_id: str, current_block: int | None = None, window_blocks: int | None = None) -> list[int]:
+    """D-594 (aendert D-493/D-546): ALL missing raster indices of the row, ascending -
+    every index in [0, expected) that is not stored yet, no capture window and no lead
+    cap (the D-493 window [current_block, current_block+100] and the D-546
+    MISSING_BLOCKS_LEAD_CAP are gone). Payload: 2 floats per missing block (~3600
+    floats at 1800 blocks for a full 3-minute song). The legacy parameters
+    current_block/window_blocks are accepted but ignored (downward compatible call
+    sites). The list refreshes with every heartbeat response."""
     row = get_recording(db, event_id, track_id)
     have = set(_load_blocks(row)) if row is not None else set()
-    lo = max(0, int(current_block))
-    lead = [i for i in range(max(0, lo - MISSING_BLOCKS_LEAD_CAP), lo) if i not in have]
-    fwd = [i for i in range(lo, lo + window_blocks + 1) if i not in have]
-    return lead + fwd
+    grid = row.block_ms if row is not None and row.block_ms else BLOCK_MS
+    expected = expected_block_count(row.duration_ms if row is not None else 0, grid)
+    if expected <= 0:
+        return []
+    return [i for i in range(expected) if i not in have]
 
 
 def block_indices(row: TrackWaveformRecording | None) -> set[int]:
