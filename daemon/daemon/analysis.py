@@ -62,6 +62,7 @@ every corpus song - no window-logic change.
 from __future__ import annotations
 
 import math
+import threading
 from collections import deque
 
 import librosa
@@ -685,31 +686,37 @@ class SongAccumulator:
         # D-580: opt-in raw per-window metric collection for the calibration harness
         # (daemon/tools/calibrate_features.py); default False -> production unchanged
         self._collect_feature_metrics = bool(collect_feature_metrics)
+        # D-608: own lock - since the analysis worker thread (capture.py) feeds and
+        # estimates while the heartbeat thread resets/finalizes, all accumulator state is
+        # serialized here; long librosa calls run OUTSIDE the lock on snapshots
+        self._lock = threading.Lock()
         self.reset()
 
     def reset(self) -> None:
-        self._chroma_sum = np.zeros(CHROMA_BINS, dtype=np.float64)
-        self._onset_all: list[np.ndarray] = []
-        self._sum_sq = 0.0
-        self._samples = 0
-        self._window: deque[tuple[np.ndarray, np.ndarray, float, int]] = deque()  # (chroma, onset, rms_sq_sum, n)
-        self._window_samples = 0
-        # D-528a: fixed PCM ring + global hop-grid frame cursor for the continuous envelope
-        self._pcm_ring = np.zeros(0, dtype=np.float64)
-        self._next_frame_abs = 0  # absolute sample position up to which env frames are emitted
-        # D-569/D-597: per-block song-feature flags (block_idx -> [flags]); D-597: every
-        # block covered by a detection window gets that window's flags as one vote
-        # (_feature_votes, cleared on reset like the flags); a block is emitted once ALL
-        # its covering windows have fired, with the per-block majority over the votes
-        self._feature_flags: dict[int, list[str]] = {}
-        self._feature_votes: dict[int, list[tuple[str, ...]]] = {}
-        # D-580: per-window raw metrics (center block -> metrics dict), opt-in only
-        self._feature_metrics: dict[int, dict] = {}
-        self._blocks_fed = 0
+        with self._lock:
+            self._chroma_sum = np.zeros(CHROMA_BINS, dtype=np.float64)
+            self._onset_all: list[np.ndarray] = []
+            self._sum_sq = 0.0
+            self._samples = 0
+            self._window: deque[tuple[np.ndarray, np.ndarray, float, int]] = deque()  # (chroma, onset, rms_sq_sum, n)
+            self._window_samples = 0
+            # D-528a: fixed PCM ring + global hop-grid frame cursor for the continuous envelope
+            self._pcm_ring = np.zeros(0, dtype=np.float64)
+            self._next_frame_abs = 0  # absolute sample position up to which env frames are emitted
+            # D-569/D-597: per-block song-feature flags (block_idx -> [flags]); D-597: every
+            # block covered by a detection window gets that window's flags as one vote
+            # (_feature_votes, cleared on reset like the flags); a block is emitted once ALL
+            # its covering windows have fired, with the per-block majority over the votes
+            self._feature_flags: dict[int, list[str]] = {}
+            self._feature_votes: dict[int, list[tuple[str, ...]]] = {}
+            # D-580: per-window raw metrics (center block -> metrics dict), opt-in only
+            self._feature_metrics: dict[int, dict] = {}
+            self._blocks_fed = 0
 
     @property
     def total_samples(self) -> int:
-        return self._samples
+        with self._lock:
+            return self._samples
 
     def _onset_ring(self, mono: np.ndarray) -> np.ndarray:
         """D-568 (aendert D-528a): onset envelope frames of the current window whose center
@@ -753,71 +760,76 @@ class SongAccumulator:
         evaluated and EVERY block covered by that window gets the flags as one vote; a
         block is emitted (majority over all its covering-window votes) once its last
         covering window has fired (block b is covered by windows ending at block_idx in
-        [b, b + ring_blocks - 1])."""
+        [b, b + ring_blocks - 1]). D-608: runs on the analysis worker thread; all state
+        access is serialized by the accumulator lock (the librosa calls included - the
+        worker thread is allowed to be slow, the capture read loop is not)."""
         mono = np.asarray(mono, dtype=np.float64)
         if mono.size == 0:
             return
-        chroma = chroma_block(mono, self._sr)
-        onset = self._onset_ring(mono)
-        self._chroma_sum += chroma
-        self._onset_all.append(onset)
-        sq = float(np.sum(mono * mono))
-        self._sum_sq += sq
-        self._samples += int(mono.size)
-        self._window.append((chroma, onset, sq, int(mono.size)))
-        self._window_samples += int(mono.size)
-        max_window = int(self._window_sec * self._sr)
-        while self._window_samples > max_window and len(self._window) > 1:
-            _, _, sq_old, n_old = self._window.popleft()
-            self._window_samples -= n_old
-        self._blocks_fed += 1
-        if (
-            block_idx is not None
-            and self._blocks_fed % FEATURE_STRIDE_BLOCKS == 0
-            and self._pcm_ring.size >= int(FEATURE_MIN_WINDOW_SEC * self._sr)
-        ):
-            block_frames = max(1, self._sr // 10)
-            ring_blocks = max(1, int(round(self._pcm_ring.size / block_frames)))
-            win_onset = np.concatenate([b[1] for b in list(self._window)[-ring_blocks:]])
-            # D-580: return_metrics only when the calibration harness opted in
-            res = detect_song_features(self._pcm_ring, win_onset, self._sr, return_metrics=self._collect_feature_metrics)
-            flags, metrics = res if self._collect_feature_metrics else (res, None)
-            # D-597: aggregate over ALL blocks this window covers (window ends at
-            # block_idx, covers [block_idx - ring_blocks + 1, block_idx]); each covered
-            # block collects the window's flags as one vote
-            lo = int(block_idx) - ring_blocks + 1
-            for b in range(max(0, lo), int(block_idx) + 1):
-                self._feature_votes.setdefault(b, []).append(tuple(flags))
-            # a block is emitted once its LAST covering window has fired
-            # (b <= block_idx - ring_blocks + 1): majority over all its votes. Only once
-            # the ring is FULL - with a growing ring the early blocks are still covered
-            # by later windows and must not be emitted prematurely
-            # the ring is hop-aligned, so its size can sit a few frames below RING_SEC*sr;
-            # fullness is decided on the block grid instead
-            ring_full = ring_blocks >= max(1, int(round(RING_SEC * self._sr / block_frames)))
-            if ring_full:
-                emit_upto = int(block_idx) - ring_blocks + 1
-                for b in [b for b in self._feature_votes if b <= emit_upto]:
-                    votes = self._feature_votes.pop(b)
-                    self._feature_flags[b] = _majority_flags(votes)
-                    if metrics is not None:
-                        self._feature_metrics[b] = metrics
+        with self._lock:
+            chroma = chroma_block(mono, self._sr)
+            onset = self._onset_ring(mono)
+            self._chroma_sum += chroma
+            self._onset_all.append(onset)
+            sq = float(np.sum(mono * mono))
+            self._sum_sq += sq
+            self._samples += int(mono.size)
+            self._window.append((chroma, onset, sq, int(mono.size)))
+            self._window_samples += int(mono.size)
+            max_window = int(self._window_sec * self._sr)
+            while self._window_samples > max_window and len(self._window) > 1:
+                _, _, sq_old, n_old = self._window.popleft()
+                self._window_samples -= n_old
+            self._blocks_fed += 1
+            if (
+                block_idx is not None
+                and self._blocks_fed % FEATURE_STRIDE_BLOCKS == 0
+                and self._pcm_ring.size >= int(FEATURE_MIN_WINDOW_SEC * self._sr)
+            ):
+                block_frames = max(1, self._sr // 10)
+                ring_blocks = max(1, int(round(self._pcm_ring.size / block_frames)))
+                win_onset = np.concatenate([b[1] for b in list(self._window)[-ring_blocks:]])
+                # D-580: return_metrics only when the calibration harness opted in
+                res = detect_song_features(self._pcm_ring, win_onset, self._sr, return_metrics=self._collect_feature_metrics)
+                flags, metrics = res if self._collect_feature_metrics else (res, None)
+                # D-597: aggregate over ALL blocks this window covers (window ends at
+                # block_idx, covers [block_idx - ring_blocks + 1, block_idx]); each covered
+                # block collects the window's flags as one vote
+                lo = int(block_idx) - ring_blocks + 1
+                for b in range(max(0, lo), int(block_idx) + 1):
+                    self._feature_votes.setdefault(b, []).append(tuple(flags))
+                # a block is emitted once its LAST covering window has fired
+                # (b <= block_idx - ring_blocks + 1): majority over all its votes. Only once
+                # the ring is FULL - with a growing ring the early blocks are still covered
+                # by later windows and must not be emitted prematurely
+                # the ring is hop-aligned, so its size can sit a few frames below RING_SEC*sr;
+                # fullness is decided on the block grid instead
+                ring_full = ring_blocks >= max(1, int(round(RING_SEC * self._sr / block_frames)))
+                if ring_full:
+                    emit_upto = int(block_idx) - ring_blocks + 1
+                    for b in [b for b in self._feature_votes if b <= emit_upto]:
+                        votes = self._feature_votes.pop(b)
+                        self._feature_flags[b] = _majority_flags(votes)
+                        if metrics is not None:
+                            self._feature_metrics[b] = metrics
 
     def take_feature_flags(self) -> dict[int, list[str]]:
         """D-569/D-597: return the accumulated per-block feature flags and clear them
         (called by the capture after each fed block; the flags are transported as
         evaluated values in the heartbeat). Each block appears once, with the majority
         over all its covering windows (D-597)."""
-        out = self._feature_flags
-        self._feature_flags = {}
-        return out
+        with self._lock:
+            out = self._feature_flags
+            self._feature_flags = {}
+            return out
 
     def take_feature_metrics(self) -> dict[int, dict]:
         """D-580: return the accumulated per-window raw feature metrics and clear them
         (calibration harness only; empty unless collect_feature_metrics was enabled)."""
-        out = self._feature_metrics
-        self._feature_metrics = {}
-        return out
+        with self._lock:
+            out = self._feature_metrics
+            self._feature_metrics = {}
+            return out
 
     def _estimate(self, chroma: np.ndarray, onset: np.ndarray, sum_sq: float, samples: int) -> dict:
         out = {"track_key": None, "track_mode": None, "bpm": None}
@@ -834,18 +846,28 @@ class SongAccumulator:
         return out
 
     def live_estimate(self) -> dict:
-        """Estimate from the rolling window (last WINDOW_SEC of audio)."""
-        if not self._window:
-            return {"track_key": None, "track_mode": None, "bpm": None}
-        chroma = np.sum([b[0] for b in self._window], axis=0)
-        onset = np.concatenate([b[1] for b in self._window])
-        sum_sq = sum(b[2] for b in self._window)
-        return self._estimate(chroma, onset, sum_sq, self._window_samples)
+        """Estimate from the rolling window (last WINDOW_SEC of audio). D-608: takes a
+        snapshot of the window under the accumulator lock and computes OUTSIDE it, so a
+        concurrent reset() (track change) can never race the concatenation."""
+        with self._lock:
+            if not self._window:
+                return {"track_key": None, "track_mode": None, "bpm": None}
+            chroma = np.sum([b[0] for b in self._window], axis=0)
+            onset = np.concatenate([b[1] for b in self._window])
+            sum_sq = sum(b[2] for b in self._window)
+            samples = self._window_samples
+        return self._estimate(chroma, onset, sum_sq, samples)
 
     def final_estimate(self) -> dict:
-        """End-of-song estimate from the FULL accumulation since the song start."""
-        onset = np.concatenate(self._onset_all) if self._onset_all else np.zeros(0)
-        return self._estimate(self._chroma_sum, onset, self._sum_sq, self._samples)
+        """End-of-song estimate from the FULL accumulation since the song start.
+        D-608: snapshot under the lock, estimation outside it (same race guard as
+        live_estimate)."""
+        with self._lock:
+            onset = np.concatenate(list(self._onset_all)) if self._onset_all else np.zeros(0)
+            chroma = self._chroma_sum.copy()
+            sum_sq = self._sum_sq
+            samples = self._samples
+        return self._estimate(chroma, onset, sum_sq, samples)
 
 
 def analyze_window(pcm, sample_rate: int, channels: int = 2, min_sec: float = MIN_ANALYSIS_SEC) -> dict:

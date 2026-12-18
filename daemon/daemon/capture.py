@@ -58,6 +58,7 @@ waveform_ack and deleted locally only after the ack.
 from __future__ import annotations
 
 import logging
+import queue
 import shutil
 import subprocess
 import sys
@@ -243,6 +244,11 @@ class WaveformCapture:
         self._playing = False
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        # D-608: librosa analysis runs on its own worker thread - the capture read loop
+        # only enqueues PCM blocks into this thread-safe queue and never blocks on
+        # analysis; worker exceptions are logged and never stop the capture thread
+        self._analysis_queue: "queue.Queue" = queue.Queue()
+        self._analysis_thread: threading.Thread | None = None
         self.loopback_available = False  # defined no-loopback state until a stream opens
         # D-593: the active stream + a lock so the tail drain (heartbeat thread) and the
         # capture read (capture thread) never interleave on the same pipe
@@ -521,41 +527,75 @@ class WaveformCapture:
             return self._acc.final_estimate()
 
     def _feed_analysis(self, samples, channels: int, block_idx: int | None = None) -> None:
-        """D-524 (aendert D-569): feed one captured block into the incremental feature
-        accumulator and re-estimate key/BPM every analysis_interval_sec of audio (only
-        while recording is active); the live estimate uses the rolling window, no PCM is
-        stored. D-569: the block index is passed through so the accumulator can assign
-        the window's song-feature flags to the window-center block; newly detected flags
-        land in _pending_flags (first write wins per block index)."""
+        """D-608 (aendert D-524/D-569): hand one captured block to the analysis worker
+        via the thread-safe queue - the read loop never blocks on librosa. Only while
+        recording is active (requested AND playing) blocks are queued at all."""
         with self._lock:
             active = self._requested and self._playing
-            if not active:
-                return
-            mono = audio_analysis._mono(samples, channels)
+        if not active:
+            return
+        self._analysis_queue.put((samples, int(channels), block_idx))
+
+    def _process_analysis_item(self, item) -> None:
+        """D-608: one queued block - feed the accumulator, move newly detected feature
+        flags into _pending_flags (first write wins per block index, D-569) and re-run the
+        live estimate every analysis_interval_sec of audio (D-524)."""
+        samples, channels, block_idx = item
+        mono = audio_analysis._mono(samples, channels)
+        with self._lock:
             self._acc.feed(mono, block_idx=block_idx)
             for idx, flags in self._acc.take_feature_flags().items():
                 if idx not in self._pending_flags:
                     self._pending_flags[idx] = list(flags)
             interval = int(self._analysis_interval_sec * self._sample_rate)
             total = self._acc.total_samples
-            if total - self._last_analysis_samples < interval:
-                return
-            self._last_analysis_samples = total
+            due = total - self._last_analysis_samples >= interval
+            if due:
+                self._last_analysis_samples = total
             acc = self._acc
-        result = acc.live_estimate()
-        with self._lock:
-            self._analysis = result
+        if due:
+            result = acc.live_estimate()  # snapshot inside, librosa outside the capture lock
+            with self._lock:
+                self._analysis = result
+
+    def _analysis_worker(self) -> None:
+        """D-608: analysis worker thread - consumes the queued PCM blocks; a failing
+        item is logged and skipped, it must never stop the worker or the capture thread."""
+        while not self._stop.is_set():
+            try:
+                item = self._analysis_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                self._process_analysis_item(item)
+            except Exception as exc:
+                logger.warning("waveform analysis item failed (skipped): %s", exc)
+
+    def _drain_analysis_queue(self) -> int:
+        """D-608: process all queued blocks synchronously (tests without a worker thread)."""
+        n = 0
+        while True:
+            try:
+                item = self._analysis_queue.get_nowait()
+            except queue.Empty:
+                return n
+            self._process_analysis_item(item)
+            n += 1
 
     # --- loopback thread ---
 
     def ensure_started(self) -> None:
-        """Start the capture thread lazily on the first recording request."""
+        """Start the capture thread (and the D-608 analysis worker) lazily on the first
+        recording request."""
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="waveform-capture", daemon=True)
             self._thread.start()
+            if self._analysis_thread is None or not self._analysis_thread.is_alive():
+                self._analysis_thread = threading.Thread(target=self._analysis_worker, name="waveform-analysis", daemon=True)
+                self._analysis_thread.start()
 
     def _open_stream(self):
         """Open the loopback input stream of the default output device, per platform

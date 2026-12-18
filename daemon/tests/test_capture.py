@@ -1508,9 +1508,11 @@ def test_d569_capture_collects_flags_and_acks_with_samples():
     cap._feed_analysis(np.zeros(block), 2, block_idx=10)
     cap._feed_analysis(np.zeros(block), 2, block_idx=11)
     cap._feed_analysis(np.zeros(block), 2, block_idx=12)
+    assert cap._drain_analysis_queue() == 3  # D-608: queued blocks are processed by the worker
     # detection only runs every FEATURE_STRIDE_BLOCKS-th block; emulate by direct take
     cap._acc._feature_flags = {15: ["metal_wall"]}
     cap._feed_analysis(np.zeros(block), 2, block_idx=15)
+    assert cap._drain_analysis_queue() == 1
     assert cap.flags_since(-1) == [[10, ["zaag"]], [12, ["triplet_kick", "zaag"]], [15, ["metal_wall"]]]
     assert cap.flags_since(12) == [[15, ["metal_wall"]]]
     cap.ack(12)
@@ -1527,6 +1529,96 @@ def test_d569_capture_flags_first_write_wins():
     cap._acc._feature_flags = {7: ["zaag"]}
     block = cap._sample_rate // 10
     cap._feed_analysis(np.zeros(block), 2, block_idx=7)
+    cap._drain_analysis_queue()  # D-608: the first flag set is taken with the first block
     cap._acc._feature_flags = {7: ["metal_wall"]}
     cap._feed_analysis(np.zeros(block), 2, block_idx=7)
+    cap._drain_analysis_queue()
     assert cap.flags_since(-1) == [[7, ["zaag"]]]
+
+
+# --- D-608: librosa analysis on its own worker thread ---
+
+
+def test_d608_feed_enqueues_and_worker_processes_without_blocking_read_loop():
+    # D-608: _feed_analysis only enqueues (returns immediately); the worker thread
+    # processes the queue - the read loop never waits for librosa
+    cap = WaveformCapture(control=None, analysis_min_sec=0.5, analysis_interval_sec=0.2)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "x"})
+    block = cap._sample_rate // 10
+    import time as _time
+
+    t0 = _time.monotonic()
+    for i in range(5):
+        cap._feed_analysis(np.zeros(block), 2, block_idx=i)
+    assert _time.monotonic() - t0 < 0.5, "enqueue must not run librosa inline"
+    assert cap._drain_analysis_queue() == 5
+    # not active -> nothing is enqueued at all
+    cap.set_requested(False)
+    cap._feed_analysis(np.zeros(block), 2, block_idx=99)
+    assert cap._drain_analysis_queue() == 0
+
+
+def test_d608_worker_thread_processes_queue_and_survives_item_exception(caplog):
+    # D-608: the worker thread consumes queued blocks; an item raising inside the worker
+    # is logged and skipped - the worker (and the capture thread) keep running
+    import threading as _threading
+    import time as _time
+
+    cap = WaveformCapture(control=None, analysis_min_sec=0.5, analysis_interval_sec=0.2)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "x"})
+    cap._stop.clear()
+    worker = _threading.Thread(target=cap._analysis_worker, daemon=True)
+    worker.start()
+    block = cap._sample_rate // 10
+
+    calls = []
+
+    def boom(item):
+        calls.append(item)
+        if len(calls) == 1:
+            raise RuntimeError("simulated librosa failure")
+
+    orig = cap._process_analysis_item
+    cap._process_analysis_item = boom
+    cap._feed_analysis(np.zeros(block), 2, block_idx=1)
+    cap._feed_analysis(np.zeros(block), 2, block_idx=2)
+    with caplog.at_level(logging.WARNING):
+        deadline = _time.monotonic() + 5
+        while len(calls) < 2 and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+    assert len(calls) == 2, "both items were consumed despite the first one raising"
+    assert any("analysis item failed" in r.getMessage() for r in caplog.records)
+    cap._process_analysis_item = orig
+    assert worker.is_alive()  # the worker survived the exception
+    cap._stop.set()
+    worker.join(timeout=2)
+
+
+def test_d608_worker_exception_does_not_stop_capture_thread(monkeypatch):
+    # D-608: an exception inside the analysis worker must not affect the capture read
+    # loop - different threads; the capture keeps ingesting blocks
+    class _Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+    blocks = [[0.8] * (BLOCK_FRAMES * 2) for _ in range(3)]
+    stream = _BurstStream(clock, blocks, read_advance=0.1)
+
+    cap = WaveformCapture(monotonic=clock.monotonic)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 500})
+    cap.set_anchor(500, clock.t)
+
+    def boom(item):
+        raise RuntimeError("analysis blew up")
+
+    cap._process_analysis_item = boom
+    monkeypatch.setattr(cap, "_open_stream", lambda: stream)
+    cap._run()  # ingests 3 blocks; the analysis worker path is broken but _run must not care
+    assert [s[0] for s in cap.samples_since(-1)] == [4, 5, 6]
+    assert cap._analysis_queue.qsize() == 3  # the read loop only enqueued, never blocked/raised
