@@ -76,6 +76,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   energyTestId,
   featureFlags,
   featuresVisible = true, // D-603: false hides ONLY the feature-group icon overlay (per-block tints/tooltips stay)
+  highlightFeature = null, // D-606: legend hover - highlight all columns whose blocks carry this flag
   coverage,
   coverageDone = false,
   coveragePulsing = false,
@@ -98,6 +99,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   energyTestId: string; // D-549
   featureFlags?: Record<string, string[]> | null; // D-572: per-block song-feature flags (null = no flag data)
   featuresVisible?: boolean; // D-603: false -> the feature-group icon overlay scales to 0 (per-block tints/tooltips stay visible)
+  highlightFeature?: string | null; // D-606: flag name hovered in the song detail legend (null -> no highlight)
   coverage?: number; // D-575: coverage in percent 0..100 (undefined -> no circle)
   coverageDone?: boolean; // D-575: 100% or completed -> check mark, emerald, no pulse
   coveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
@@ -175,6 +177,24 @@ export const WaveformDisplay = memo(function WaveformDisplay({
     }
     return m;
   }, [featureFlags, cols]);
+  // D-606: columns whose covered blocks carry the hovered legend flag get the highlight
+  // (scaleY 1.12 from the midline + brightness, 150 ms ease, both render paths); the map is
+  // keyed by column x and also feeds the path-segment merge key so highlighted and
+  // neutral runs never merge into one segment
+  const colHighlight = useMemo(() => {
+    const m = new Set<number>();
+    if (!highlightFeature || !featureFlags) return m;
+    for (const col of cols) {
+      for (let b = col.blockStart; b < col.blockEnd; b++) {
+        const info = blockTintInfo(featureFlags, b);
+        if (info && info.flags.includes(highlightFeature as never)) {
+          m.add(col.x);
+          break;
+        }
+      }
+    }
+    return m;
+  }, [highlightFeature, featureFlags, cols]);
   // D-574: stable svg gradient ids for the multi-flag columns (linearGradient per column,
   // horizontal over the flag colors in priority order)
   const gid = useId().replace(/[^a-zA-Z0-9]/g, "");
@@ -197,11 +217,13 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   // segment with fill = color-mix/gradient url and a tooltip), so tinted and neutral
   // segments coexist; segments merge only when fill AND tooltip are identical
   const pathDs = useMemo(() => {
-    const segs: { top: { d: string; fill: string; tooltip: string | null }[]; bottom: { d: string; fill: string; tooltip: string | null }[] } = { top: [], bottom: [] };
-    const push = (arr: { d: string; fill: string; tooltip: string | null }[], d: string, fill: string, tooltip: string | null) => {
+    // D-606: hl (highlight) participates in the merge key - highlighted and neutral runs
+    // never merge into one segment, so the highlight class applies exactly to flagged columns
+    const segs: { top: { d: string; fill: string; tooltip: string | null; hl: boolean }[]; bottom: { d: string; fill: string; tooltip: string | null; hl: boolean }[] } = { top: [], bottom: [] };
+    const push = (arr: { d: string; fill: string; tooltip: string | null; hl: boolean }[], d: string, fill: string, tooltip: string | null, hl: boolean) => {
       const last = arr[arr.length - 1];
-      if (last && last.fill === fill && last.tooltip === tooltip) last.d += d;
-      else arr.push({ d, fill, tooltip });
+      if (last && last.fill === fill && last.tooltip === tooltip && last.hl === hl) last.d += d;
+      else arr.push({ d, fill, tooltip, hl });
     };
     for (const col of cols) {
       const v = col.value;
@@ -212,11 +234,12 @@ export const WaveformDisplay = memo(function WaveformDisplay({
       const x1 = col.x + col.width; // bar spans [x0, x1)
       const fill = colFill(x0);
       const tooltip = colTint.get(x0)?.tooltip ?? null;
-      push(segs.top, `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`, fill, tooltip);
-      push(segs.bottom, `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`, fill, tooltip);
+      const hot = colHighlight.has(x0);
+      push(segs.top, `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`, fill, tooltip, hot);
+      push(segs.bottom, `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`, fill, tooltip, hot);
     }
     return segs;
-  }, [cols, colTint, gid]);
+  }, [cols, colTint, colHighlight, gid]);
   const visCls = badgesDesktopOnly ? "hidden md:block" : "";
   const energyVisible = energy != null;
   const showBadges = tonality != null || bpm != null || energyVisible;
@@ -244,6 +267,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           pathDs={pathDs}
           colTint={colTint}
           colFill={colFill}
+          colHighlight={colHighlight}
           gradients={gradients}
           nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
         />
@@ -376,6 +400,7 @@ function WaveformBars({
   pathDs,
   colTint,
   colFill,
+  colHighlight,
   gradients,
   nodeBudget,
 }: {
@@ -385,9 +410,10 @@ function WaveformBars({
   values: ([number, number] | null)[];
   layout: ReturnType<typeof computeWaveformLayout> | null;
   cols: ReturnType<typeof computeWaveformLayout>["columns"];
-  pathDs: { top: { d: string; fill: string; tooltip: string | null }[]; bottom: { d: string; fill: string; tooltip: string | null }[] };
+  pathDs: { top: { d: string; fill: string; tooltip: string | null; hl: boolean }[]; bottom: { d: string; fill: string; tooltip: string | null; hl: boolean }[] };
   colTint: Map<number, BlockTintInfo>; // D-574: column x -> merged per-block tint info (tooltip = flags of the covered blocks)
   colFill: (x: number) => string; // D-574: column x -> fill (currentColor | color-mix | gradient url)
+  colHighlight: Set<number>; // D-606: column x values highlighted via the legend hover
   gradients: { id: string; colors: string[] }[]; // D-574: linearGradient defs for multi-flag columns
   nodeBudget: boolean;
 }) {
@@ -412,10 +438,10 @@ function WaveformBars({
   // D-604: the key carries the content hash of d - a changed segment remounts and runs
   // the short keyframe animation (bars regrow from the midline, max 300 ms); unchanged
   // segments keep their key and stay still
-  const segPath = (s: { d: string; fill: string; tooltip: string | null }, cls: string, key: string) => (
+  const segPath = (s: { d: string; fill: string; tooltip: string | null; hl: boolean }, cls: string, key: string) => (
     <path
       key={`${key}-${segmentDHash(s.d)}`}
-      className={cls}
+      className={s.hl ? `${cls} waveform-bar-highlight` : cls}
       shapeRendering="crispEdges"
       d={s.d}
       fill={s.fill}
@@ -469,9 +495,10 @@ function WaveformBars({
             <g key={col.x} style={tooltip ? { pointerEvents: "auto" } : undefined}>
               {/* D-574: hover tooltip lists the flags of this block; only flagged bars get pointer events */}
               {tooltip ? <title>{tooltip}</title> : null}
-              {/* D-526: bar spans [col.x, col.x + col.width) in device pixels */}
-              <rect className="waveform-bar waveform-bar-top" shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill={fill} />
-              <rect className="waveform-bar waveform-bar-bottom" shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill={fill} />
+              {/* D-526: bar spans [col.x, col.x + col.width) in device pixels;
+                  D-606: highlighted columns get waveform-bar-highlight on both rects */}
+              <rect className={`waveform-bar waveform-bar-top${colHighlight.has(col.x) ? " waveform-bar-highlight" : ""}`} shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill={fill} />
+              <rect className={`waveform-bar waveform-bar-bottom${colHighlight.has(col.x) ? " waveform-bar-highlight" : ""}`} shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill={fill} />
             </g>
           );
         })}

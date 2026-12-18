@@ -165,7 +165,17 @@ body {
 .waveform-bar {
   transition:
     height 300ms ease-out,
-    y 300ms ease-out;
+    y 300ms ease-out,
+    transform 150ms ease,
+    filter 150ms ease;
+}
+
+/* D-606: legend hover highlight - all bars whose blocks carry the hovered flag scale up
+   slightly (origin at the card midline via .waveform-bar-top/.waveform-bar-bottom) and brighten;
+   150 ms ease via the .waveform-bar transition, in both render paths (rects and path segments) */
+.waveform-bar-highlight {
+  transform: scaleY(1.12);
+  filter: brightness(1.4);
 }
 
 /* D-485: newly appearing bars grow visibly from height 0 to their target (~300 ms

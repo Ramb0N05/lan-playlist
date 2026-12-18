@@ -5724,6 +5724,54 @@ def main() -> int:
 
             check("d583-legend-icons-32px-and-waveform-icons-square", c_d583_legend_icons_32px_and_waveform_icons_square)
 
+            def c_d606_legend_hover_highlights_blocks():
+                # D-606: hovering a legend entry (song-detail-feature-legend-{flag}) sets
+                # highlightFeature; all waveform bars whose blocks carry the flag get the
+                # waveform-bar-highlight class (scaleY 1.12 + brightness, 150 ms ease) in
+                # the rendered path; leaving the hover removes it again
+                from selenium.webdriver.common.action_chains import ActionChains
+
+                flags_t2 = {str(i): ["zaag"] for i in range(100, 160)}
+                flags_t2.update({str(i): ["metal_wall"] for i in range(400, 460)})
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags=flags_t2)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                has("cover-2").click()
+                has("song-detail-dialog")
+                has("song-detail-feature-legend")
+                _settle(0.8)
+                legend = has("song-detail-feature-legend-zaag")
+                bars = driver.execute_script(
+                    "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar\").length;"
+                )
+                assert bars > 0, "D-606: dialog waveform bars must exist"
+                hl_before = driver.execute_script(
+                    "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar-highlight\").length;"
+                )
+                assert hl_before == 0, f"D-606: no highlight without hover: {hl_before}"
+                ActionChains(driver).move_to_element(legend).perform()
+                _settle(0.5)
+                hl_after = driver.execute_script(
+                    "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar-highlight\").length;"
+                )
+                assert hl_after > 0, "D-606: hovering the zaag legend highlights its blocks"
+                # only zaag blocks (100..159), not the metal_wall ones (400..459): highlighted
+                # count must be below the total and stable while hovering
+                assert hl_after < bars, f"D-606: only the flagged subset is highlighted: {hl_after}/{bars}"
+                # move away -> highlight resets
+                ActionChains(driver).move_to_element(has("song-detail-title")).perform()
+                _settle(0.5)
+                hl_reset = driver.execute_script(
+                    "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar-highlight\").length;"
+                )
+                assert hl_reset == 0, f"D-606: leaving the hover resets the highlight: {hl_reset}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+
+            check("d606-legend-hover-highlights-blocks", c_d606_legend_hover_highlights_blocks)
+
             def c_d604_waveform_display_details():
                 # D-604: (a) icon never overflows the lowest bar of its group (side =
                 # min(group width, min bar height - 3) in device px); (b) coverage circle

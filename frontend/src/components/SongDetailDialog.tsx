@@ -52,6 +52,8 @@ interface PlayInfo {
 
 export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
+  // D-606: legend hover highlights all waveform blocks carrying the flag
+  const [highlightFeature, setHighlightFeature] = useState<string | null>(null);
   const trackUrl = song.spotify_track_id ? `https://open.spotify.com/track/${song.spotify_track_id}` : null;
   // D-513: large source first (smallest > 300 px), fallback cover_url_300 -> cover_url
   const cover = song.cover_url_large || song.cover_url_300 || song.cover_url || null;
@@ -192,6 +194,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 bpmTestId="song-detail-waveform-bpm"
                 energyTestId="song-detail-waveform-energy"
                 featureFlags={wf?.flags ?? null}
+                // D-606: legend hover -> highlight all blocks with this flag in both render paths
+                highlightFeature={highlightFeature}
                 // D-575: coverage circle rendered by the shared WaveformDisplay, visible on
                 // ALL viewports (no hidden md:flex - changed from the desktop-only variant);
                 // number 0..99, check mark at 100%/completed, red pulse while recording
@@ -219,6 +223,9 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                   className="flex items-center gap-1 text-xs font-semibold"
                   style={{ color: FEATURE_COLORS[flag] }}
                   data-testid={`song-detail-feature-legend-${flag}`}
+                  // D-606: hover highlights the flag's blocks in the waveform above
+                  onMouseEnter={() => setHighlightFeature(flag)}
+                  onMouseLeave={() => setHighlightFeature(null)}
                 >
                   {/* D-583: legend icons are 32x32 px (h-8 w-8, still square via equal classes) */}
                   <svg viewBox="0 0 100 100" className="h-8 w-8 shrink-0" aria-hidden="true">
