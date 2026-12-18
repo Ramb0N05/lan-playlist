@@ -78,6 +78,9 @@ BLOCK_BYTES = BLOCK_FRAMES * 2 * BYTES_PER_SAMPLE  # one 100 ms stereo block = 1
 BYTES_PER_MS = SAMPLE_RATE * 2 * BYTES_PER_SAMPLE / 1000.0  # 176.4 bytes per ms of stereo s16le
 # D-593: cap of the tail drain (blocks) before take_pending_as_prev
 TAIL_DRAIN_MAX_BLOCKS = 50
+# D-595: a read that completes faster than this came from the buffer (burst), not from
+# live audio - Windows pendant of the FIONREAD burst fix (read-duration proxy)
+BURST_READ_MAX_MS = 80.0
 
 
 def _fionread_bytes(fd) -> int:
@@ -332,21 +335,27 @@ class WaveformCapture:
         with self._lock:
             return self._output_latency_ms
 
-    def block_index_for_read(self, read_ts: float) -> int | None:
-        """D-501/D-538: block index of one capture read at monotonic time `read_ts`
-        (taken when the block read completed). The interpolated position of the block
-        middle is anchor_pos + (read_ts - anchor_ts) * 1000 - output_latency_ms
-        - BLOCK_MS/2 (D-538: the loopback signal lags the player clock by the output
-        latency, so it is subtracted BEFORE the index is formed); without a valid
-        anchor the block is discarded (None)."""
+    def block_index_for_ts(self, ts: float) -> int | None:
+        """D-501/D-538/D-595: block index of one capture read whose (possibly corrected)
+        timestamp is `ts`. The interpolated position of the block middle is
+        anchor_pos + (ts - anchor_ts) * 1000 - output_latency_ms - BLOCK_MS/2 (D-538:
+        the loopback signal lags the player clock by the output latency, so it is
+        subtracted BEFORE the index is formed); without a valid anchor the block is
+        discarded (None)."""
         with self._lock:
             anchor = self._anchor
             latency_ms = self._output_latency_ms
         if anchor is None:
             return None
-        pos, ts = anchor
-        interp_ms = pos + (float(read_ts) - ts) * 1000.0 - latency_ms - BLOCK_MS * 0.5
+        pos, anchor_ts = anchor
+        interp_ms = pos + (float(ts) - anchor_ts) * 1000.0 - latency_ms - BLOCK_MS * 0.5
         return max(0, int(interp_ms // BLOCK_MS))
+
+    def block_index_for_read(self, read_ts: float) -> int | None:
+        """D-501/D-538: block index of one capture read at monotonic time `read_ts`
+        (taken when the block read completed) - unchanged, delegates to
+        block_index_for_ts (D-595 adds the burst-corrected variant)."""
+        return self.block_index_for_ts(read_ts)
 
     # --- state driven by the heartbeat loop ---
 
@@ -618,9 +627,32 @@ class WaveformCapture:
                         # `playing`, not `requested` - see the warm-capture note above)
                         self._stop.wait(0.25)
                         continue
+                    # D-595: burst detection BEFORE the read - Linux via FIONREAD (queued
+                    # pipe bytes), Windows via the measured read duration below
+                    queued_fn = getattr(stream, "queued_bytes", None)
+                    queued_ms = 0.0
+                    if callable(queued_fn):
+                        try:
+                            queued_ms = max(0, int(queued_fn())) / BYTES_PER_MS
+                        except Exception:
+                            queued_ms = 0.0
+                    t0 = self._monotonic()
                     with self._stream_lock:  # D-593: the tail drain never interleaves with a read
                         data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)
                     read_ts = self._monotonic()  # block read completed now
+                    read_dur_ms = (read_ts - t0) * 1000.0
+                    if queued_ms > 0.0:
+                        # D-595 Linux: queued pipe data means the block being read is
+                        # older than the read completion - block_ts = read_ts - queued_ms/1000
+                        # (monotonic seconds; a burst after a stall lands on the right
+                        # indices instead of collapsing onto the live index)
+                        block_ts = read_ts - queued_ms / 1000.0
+                    elif read_dur_ms < BURST_READ_MAX_MS:
+                        # D-595 Windows pendant: a read faster than ~80 ms returned from the
+                        # buffer (burst) - the block is (BLOCK_MS - read_dur_ms) ms older
+                        block_ts = read_ts - (BLOCK_MS - read_dur_ms) / 1000.0
+                    else:
+                        block_ts = read_ts
                     # both paths (Windows sounddevice ndarray, Linux pipe ndarray) yield a
                     # 1-D float64 ndarray directly - no list round-trip anymore
                     samples = np.asarray(data, dtype=np.float64).reshape(-1)
@@ -629,7 +661,7 @@ class WaveformCapture:
                     # block (on Linux that is a chain of up to five subprocess spawns
                     # and drifts against the 100 ms block grid, losing ~50% of blocks) -
                     # the block index comes from the heartbeat-set anchor instead
-                    idx = self.block_index_for_read(read_ts)
+                    idx = self.block_index_for_ts(block_ts)  # D-595: burst-corrected timestamp
                     if idx is not None:
                         self.ingest_block_index(samples, idx, channels)
                     # else: no valid anchor -> block discarded (defined state)

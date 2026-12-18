@@ -784,6 +784,127 @@ async def test_d593_heartbeat_drains_tail_before_take_pending_as_prev():
     assert sends[3]["waveform_samples_prev"] == [[1800, [0.9, 0.9]]]
 
 
+# --- D-595: burst-collapse fix (Linux FIONREAD, Windows read-duration) ---
+
+
+class _BurstStream:
+    """Fake loopback stream: queued_bytes() script per read (Linux FIONREAD path) or
+    None (Windows path -> read-duration proxy); each read advances the clock."""
+
+    channels = 2
+
+    def __init__(self, clock, blocks, queued_script=None, read_advance=0.1):
+        self._clock = clock
+        self._blocks = list(blocks)
+        self._queued_script = list(queued_script) if queued_script is not None else None
+        self._read_advance = read_advance
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def queued_bytes(self):
+        if self._queued_script is None:
+            raise AttributeError("no queued_bytes on this stream")  # Windows path: getattr finds none... keep method but flag
+        return self._queued_script.pop(0) if self._queued_script else 0
+
+    def read(self, frames):
+        self._clock.t += self._read_advance
+        return np.asarray(self._blocks.pop(0), dtype=np.float64), False
+
+
+def test_d595_linux_fionread_burst_does_not_collapse(monkeypatch):
+    # D-595: after a stall the pipe holds 3 blocks - FIONREAD before the first read
+    # reports them, block_ts = read_ts - queued_ms -> the burst block lands 3 indices
+    # earlier instead of collapsing onto the live index
+    class _Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+    blocks = [[0.8] * (BLOCK_FRAMES * 2) for _ in range(3)]
+    stream = _BurstStream(clock, blocks, queued_script=[3 * 17640, 0, 0], read_advance=0.1)
+
+    cap = WaveformCapture(monotonic=clock.monotonic)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 500})
+    cap.set_anchor(500, clock.t)
+    monkeypatch.setattr(cap, "_open_stream", lambda: stream)
+    cap._run()  # 3 blocks, 4th read hits EOF -> stream-ended warning, run returns
+    idxs = [s[0] for s in cap.samples_since(-1)]
+    # anchor (500 ms, t=0); reads complete at t=0.1/0.2/0.3
+    # without the fix: 5, 6, 7; with FIONREAD burst correction: first block_ts = 0.1-0.3
+    # -> interp 500-200-50 = 250 -> idx 2; then 6, 7
+    assert idxs == [2, 6, 7]
+
+
+def test_d595_windows_read_duration_burst_proxy(monkeypatch):
+    # D-595 Windows pendant: no queued_bytes on the stream; a read faster than
+    # BURST_READ_MAX_MS (80 ms) came from the buffer -> block_ts = read_ts - (100 - dur)
+    from daemon.capture import BURST_READ_MAX_MS
+
+    class _Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+    blocks = [[0.8] * (BLOCK_FRAMES * 2) for _ in range(2)]
+
+    class WinStream(_BurstStream):
+        def queued_bytes(self):
+            raise AttributeError  # getattr(stream, "queued_bytes") exists but unusable -> 0
+
+    # first read fast (20 ms -> burst), second read normal (90 ms -> live)
+    stream = WinStream(clock, blocks, queued_script=None, read_advance=0.02)
+    cap = WaveformCapture(monotonic=clock.monotonic)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 500})
+    cap.set_anchor(500, clock.t)
+    monkeypatch.setattr(cap, "_open_stream", lambda: stream)
+    cap._run()
+    idxs = [s[0] for s in cap.samples_since(-1)]
+    # read 1 completes at t=0.02, dur 20 ms < 80 -> block_ts = 0.02 - 0.08 = -0.06
+    # -> interp 500 - 60 - 50 = 390 -> idx 3 (NOT 5 as without the fix)
+    assert idxs[0] == 3
+    # read 2: clock advanced another 0.02 -> t=0.04, dur 20 ms -> burst again:
+    # block_ts = -0.04 -> interp 410 -> idx 4
+    assert idxs == [3, 4]
+    assert BURST_READ_MAX_MS == 80.0
+
+
+def test_d595_normal_read_duration_keeps_live_mapping(monkeypatch):
+    # a read that takes >= 80 ms is live audio -> block_ts = read_ts (unchanged mapping)
+    class _Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+    blocks = [[0.8] * (BLOCK_FRAMES * 2) for _ in range(2)]
+
+    class WinStream(_BurstStream):
+        def queued_bytes(self):
+            raise AttributeError
+
+    stream = WinStream(clock, blocks, queued_script=None, read_advance=0.09)
+    cap = WaveformCapture(monotonic=clock.monotonic)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 500})
+    cap.set_anchor(500, clock.t)
+    monkeypatch.setattr(cap, "_open_stream", lambda: stream)
+    cap._run()
+    idxs = [s[0] for s in cap.samples_since(-1)]
+    # reads at t=0.09/0.18, dur 90 ms >= 80 -> no correction: interp 540/630 -> idx 5, 6
+    assert idxs == [5, 6]
+
+
 def test_d591_listener_waveform_record_accepts_v2_object(monkeypatch):
     # D-591: the listener command waveform_record takes the v2 request object
     # (action/scope/missing_blocks); legacy mode-only args still work
