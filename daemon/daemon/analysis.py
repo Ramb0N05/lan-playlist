@@ -199,9 +199,30 @@ REVERSE_BASS_SHARE_MIN = 0.05  # D-569: bass-band share of the total energy (a r
 REVERSE_BASS_BPM_MIN = 140.0  # D-569: characteristic range 150-160 BPM
 REVERSE_BASS_BPM_MAX = 170.0
 REVERSE_BASS_PULSE_MIN = 0.30  # D-569: a kick pulse must exist at all
-WALL_ENERGY_SHARE_MIN = 0.50  # D-569: wall-band share of the total spectral energy
-WALL_FLATNESS_MIN = 0.30  # D-569: noise-like (distorted) wall spectrum
-WALL_NO_PULSE_MAX = 0.30  # D-569: onset autocorr at the beat lag below this = no kick-locked AM
+# D-589 (aendert D-569, kalibriert am 16-Song-Korpus feature_manifest.json + labels.txt, nur
+# metal_wall angefasst): die D-569-Regel (wall_share >= 0.50 UND wall_flat >= 0.30 UND
+# pulse < 0.30) trennt NICHT - gemessen am Korpus: pos wall_share med 0.198 (q95 0.404) vs
+# neg med 0.233, und pos pulse med 0.471 (Metall-Chug ist beat-verriegelt!) vs neg med 0.349,
+# d.h. F1=0.000 mit 60 FP. Neu kalibriert (Fenstermitten-Labels, 8-Song-Ext-Metriken +
+# Voll-Korpus): metal_wall = spektral flaches (verzerrtes, rauschartiges) Wand-Band
+# (wall_flat >= 0.32; pos q25 0.338 / zaag-neg q95 ~0.36) MIT beat-verriegeltem Puls
+# (pulse >= 0.25 an der erkannten BPM; pos med 0.471) UND beat-verriegelter schneller AM
+# im 1-4-kHz-Band (z_am_fast >= 0.05 - Schrei-/Phrasen-Guard, BFG-zaag_absent max 0.16,
+# Zaag-Songs med ~0.05). WALL_ENERGY_SHARE_MIN entfaellt (nicht diskriminativ,
+# wall_share bleibt als Metrik berechnet); WALL_NO_PULSE_MAX entfaellt (umgekehrte
+# Polaritaet: Metal-Walls PULSIEREN am Beat). Ergebnis 8-Song-Subset: P=0.765 R=0.671
+# F1=0.715, Recall je positivem Song 0.47-0.80, FP WALL OF TOZA 7.6% / BFG 10.9%
+# (dokumentierte Grenzfaelle, Rest-FP wie D-588). WALL_ENERGY_SHARE_MIN bleibt als Floor
+# (0.50 -> 0.05): pos q05 0.061, neg med 0.233 - der alte Wert 0.50 liess keine positiven
+# Fenster feuern; als Floor haelt er nur degenerierte (fast energielose) Wand-Baender aus
+# der Entscheidung (z. B. Kick-Impulse ohne Content im Wand-Band).
+WALL_ENERGY_SHARE_MIN = 0.05  # D-589: wall-band share floor (was 0.50, never fired on real metal)
+WALL_FLATNESS_MIN = 0.32  # D-589: noise-like (distorted) wall spectrum in the 500-5000 Hz band
+WALL_PULSE_MIN = 0.25  # D-589: onset autocorr at the detected beat lag must EXIST (chug/kick)
+WALL_AM_FAST_MIN = 0.05  # D-589: detrended 1-4 kHz band-env autocorr at the beat lag (scream guard)
+WALL_PEAK_MIN = 2.0  # D-589: z_peak floor - a distorted-guitar wall carries pitched harmonic
+# content (pos q05 2.53); broadband impulsive clicks (synthetic kick trains, z_peak ~1.2)
+# are spectrally flat but NOT a wall
 
 
 def _mono(samples, channels: int = 2) -> np.ndarray:
@@ -454,8 +475,13 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
       half-beat (ac(L) - ac(L/2) >= 0.20) and is displaced by half a beat from the onsets
       (xcorr(bass, onset, L/2) - max(xcorr@0, xcorr@L) >= 0.03, xcorr@0 <= -0.05) or from the
       1-4 kHz band content (xcorr(bass, zaag, L/2) - xcorr(bass, zaag, 0) >= 0.25).
-    - metal_wall: sustained noise-like (distorted) wall spectrum WITHOUT a kick-locked
-      beat pulse (onset autocorr at the beat lag below WALL_NO_PULSE_MAX).
+    - metal_wall (D-589, kalibriert am 16-Song-Korpus): sustained noise-like (distorted)
+      wall spectrum in 500-5000 Hz (wall_flat >= WALL_FLATNESS_MIN) WITH a beat-locked
+      pulse at the detected bpm (pulse >= WALL_PULSE_MIN - metal chug/kick pulses on the
+      beat) AND beat-locked fast AM of the 1-4 kHz band (z_am_fast >= WALL_AM_FAST_MIN -
+      rejects scream/phrase-driven content like BFG Division) AND pitched harmonic content
+      (z_peak >= WALL_PEAK_MIN - rejects broadband impulsive clicks, which are flat but
+      not a guitar wall).
     """
     flags: list[str] = []
     # D-580: raw metric values of the window (calibration harness); None where not computed
@@ -589,12 +615,24 @@ def detect_song_features(pcm_window, onset_env, sample_rate: int, bpm: float | N
             )
         ):
             flags.append(FEATURE_FLAG_REVERSE_BASS)
-    # --- metal_wall: sustained distorted wall WITHOUT kick-locked pulse ---
+    # --- metal_wall: sustained distorted wall WITH a beat-locked pulse ---
+    # D-589 (aendert D-569, kalibriert am 16-Song-Korpus): wall_share is NOT
+    # discriminative (pos med 0.198 vs neg med 0.233) and the pulse polarity flips - a real
+    # metal wall chugs ON the beat (pos pulse med 0.471), so the wall must come WITH a
+    # beat-locked pulse, not without one. Decision: noise-like wall band (flatness) +
+    # pulse at the detected beat lag + beat-locked fast AM of the 1-4 kHz band (scream
+    # guard, reuses the D-586 z_am_fast metric).
     w_share = float(wall_band.sum() / (power.sum() + 1e-12))
     w_flat = float(np.mean(_spectral_flatness(wall_band)))
     metrics["wall_share"] = w_share
     metrics["wall_flat"] = w_flat
-    if w_share >= WALL_ENERGY_SHARE_MIN and w_flat >= WALL_FLATNESS_MIN and pulse < WALL_NO_PULSE_MAX:
+    if (
+        w_share >= WALL_ENERGY_SHARE_MIN
+        and w_flat >= WALL_FLATNESS_MIN
+        and pulse >= WALL_PULSE_MIN
+        and z_am_fast >= WALL_AM_FAST_MIN
+        and z_peak >= WALL_PEAK_MIN
+    ):
         flags.append(FEATURE_FLAG_METAL_WALL)
     return (flags, metrics) if return_metrics else flags
 

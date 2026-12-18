@@ -767,14 +767,24 @@ def _feat_reverse(dur=12.0, bpm=155.0):
 
 
 def _feat_metal(dur=12.0, seed=5):
-    """Sustained band-limited noise wall without a kick pulse (distorted guitars)."""
+    """D-589: sustained distorted-guitar wall (harmonic stack of a low root + noise floor
+    in 500-5000 Hz) WITH beat-locked chug at 120 BPM and a kick on the beat - the
+    calibrated rule (wall_flat >= 0.32 + pulse >= 0.25 + z_am_fast >= 0.05 +
+    z_peak >= 2.0) requires the pulse and pitched harmonic content, unlike the old
+    pulse-free pure-noise wall."""
     t = np.arange(int(SR * dur)) / SR
     rng = np.random.default_rng(seed)
-    x = rng.standard_normal(int(SR * dur))
-    spec = np.fft.rfft(x)
-    fr = np.fft.rfftfreq(x.size, 1 / SR)
+    wall = np.zeros(int(SR * dur))
+    root = 110.0  # low guitar root (A2)
+    for h in range(1, 46):  # harmonics up to ~5 kHz, 1/h amplitude (distorted stack)
+        wall += (1.0 / h) * np.sin(2 * np.pi * root * h * t + rng.uniform(0, 2 * np.pi))
+    wall += 1.2 * rng.standard_normal(int(SR * dur))  # noise floor (distortion)
+    spec = np.fft.rfft(wall)
+    fr = np.fft.rfftfreq(wall.size, 1 / SR)
     spec[(fr < 500) | (fr > 5000)] = 0
-    return np.fft.irfft(spec, x.size) * (0.6 + 0.4 * np.sin(2 * np.pi * t * 0.1)) * 0.3
+    wall = np.fft.irfft(spec, wall.size)
+    chug = np.where(((t / (60.0 / 120.0)) % 1) < 0.5, 1.0, 0.2)  # palm-muted chug on the beat
+    return wall * chug * 0.3 + 0.8 * _feat_clicks(dur, 120.0, 1)
 
 
 def _feed_and_collect(sig):
@@ -1170,3 +1180,92 @@ def test_d588_reverse_bass_calibration_corpus():
         total_fp += sum(fired[c] for c in neg)
     assert total_neg > 0
     assert total_fp / total_neg <= 0.08, f"reverse_bass FP rate {total_fp}/{total_neg} > 8%"
+
+
+# --- D-589: metal_wall calibration on the real 16-song corpus (wall flatness + beat pulse + fast AM + pitched content) ---
+
+
+def test_d589_metal_wall_synthetic_boundaries():
+    """D-589: the calibrated metal_wall rule fires on the distorted-wall-with-chug fixture
+    (_feat_metal) and rejects all other synthetic fixtures - broadband click trains are
+    spectrally flat but carry no pitched harmonic content (z_peak guard), the scream
+    negative control is covered by the corpus FP bound - at half-time bpm readings a few
+    scream windows can pass the fast-AM guard (documented boundary case, see spec D-589)."""
+    from daemon.analysis import FEATURE_FLAG_METAL_WALL
+
+    for sig, want in [
+        (_feat_metal(), True),
+        (_feat_zaag(), False),
+        (_feat_microwave(), False),
+        (_feat_clicks(per_beat=3, bpm=170.0), False),
+        (_feat_clicks(per_beat=1, bpm=150.0), False),
+        (_feat_reverse(), False),
+    ]:
+        flags = _feed_and_collect(sig)
+        mid = {k: v for k, v in flags.items() if 20 <= k <= 60}
+        assert mid, "detection ran"
+        seen = {f for v in mid.values() for f in v}
+        assert (FEATURE_FLAG_METAL_WALL in seen) == want, (
+            f"metal_wall={FEATURE_FLAG_METAL_WALL in seen}, want {want}, seen={sorted(seen)}"
+        )
+
+
+def test_d589_metal_wall_calibration_corpus():
+    """D-589: on the real calibration corpus (LAN_PLAYLIST_CALIBRATION_DIR, skips without
+    it): each of the three metal_wall songs (Master Of Puppets, Du Hast, Rip & Tear) fires
+    metal_wall on at least 30% of the windows whose center block lies in a metal_wall label
+    range, and at most 15% of all non-labeled windows of the corpus fire (WALL OF TOZA and
+    BFG Division are documented residual-FP boundary cases, see spec D-589)."""
+    import json
+
+    from daemon.analysis import FEATURE_FLAG_METAL_WALL
+
+    archive = _calibration_archive()
+    if archive is None:
+        pytest.skip("LAN_PLAYLIST_CALIBRATION_DIR not set or archive incomplete")
+    labels_path = archive / "labels.txt"
+    if not labels_path.is_file():
+        pytest.skip("labels.txt missing in the calibration archive")
+    gt: dict[str, list] = {}
+    cur = None
+    for line in labels_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("##"):
+            cur = line[2:].strip()
+            gt[cur] = []
+            continue
+        parts = line.split("\t")
+        assert len(parts) == 3, line
+        if "metal_wall" in parts[2].strip():
+            gt[cur].append([int(round(float(parts[0]) * 10)), int(round(float(parts[1]) * 10))])
+    manifest = json.loads((archive / "feature_manifest.json").read_text(encoding="utf-8"))
+    total_neg = 0
+    total_fp = 0
+    for song in manifest["songs"]:
+        loaded = _load_calibration_song(archive / "songs" / song["file"])
+        if loaded is None:
+            pytest.skip("neither soundfile nor ffmpeg available")
+        y, sr = loaded
+        assert sr == SR
+        key = song["file"].removesuffix(".wav")
+        stem_key = next((k for k in gt if k.split(" - ")[0] == key.split(" - ")[0]), None)
+        ranges = gt.get(stem_key, [])
+        acc = SongAccumulator(sr, collect_feature_metrics=False)
+        block = sr // 10
+        fired: dict[int, bool] = {}
+        for i, start in enumerate(range(0, y.size, block)):
+            acc.feed(y[start : start + block], block_idx=i)
+            for k, v in acc.take_feature_flags().items():
+                fired[k] = FEATURE_FLAG_METAL_WALL in v
+        if ranges:
+            pos = [c for c in fired if any(a <= c <= b for a, b in ranges)]
+            if pos:
+                frac = sum(fired[c] for c in pos) / len(pos)
+                assert frac >= 0.30, f"{song['file']}: metal_wall fired on only {frac:.2%} of labeled windows"
+        neg = [c for c in fired if not any(a <= c <= b for a, b in ranges)]
+        total_neg += len(neg)
+        total_fp += sum(fired[c] for c in neg)
+    assert total_neg > 0
+    assert total_fp / total_neg <= 0.15, f"metal_wall FP rate {total_fp}/{total_neg} > 15%"
