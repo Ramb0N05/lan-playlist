@@ -879,7 +879,7 @@ def test_d597_flags_aggregated_over_all_covering_windows_per_block():
 
     acc = SongAccumulator(SR)
     block = SR // 10
-    sig = _feat_zaag(dur=25.0)  # 250 blocks > ring (100) -> many windows fire
+    sig = _feat_zaag(dur=14.0)  # 140 blocks > ring (100) -> windows fire past the full ring
     seen = {}
     for i, start in enumerate(range(0, sig.size, block)):
         acc.feed(sig[start : start + block], block_idx=i)
@@ -898,7 +898,7 @@ def test_d597_flags_aggregated_over_all_covering_windows_per_block():
     assert len(zaag_blocks) >= 0.8 * len(seen)
     # each emitted block collected ring_blocks // stride = 20 covering-window votes
     # (verified structurally: emission only after block_idx >= b + ring_blocks - 1)
-    assert max(seen) <= 250 - ring_blocks  # last emitted block within the signal
+    assert max(seen) == 140 - ring_blocks  # last emitted block within the signal
 
 
 def test_d569_reset_clears_feature_flags():

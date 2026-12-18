@@ -261,8 +261,13 @@ CHROMA_SILENCE_RMS = 1e-4
 def chroma_block(mono: np.ndarray, sample_rate: int) -> np.ndarray:
     """12-dim pitch-class vector of ONE captured block (mean over the block's frames).
     D-598 (aendert K10): silent/empty blocks are caught early (RMS < CHROMA_SILENCE_RMS
-    -> zero vector, no chroma_stft call, no librosa tuning UserWarning) and `tuning=0.0`
-    is passed explicitly, so the tuning estimation never runs on an empty frequency set."""
+    -> zero vector, NO chroma_stft call) - an all-zero spectrum is what makes librosa's
+    pitch_tuning emit "Trying to estimate tuning from empty frequency set"
+    (librosa/core/pitch.py:104), and the early return prevents exactly that. The default
+    tuning estimation is kept for non-silent blocks on purpose: forcing tuning=0.0
+    measurably regresses the calibrated key detection (C-major chord fixture reads as
+    E, test_capture_analysis_accumulates_incrementally_and_reports_values; the D-581/
+    D-590 corpus was calibrated with librosa's default tuning estimation)."""
     mono = np.asarray(mono, dtype=np.float64)
     if mono.size == 0:
         return np.zeros(CHROMA_BINS, dtype=np.float64)
@@ -270,7 +275,7 @@ def chroma_block(mono: np.ndarray, sample_rate: int) -> np.ndarray:
         return np.zeros(CHROMA_BINS, dtype=np.float64)  # D-598: silent block -> zeros, no warning
     if mono.size < N_FFT:
         mono = np.pad(mono, (0, N_FFT - mono.size))
-    c = librosa.feature.chroma_stft(y=mono, sr=sample_rate, n_fft=N_FFT, hop_length=HOP_LENGTH, tuning=0.0)  # D-598: explicit tuning
+    c = librosa.feature.chroma_stft(y=mono, sr=sample_rate, n_fft=N_FFT, hop_length=HOP_LENGTH)
     return np.asarray(c.mean(axis=1), dtype=np.float64)
 
 
