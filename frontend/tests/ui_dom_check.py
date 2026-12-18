@@ -3331,7 +3331,7 @@ def main() -> int:
             # in "System" (alphabetical); "Budget/Gaming" and "Ger\u00e4te/Spotify" are gone
             assert "Budget/Gaming" not in by_head and "Ger\u00e4te/Spotify" not in by_head, f"E3: old groups must be gone: {list(by_head)}"
             assert by_head.get("Nutzer") == ["users.budget.correct", "users.edit", "users.gaming.confirm", "users.lock", "users.lockdown", "users.manage", "users.view"], f"E3: Nutzer group alphabetical: {by_head.get('Nutzer')}"
-            assert by_head.get("System") == ["device.manage", "roles.manage", "spotify.auth", "stats.view"], f"E3: System group alphabetical: {by_head.get('System')}"
+            assert by_head.get("System") == ["device.manage", "roles.manage", "spotify.auth", "stats.export", "stats.view"], f"E3: System group alphabetical incl. stats.export: {by_head.get('System')}"
             # D-441 (aendert E5/D-428/D-435): Veranstaltung first, the three log tabs sit
             # between Monitoring and Statistik (internal order Audit, Backend, Daemon)
             tab_ids = [b.get_attribute("data-testid") for b in has("admin-tabs").find_elements(By.CSS_SELECTOR, "button")]
