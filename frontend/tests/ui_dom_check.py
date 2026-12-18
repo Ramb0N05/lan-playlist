@@ -2161,6 +2161,7 @@ def main() -> int:
             assert sync_btn.text == "⇄"
             scls = sync_btn.get_attribute("class") or ""
             assert "h-8 w-8" in scls, f"D-489: sync button must be a 32x32 IconBtn: {scls!r}"
+            assert "bg-emerald-600" in scls, f"D-605: sync-playlist is emerald now: {scls!r}"
             heading_row = driver.execute_script(
                 "const b = document.querySelector(\"[data-testid='sync-playlist']\");"
                 "const row = b.closest('.justify-between'); const h = row ? row.querySelector('h2') : null;"
@@ -2242,6 +2243,44 @@ def main() -> int:
             assert any("bob" in o for o in opts), f"user option missing: {opts}"
 
         check("admin-playlist", c_playlist)
+
+        def c_d605_play_stats_clear_button():
+            # D-605: clear-play-stats sits in the Songs heading row (softDanger, stats
+            # icon); click opens the forced confirm dialog (D-602), only its confirm
+            # button fires POST /api/admin/playlist/play-stats/clear and shows the message
+            has("tab-playlist").click()
+            _settle(1)
+            btn = has("clear-play-stats")
+            assert btn.get_attribute("title") == "Play-Statistiken leeren (Plays und Partial Plays)", btn.get_attribute("title")
+            assert btn.text == "📊", f"D-605: stats icon: {btn.text!r}"
+            bcls = btn.get_attribute("class") or ""
+            assert "bg-red-900/60" in bcls and "h-8 w-8" in bcls, f"D-605: softDanger 32x32 IconBtn: {bcls!r}"
+            # same heading row as invalidate-all-waveforms/sync-playlist (or heading only)
+            row = driver.execute_script(
+                "const b = document.querySelector(\"[data-testid='clear-play-stats']\");"
+                "const r = b.closest('.justify-between'); return r ? r.querySelector('h2') != null : false;"
+            )
+            assert row, "D-605: clear-play-stats must sit in the Songs heading row"
+            btn.click()
+            _settle(0.8)
+            assert has("confirm-clear-play-stats"), "D-605: confirm dialog must open"
+            # forced: backdrop click does not close
+            driver.execute_script("document.querySelector(\"[data-testid='confirm-clear-play-stats']\").click();")
+            _settle(0.5)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='confirm-clear-play-stats']"), "D-605: forced dialog stays open on backdrop click"
+            has("confirm-clear-play-stats-confirm").click()
+            _settle(1.5)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='confirm-clear-play-stats']"), "D-605: dialog closes after confirm"
+            msg = has("play-stats-message")
+            assert "Play-Statistiken geleert" in msg.text, f"D-605: message after clear: {msg.text!r}"
+            # cancel path: dialog opens again and cancel closes without a POST/message change
+            has("clear-play-stats").click()
+            _settle(0.8)
+            has("confirm-clear-play-stats-cancel").click()
+            _settle(0.5)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='confirm-clear-play-stats']"), "D-605: cancel closes the dialog"
+
+        check("d605-play-stats-clear-button", c_d605_play_stats_clear_button)
 
         def c_playlist_actions_32x32_single_row():
             # MOD-395 (D-085): every action button measures exactly 32x32 px and the
@@ -5049,6 +5088,9 @@ def main() -> int:
                 _settle(0.5)
                 btn = _wait_for("waveform-reset-1")
                 assert btn.get_attribute("title") == "Waveform neu aufzeichnen", f"D-487: tooltip: {btn.get_attribute('title')!r}"
+                # D-605: softDanger look + wave symbol instead of ⟳
+                assert btn.text == "〰", f"D-605: wave symbol: {btn.text!r}"
+                assert "bg-red-900/60" in (btn.get_attribute("class") or ""), f"D-605: softDanger class: {btn.get_attribute('class')!r}"
                 btn.click()
                 # the backend marked t1's recording as invalidated (poll the DB, the POST is async in the UI)
                 from sqlalchemy import select as _select

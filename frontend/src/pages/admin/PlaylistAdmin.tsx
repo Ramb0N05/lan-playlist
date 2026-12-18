@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AdminSong, AdminUser, Me, PlaylistView } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
+import { ConfirmDialog } from "../../components/Dialog";
 import { SongDetailDialog, type SongDetail } from "../../components/SongDetailDialog";
 import { formatDateTime } from "../../lib/datetime";
 
@@ -162,6 +163,18 @@ export function PlaylistAdmin() {
     },
     onError: (e: any) => setSyncMessage(e.message),
   });
+  // D-605: clear all play stats of the active event (D-601 endpoint) - forced confirm
+  // dialog first (D-602 helper), then POST, refresh and a message
+  const [playStatsMessage, setPlayStatsMessage] = useState<string | null>(null);
+  const [confirmClearStats, setConfirmClearStats] = useState(false);
+  const clearPlayStats = useMutation({
+    mutationFn: () => api.post("/api/admin/playlist/play-stats/clear", {}),
+    onSuccess: (data: any) => {
+      refresh();
+      setPlayStatsMessage(`Play-Statistiken geleert (${data?.cleared ?? 0} Einträge).`);
+    },
+    onError: (e: any) => setPlayStatsMessage(e.message),
+  });
 
   const p = view.data;
 
@@ -212,8 +225,9 @@ export function PlaylistAdmin() {
       {/* D-487: re-record the stored waveform - only in daemon mode; shared songActions,
           so the button appears in the table and in the mobile cards alike */}
       {p?.waveform_source === "daemon" && (
-        <IconBtn testId={`waveform-reset-${s.id}`} title="Waveform neu aufzeichnen" onClick={() => invalidateWaveform.mutate(s.id)}>
-          ⟳
+        // D-605: softDanger look, the wave symbol (〰) signals the waveform directly; title unchanged
+        <IconBtn testId={`waveform-reset-${s.id}`} title="Waveform neu aufzeichnen" softDanger onClick={() => invalidateWaveform.mutate(s.id)}>
+          〰
         </IconBtn>
       )}
     </>
@@ -367,16 +381,27 @@ export function PlaylistAdmin() {
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-lg font-semibold">Songs</h2>
           <div className="flex items-center gap-2">
-            {/* D-495: invalidate all waveforms - only in daemon mode, left of the sync button */}
+            {/* D-495: invalidate all waveforms - only in daemon mode, left of the other buttons */}
             {p?.waveform_source === "daemon" && (
               <Button variant="ghost" onClick={() => invalidateAllWaveforms.mutate()} disabled={invalidateAllWaveforms.isPending} testId="invalidate-all-waveforms">
                 Waveforms invalidieren
               </Button>
             )}
-            {/* D-489 (aendert block 9): sync as 32x32 IconBtn with tooltip, symbol distinct
-                from the waveform re-record ⟳; the canSync permission gate stays */}
+            {/* D-605: clear play stats (D-601) - softDanger IconBtn with a stats icon;
+                click opens the forced confirm dialog first */}
+            <IconBtn
+              testId="clear-play-stats"
+              title="Play-Statistiken leeren (Plays und Partial Plays)"
+              softDanger
+              onClick={() => setConfirmClearStats(true)}
+              disabled={clearPlayStats.isPending}
+            >
+              📊
+            </IconBtn>
+            {/* D-489/D-605: sync as 32x32 IconBtn with tooltip, now emerald (primary action);
+                the canSync permission gate stays */}
             {canSync && (
-              <IconBtn testId="sync-playlist" title="Synchronisieren" onClick={() => syncNow.mutate()} disabled={syncNow.isPending}>
+              <IconBtn testId="sync-playlist" title="Synchronisieren" emerald onClick={() => syncNow.mutate()} disabled={syncNow.isPending}>
                 ⇄
               </IconBtn>
             )}
@@ -384,6 +409,20 @@ export function PlaylistAdmin() {
         </div>
         {syncMessage && <div className="mb-2 text-sm text-amber-400" data-testid="sync-message">{syncMessage}</div>}
         {wfAllMessage && <div className="mb-2 text-sm text-amber-400" data-testid="invalidate-all-waveforms-message">{wfAllMessage}</div>}
+        {playStatsMessage && <div className="mb-2 text-sm text-amber-400" data-testid="play-stats-message">{playStatsMessage}</div>}
+        {confirmClearStats && (
+          // D-605 + D-602: forced confirm dialog over the shared helper before the POST
+          <ConfirmDialog
+            dialogKey="clear-play-stats"
+            message="Play-Statistiken wirklich leeren? Plays und Partial Plays aller Songs der aktiven Veranstaltung werden auf 0 gesetzt."
+            confirmLabel="Leeren"
+            onConfirm={() => {
+              setConfirmClearStats(false);
+              clearPlayStats.mutate();
+            }}
+            onCancel={() => setConfirmClearStats(false)}
+          />
+        )}
         {/* D-104: the override comment sits directly under the heading, above the table and the mobile card list, full width */}
         <Input className="mb-2 w-full max-w-full" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
         {isMobile ? (

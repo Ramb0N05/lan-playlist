@@ -51,10 +51,11 @@ export function Button({
 // MOD-387: shared icon button with title tooltip (pattern from UsersAdmin, now central)
 // MOD-395: fixed 32x32 px square (h-8 w-8 = 32 px on the 4 px grid) with centered
 // content, so all playlist action buttons share one exact size (D-085)
-export function IconBtn({ testId, title, onClick, danger, emerald, children, disabled }: {
-  testId: string; title: string; onClick: () => void; danger?: boolean; emerald?: boolean; children: ReactNode; disabled?: boolean;
+export function IconBtn({ testId, title, onClick, danger, softDanger, emerald, children, disabled }: {
+  testId: string; title: string; onClick: () => void; danger?: boolean; softDanger?: boolean; emerald?: boolean; children: ReactNode; disabled?: boolean;
 }) {
-  const color = danger
+  // softDanger (D-605) is the soft danger look (bg-red-900/60 hover:bg-red-800), same as danger
+  const color = danger || softDanger
     ? "bg-red-900/60 hover:bg-red-800"
     : emerald
       ? "bg-emerald-600 hover:bg-emerald-500 text-white"
