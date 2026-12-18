@@ -220,6 +220,7 @@ def test_d591_heartbeat_record_request_is_v2_object_with_legacy_mode(db, event, 
     # D-591: waveform_record_requested is the protocol-v2 object (action/scope/warmup/
     # analysis); the legacy "mode" string rides in parallel for old daemons
     _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
     res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
     req = res["waveform_record_requested"]
     assert req["action"] == "start"
@@ -238,6 +239,41 @@ def test_d591_heartbeat_record_request_is_v2_object_with_legacy_mode(db, event, 
     req = res["waveform_record_requested"]
     assert req["scope"] == "partial" and req["mode"] == "partial_refetch"
     assert isinstance(req["missing_blocks"], list) and len(req["missing_blocks"]) > 0
+
+
+def test_d592_samples_without_active_session_are_acked_but_discarded(db, event, song, device, monkeypatch):
+    # D-592: the daemon sends samples on every beat while playing (D-591) - without an
+    # active recording session (here: the row is already complete, mode None) the batch
+    # is discarded server-side but still acked; the complete row never flips to growing
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    db.commit()
+    res = device_routes.heartbeat(_beat(PLAYING, samples=[[50, [0.9, 0.9]], [101, [0.9, 0.9]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert res["waveform_ack"] == 101  # acked (the daemon may delete the batch)...
+    assert "waveform_record_requested" not in res  # complete -> no request
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.status == "complete"  # ...but not merged: status unchanged, no new blocks
+    assert wr._load_blocks(row) == {i: [0.5, 0.5] for i in range(100)}
+    device_routes._wf_sessions.clear()
+
+
+def test_d592_silence_play_sends_stop_request(db, event, song, device, monkeypatch):
+    # D-592: when the active session's levels already classify the play as silence (A3),
+    # the next heartbeat request carries action "stop" (the play-end evaluation in
+    # _end_wf_play still discards the delivered samples)
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    res = device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
+    assert res["waveform_record_requested"]["action"] == "start"
+    # deliver a mostly-silent play (>= 90% of blocks below SILENCE_FLOOR)
+    silent = [[i, [0.001, 0.001]] for i in range(20)]
+    res = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 2500}, samples=silent), db=db, x_device_token="tok")
+    db.commit()
+    assert res["waveform_record_requested"]["action"] == "stop"  # A3 silence detected mid-play
+    device_routes._wf_sessions.clear()
 
 
 def test_heartbeat_ignores_waveform_fields_in_api_mode(db, event, song, device, monkeypatch):
@@ -382,6 +418,7 @@ def test_merge_into_legacy_row_expands_to_new_grid_without_data_loss(db, event, 
 
 async def test_status_live_fields_in_daemon_mode(db, event, song, device, monkeypatch):
     _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()  # module-global sessions must not leak between tests
     now = datetime.now(timezone.utc)
     device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": [], "loopback_available": True})
     device.last_seen = to_iso(now)

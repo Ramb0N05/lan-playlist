@@ -258,6 +258,8 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
             if isinstance(waveform_samples, list) and waveform_samples:
                 sess = _wf_sessions.get((wf_event_id, wf_track))
                 if sess is not None:
+                    # session bookkeeping always runs (frontier D-503, levels for the A3
+                    # evaluation at play end) - even for a complete row (mode None)
                     for idx, pair in waveform_recording.parse_samples(waveform_samples):
                         if idx not in sess["existing"]:
                             sess["new"].add(idx)
@@ -267,55 +269,64 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                             sess["samples"].append([idx, pair])
                         sess["levels"][idx] = waveform_recording.block_level(pair)
                         sess["frontier"] = max(sess["frontier"], idx + 1)  # D-503
-                # D-522: EVERY mode merges into the row immediately and acks - live wave
-                # grows during the play, the SSE blocks delta is published and the daemon
-                # deletes confirmed samples (full_revalidation previously held everything
-                # in the session only: no merge, no ack, no delta until play end)
-                waveform_recording.merge_samples(s, wf_event_id, wf_track, wf_duration, waveform_samples)
-                if sess is not None:
+                # D-592: the daemon sends samples on every beat while playing (D-591) -
+                # merge them into the row ONLY with an active recording session (mode not
+                # None); without a session / without a recording need the batch is
+                # discarded server-side (still acked via waveform_ack in the response),
+                # so a complete row never flips back to growing
+                if sess is not None and sess.get("mode") is not None:
+                    # D-522: EVERY mode merges into the row immediately and acks - live wave
+                    # grows during the play, the SSE blocks delta is published and the daemon
+                    # deletes confirmed samples (full_revalidation previously held everything
+                    # in the session only: no merge, no ack, no delta until play end)
+                    waveform_recording.merge_samples(s, wf_event_id, wf_track, wf_duration, waveform_samples)
                     delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
             if isinstance(feature_flags, list) and feature_flags:
-                # D-570: live per-block feature flags - deduped into the session (first write
-                # wins per block index within the play, used by the full_revalidation majority
-                # merge at play end), merged into the row (first write wins) and published with
-                # the SSE blocks delta so live waves render the flags
+                # D-570/D-592: live per-block feature flags - only with an active recording
+                # session (D-591 sends flags whenever playing; unrequested ones are discarded
+                # like the samples): deduped into the session (first write wins per block
+                # index within the play, used by the full_revalidation majority merge at play
+                # end), merged into the row (first write wins) and published with the SSE
+                # blocks delta so live waves render the flags
                 sess = _wf_sessions.get((wf_event_id, wf_track))
-                if sess is not None:
+                if sess is not None and sess.get("mode") is not None:
                     for idx, fl in waveform_recording.parse_feature_flags(feature_flags):
                         if idx not in sess["flags"]:
                             sess["flags"][idx] = fl
-                waveform_recording.merge_feature_flags(s, wf_event_id, wf_track, feature_flags)
-                if delta is None:
-                    delta = {
-                        "samples": waveform_samples if isinstance(waveform_samples, list) else [],
-                        "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
-                    }
-                delta["feature_flags"] = feature_flags
-            if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
-                sess = _wf_sessions.get((wf_event_id, wf_track))
-                sess_mode = sess.get("mode") if sess is not None else wf_mode
-                if sess_mode == "partial_refetch":
-                    # D-535: a partial_refetch (or gap refetch) play must change NEITHER
-                    # the stored tonality/BPM NOR the published SSE delta - the display
-                    # keeps the stored values; only the blocks delta (samples) goes out
+                    waveform_recording.merge_feature_flags(s, wf_event_id, wf_track, feature_flags)
                     if delta is None:
                         delta = {
                             "samples": waveform_samples if isinstance(waveform_samples, list) else [],
-                            "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                            "blocks_collected": int(sess["frontier"]),
                         }
-                else:
-                    # D-519: store the daemon-reported evaluated values on the recording row
-                    # and publish them with the blocks delta so the frontend updates live
-                    waveform_recording.set_analysis(s, wf_event_id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
-                    delta = {
-                        "samples": waveform_samples if isinstance(waveform_samples, list) else [],
-                        "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
-                        "track_key": hb_track_key,
-                        "track_mode": hb_track_mode,
-                        "bpm": hb_bpm,
-                    }
-                if delta is not None and isinstance(feature_flags, list) and feature_flags:
-                    delta["feature_flags"] = feature_flags  # D-570: keep the flags in the delta
+                    delta["feature_flags"] = feature_flags
+            if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
+                # D-592: daemon-reported analysis values are only stored with an active
+                # recording session (mode not None); otherwise they are discarded
+                sess = _wf_sessions.get((wf_event_id, wf_track))
+                if sess is not None and sess.get("mode") is not None:
+                    if sess["mode"] == "partial_refetch":
+                        # D-535: a partial_refetch (or gap refetch) play must change NEITHER
+                        # the stored tonality/BPM NOR the published SSE delta - the display
+                        # keeps the stored values; only the blocks delta (samples) goes out
+                        if delta is None:
+                            delta = {
+                                "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                                "blocks_collected": int(sess["frontier"]),
+                            }
+                    else:
+                        # D-519: store the daemon-reported evaluated values on the recording row
+                        # and publish them with the blocks delta so the frontend updates live
+                        waveform_recording.set_analysis(s, wf_event_id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
+                        delta = {
+                            "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                            "blocks_collected": int(sess["frontier"]),
+                            "track_key": hb_track_key,
+                            "track_mode": hb_track_mode,
+                            "bpm": hb_bpm,
+                        }
+                    if delta is not None and isinstance(feature_flags, list) and feature_flags:
+                        delta["feature_flags"] = feature_flags  # D-570: keep the flags in the delta
             # D-573: every blocks delta also carries the live energy score recomputed by
             # merge_samples/_apply_metrics (D-549), so the frontend updates waveform_energy
             # during the play without a reload or song change
@@ -533,6 +544,13 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
             }
             if wf_mode == "partial_refetch":
                 req["missing_blocks"] = waveform_recording.missing_blocks(db, wf_event.id, wf_track, cur_block)
+            # D-592: A3-Gates stay server-side - when the active session's levels so far
+            # already classify the play as silence/noise, tell the daemon to stop the
+            # recording (action "stop"); the play-end evaluation in _end_wf_play still
+            # discards the delivered samples
+            sess = _wf_sessions.get((wf_event.id, wf_track))
+            if sess is not None and sess.get("levels") and waveform_recording.is_silent_or_noise(list(sess["levels"].values())):
+                req["action"] = "stop"
             push = None
             if song_changed or repeat_play:
                 # D-516: a play start with a recording-needed waveform -> push the
