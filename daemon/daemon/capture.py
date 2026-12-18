@@ -193,7 +193,8 @@ class WaveformCapture:
                  analysis_window_sec: float = audio_analysis.WINDOW_SEC,
                  analysis_min_sec: float = audio_analysis.MIN_ANALYSIS_SEC,
                  analysis_interval_sec: float = audio_analysis.ANALYSIS_INTERVAL_SEC,
-                 output_latency_ms: float = 0.0):
+                 output_latency_ms: float = 0.0,
+                 restart_delay_sec: float = 2.0):
         self._control = control
         self._sample_rate = int(sample_rate)
         # D-477: injectable subprocess factory for the Linux path (tests, S-03);
@@ -259,6 +260,8 @@ class WaveformCapture:
         # waveform content of song time T lands at index (T + L) / BLOCK_MS without it.
         # Default 0 keeps the D-501 mapping unchanged.
         self._output_latency_ms = max(0.0, float(output_latency_ms or 0.0))
+        # D-613 (P7): delay between auto-restarts of the capture thread after a crash
+        self._restart_delay_sec = max(0.0, float(restart_delay_sec))
 
     # --- pure mapping (unit-tested without any audio device) ---
 
@@ -594,12 +597,13 @@ class WaveformCapture:
 
     def ensure_started(self) -> None:
         """Start the capture thread (and the D-608 analysis worker) lazily on the first
-        recording request."""
+        recording request. The thread runs the D-613 supervisor (_run_supervised), so a
+        crash or a dead stream auto-restarts instead of waiting for the next play start."""
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
-            self._thread = threading.Thread(target=self._run, name="waveform-capture", daemon=True)
+            self._thread = threading.Thread(target=self._run_supervised, name="waveform-capture", daemon=True)
             self._thread.start()
             if self._analysis_thread is None or not self._analysis_thread.is_alive():
                 self._analysis_thread = threading.Thread(target=self._analysis_worker, name="waveform-analysis", daemon=True)
@@ -668,6 +672,26 @@ class WaveformCapture:
         factory = self._process_factory or subprocess.Popen
         proc = factory(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         return _LinuxLoopbackStream(proc, self._sample_rate, channels=2)
+
+    def _run_supervised(self) -> None:
+        """D-613 (P7): supervise the capture loop - when _run crashes (exception) or
+        returns (stream ended / no-loopback state), the capture restarts automatically
+        after _restart_delay_sec and the restart is logged, instead of the thread dying
+        until the next play start. Runs while _stop is not set."""
+        restarts = 0
+        while not self._stop.is_set():
+            try:
+                self._run()
+            except Exception as exc:
+                restarts += 1
+                logger.warning("waveform capture thread crashed, auto-restarting (#%d): %s", restarts, exc)
+            else:
+                if not self._stop.is_set():
+                    restarts += 1
+                    logger.info("waveform capture stream ended, auto-restarting (#%d)", restarts)
+            self.loopback_available = False
+            self._stop.wait(self._restart_delay_sec)
+        logger.info("waveform capture thread stopped (auto-restarts=%d)", restarts)
 
     def _run(self) -> None:
         try:

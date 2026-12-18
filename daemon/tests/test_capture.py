@@ -1712,3 +1712,79 @@ def test_d608_worker_exception_does_not_stop_capture_thread(monkeypatch):
     cap._run()  # ingests 3 blocks; the analysis worker path is broken but _run must not care
     assert [s[0] for s in cap.samples_since(-1)] == [4, 5, 6]
     assert cap._analysis_queue.qsize() == 3  # the read loop only enqueued, never blocked/raised
+
+
+# --- D-613 (P7): capture thread auto-restart after a crash ---
+
+
+def test_d613_capture_thread_auto_restarts_after_crash(monkeypatch, caplog):
+    # D-613: an exception in the capture loop must NOT kill the thread until the next
+    # play start - the supervisor restarts it automatically and logs the restart
+    import time as _time
+
+    cap = WaveformCapture(monotonic=lambda: 0.0, restart_delay_sec=0.01)
+    calls = []
+
+    def flaky_run():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("simulated capture crash")
+        # later runs: defined no-loopback state, return immediately
+        cap.loopback_available = False
+
+    monkeypatch.setattr(cap, "_run", flaky_run)
+    with caplog.at_level(logging.WARNING):
+        cap.ensure_started()
+        deadline = _time.monotonic() + 5
+        while len(calls) < 3 and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+        cap._stop.set()
+        if cap._thread is not None:
+            cap._thread.join(timeout=2)
+    assert len(calls) >= 3, "the supervisor must have restarted the crashed capture thread"
+    assert any("auto-restarting" in r.getMessage() for r in caplog.records)
+
+
+def test_d613_capture_thread_restarts_after_stream_end(monkeypatch, caplog):
+    # D-613: a stream that ends (EOF -> _run returns) also triggers an auto-restart
+    import time as _time
+
+    class _Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+    runs = []
+
+    class EndStream:
+        channels = 2
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, frames):
+            raise RuntimeError("stream ended")
+
+    def fake_open():
+        runs.append(1)
+        return EndStream()
+
+    cap = WaveformCapture(monotonic=clock.monotonic, restart_delay_sec=0.01)
+    cap.set_requested(True)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 0})
+    monkeypatch.setattr(cap, "_open_stream", fake_open)
+    with caplog.at_level(logging.INFO):
+        cap.ensure_started()
+        deadline = _time.monotonic() + 5
+        while len(runs) < 2 and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+        cap._stop.set()
+        if cap._thread is not None:
+            cap._thread.join(timeout=2)
+    assert len(runs) >= 2, "stream end must trigger an auto-restart, not a dead thread"
+    assert any("auto-restarting" in r.getMessage() for r in caplog.records)

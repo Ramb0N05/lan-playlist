@@ -1311,3 +1311,53 @@ def test_d589_metal_wall_calibration_corpus():
         total_fp += sum(fired[c] for c in neg)
     assert total_neg > 0
     assert total_fp / total_neg <= 0.15, f"metal_wall FP rate {total_fp}/{total_neg} > 15%"
+
+
+# --- D-613 (P7): live_estimate empty-window guard (race with reset_analysis) ---
+
+
+def test_d613_live_estimate_empty_window_returns_none_values():
+    # D-613: an empty window (e.g. right after reset) must return all-None, never raise
+    # "need at least one array to concatenate"
+    acc = SongAccumulator(SR, window_sec=2.0, min_sec=0.5)
+    assert acc.live_estimate() == {"track_key": None, "track_mode": None, "bpm": None}
+    acc.reset()
+    assert acc.live_estimate() == {"track_key": None, "track_mode": None, "bpm": None}
+
+
+def test_d613_live_estimate_reset_race_never_raises():
+    # D-613: reset() on one thread while live_estimate() runs on another must never hit
+    # the unguarded concatenate - the accumulator lock + snapshot make the race impossible
+    import threading
+
+    acc = SongAccumulator(SR, window_sec=2.0, min_sec=0.5)
+    block = SR // 10
+    pcm = _sine(440.0, 2.0)
+    errors = []
+    stop = threading.Event()
+
+    def feeder():
+        while not stop.is_set():
+            for start in range(0, pcm.size, block):
+                acc.feed(pcm[start : start + block])
+            acc.reset()
+
+    def estimator():
+        while not stop.is_set():
+            try:
+                acc.live_estimate()
+                acc.final_estimate()
+            except Exception as exc:  # the D-606 race raised ValueError here
+                errors.append(exc)
+                return
+
+    threads = [threading.Thread(target=feeder), threading.Thread(target=estimator), threading.Thread(target=estimator)]
+    for t in threads:
+        t.start()
+    import time as _time
+
+    _time.sleep(1.0)
+    stop.set()
+    for t in threads:
+        t.join(timeout=5)
+    assert not errors, f"race raised: {errors}"
