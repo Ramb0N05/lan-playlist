@@ -500,9 +500,9 @@ def test_linux_run_uses_anchor_interpolation_and_never_calls_get_state(monkeypat
     assert "--raw" in cmd and "--format=s16le" in cmd and "--rate=44100" in cmd and "--channels=2" in cmd  # D-484: stereo
     assert any(a.startswith("--device=") for a in cmd)
     samples = cap.samples_since(-1)
-    # anchor (500 ms, t=0); block read completing at t=0.1 -> interp 500+100-50 = 550 -> idx 5
-    # t=0.2 -> 650 -> idx 6; t=0.3 -> 750 -> idx 7 (monotonic, no gaps, no get_state call)
-    assert [s[0] for s in samples] == [5, 6, 7]
+    # D-607: anchor (500 ms) snaps the basis to (500 - 0 - 50) // 100 = 4; every read then
+    # advances the index by exactly 1 (frame count, no wall clock) -> 4, 5, 6
+    assert [s[0] for s in samples] == [4, 5, 6]
     assert samples[0][1] == [pytest.approx(0.8, abs=1e-3), pytest.approx(0.8, abs=1e-3)]
     assert samples[1][1] == [pytest.approx(0.4, abs=1e-3), pytest.approx(0.4, abs=1e-3)]
     assert samples[2][1] == [pytest.approx(0.1, abs=1e-3), pytest.approx(0.1, abs=1e-3)]
@@ -732,8 +732,9 @@ def test_d593_drain_tail_ingests_queued_blocks_with_last_anchor():
     drained = cap.drain_tail()
     assert drained == 2
     samples = cap.samples_since(-1)
-    # anchor (1000 ms, t=100); reads at t=100.1/100.2 -> interp 1050/1150 - 50 -> idx 10, 11
-    assert [s[0] for s in samples] == [10, 11]
+    # D-607: anchor (1000 ms) snaps the basis to (1000 - 50) // 100 = 9; the two drained
+    # reads advance the frame-based index by exactly 1 each -> 9, 10
+    assert [s[0] for s in samples] == [9, 10]
     assert samples[0][1] == [pytest.approx(0.5), pytest.approx(0.5)]
     # no stream / no queued_bytes -> defined 0
     cap._stream = None
@@ -784,7 +785,7 @@ async def test_d593_heartbeat_drains_tail_before_take_pending_as_prev():
     assert sends[3]["waveform_samples_prev"] == [[1800, [0.9, 0.9]]]
 
 
-# --- D-595: burst-collapse fix (Linux FIONREAD, Windows read-duration) ---
+# --- D-607: monotonic frame-count block index (replaces the D-595 burst-correction path) ---
 
 
 class _BurstStream:
@@ -815,10 +816,10 @@ class _BurstStream:
         return np.asarray(self._blocks.pop(0), dtype=np.float64), False
 
 
-def test_d595_linux_fionread_burst_does_not_collapse(monkeypatch):
-    # D-595: after a stall the pipe holds 3 blocks - FIONREAD before the first read
-    # reports them, block_ts = read_ts - queued_ms -> the burst block lands 3 indices
-    # earlier instead of collapsing onto the live index
+def test_d607_burst_after_stall_lands_on_consecutive_indices(monkeypatch):
+    # D-607 (ersetzt D-595): after a stall the pipe holds 3 blocks - with the frame-count
+    # index the burst cannot collapse onto the live index: every read advances the index
+    # by exactly 1, so the three burst blocks land on consecutive indices by construction
     class _Clock:
         t = 0.0
 
@@ -836,17 +837,15 @@ def test_d595_linux_fionread_burst_does_not_collapse(monkeypatch):
     monkeypatch.setattr(cap, "_open_stream", lambda: stream)
     cap._run()  # 3 blocks, 4th read hits EOF -> stream-ended warning, run returns
     idxs = [s[0] for s in cap.samples_since(-1)]
-    # anchor (500 ms, t=0); reads complete at t=0.1/0.2/0.3
-    # without the fix: 5, 6, 7; with FIONREAD burst correction: first block_ts = 0.1-0.3
-    # -> interp 500-200-50 = 250 -> idx 2; then 6, 7
-    assert idxs == [2, 6, 7]
+    # anchor (500 ms) -> basis (500 - 50) // 100 = 4; three reads -> 4, 5, 6 (strictly
+    # monotonic, no collapse - the old wallclock mapping produced 5, 6, 7 with the
+    # burst collapsing onto the live index)
+    assert idxs == [4, 5, 6]
 
 
-def test_d595_windows_read_duration_burst_proxy(monkeypatch):
-    # D-595 Windows pendant: no queued_bytes on the stream; a read faster than
-    # BURST_READ_MAX_MS (80 ms) came from the buffer -> block_ts = read_ts - (100 - dur)
-    from daemon.capture import BURST_READ_MAX_MS
-
+def test_d607_fast_burst_reads_stay_monotonic(monkeypatch):
+    # D-607: read-duration no longer enters the index path at all (Windows pendant of
+    # the old D-595 proxy) - even reads completing in 20 ms get consecutive indices
     class _Clock:
         t = 0.0
 
@@ -858,9 +857,8 @@ def test_d595_windows_read_duration_burst_proxy(monkeypatch):
 
     class WinStream(_BurstStream):
         def queued_bytes(self):
-            raise AttributeError  # getattr(stream, "queued_bytes") exists but unusable -> 0
+            raise AttributeError  # no FIONREAD on this path
 
-    # first read fast (20 ms -> burst), second read normal (90 ms -> live)
     stream = WinStream(clock, blocks, queued_script=None, read_advance=0.02)
     cap = WaveformCapture(monotonic=clock.monotonic)
     cap.set_requested(True)
@@ -869,17 +867,13 @@ def test_d595_windows_read_duration_burst_proxy(monkeypatch):
     monkeypatch.setattr(cap, "_open_stream", lambda: stream)
     cap._run()
     idxs = [s[0] for s in cap.samples_since(-1)]
-    # read 1 completes at t=0.02, dur 20 ms < 80 -> block_ts = 0.02 - 0.08 = -0.06
-    # -> interp 500 - 60 - 50 = 390 -> idx 3 (NOT 5 as without the fix)
-    assert idxs[0] == 3
-    # read 2: clock advanced another 0.02 -> t=0.04, dur 20 ms -> burst again:
-    # block_ts = -0.04 -> interp 410 -> idx 4
-    assert idxs == [3, 4]
-    assert BURST_READ_MAX_MS == 80.0
+    # basis 4, two fast reads -> 4, 5 (the old read-duration proxy mapped them to 3, 4)
+    assert idxs == [4, 5]
 
 
-def test_d595_normal_read_duration_keeps_live_mapping(monkeypatch):
-    # a read that takes >= 80 ms is live audio -> block_ts = read_ts (unchanged mapping)
+def test_d607_index_rises_by_exactly_one_per_read(monkeypatch):
+    # D-607 invariant: within one stream epoch the block index is a strictly monotonic
+    # function of the consumed frame count - each index occurs at most once
     class _Clock:
         t = 0.0
 
@@ -887,22 +881,31 @@ def test_d595_normal_read_duration_keeps_live_mapping(monkeypatch):
             return self.t
 
     clock = _Clock()
-    blocks = [[0.8] * (BLOCK_FRAMES * 2) for _ in range(2)]
-
-    class WinStream(_BurstStream):
-        def queued_bytes(self):
-            raise AttributeError
-
-    stream = WinStream(clock, blocks, queued_script=None, read_advance=0.09)
+    blocks = [[0.5] * (BLOCK_FRAMES * 2) for _ in range(5)]
+    stream = _BurstStream(clock, blocks, read_advance=0.1)
     cap = WaveformCapture(monotonic=clock.monotonic)
     cap.set_requested(True)
-    cap.sync_playback({"playing": True, "title": "T", "position_ms": 500})
-    cap.set_anchor(500, clock.t)
+    cap.sync_playback({"playing": True, "title": "T", "position_ms": 1000})
+    cap.set_anchor(1000, clock.t)
     monkeypatch.setattr(cap, "_open_stream", lambda: stream)
     cap._run()
     idxs = [s[0] for s in cap.samples_since(-1)]
-    # reads at t=0.09/0.18, dur 90 ms >= 80 -> no correction: interp 540/630 -> idx 5, 6
-    assert idxs == [5, 6]
+    assert idxs == [9, 10, 11, 12, 13]  # basis (1000-50)//100 = 9, +1 per read, no gaps/dups
+
+
+def test_d607_block_index_collision_free_by_construction():
+    # P1 invariant: the index is a pure function of the consumed frame count plus the
+    # snap basis - within a stream epoch every read yields a fresh index (no wall clock,
+    # no FIONREAD), so a collision is impossible and each index is used at most once
+    cap = WaveformCapture(monotonic=lambda: 0.0)
+    cap.set_anchor(5000, 0.0)  # basis (5000 - 50) // 100 = 49
+    idxs = [cap.block_index_for_read() for _ in range(200)]
+    assert idxs == list(range(49, 49 + 200))  # strictly monotonic, +1 per read
+    assert len(set(idxs)) == len(idxs)  # each index at most once per stream epoch
+    # a seek snap re-bases but still never repeats within the new epoch segment
+    cap.set_anchor(50000, 20.0)  # deviation > 500 ms -> snap, basis 499
+    idxs2 = [cap.block_index_for_read() for _ in range(10)]
+    assert idxs2 == list(range(499, 499 + 10))
 
 
 def test_d591_listener_waveform_record_accepts_v2_object(monkeypatch):
@@ -942,28 +945,28 @@ def test_d591_listener_waveform_record_accepts_v2_object(monkeypatch):
 
 def test_anchor_interpolation_mapping_invalidate_and_seek_snap():
     cap = WaveformCapture(monotonic=lambda: 100.0)
-    # no anchor -> blocks discarded (defined state)
-    assert cap.block_index_for_read(100.1) is None
-    cap.set_anchor(1000, 100.0)
-    # interpolated position of the block middle = 1000 + (read_ts-100.0)*1000 - 50
-    assert cap.block_index_for_read(100.2) == 11  # (1000+200-50)/100 = 11.5 -> 11
-    assert cap.block_index_for_read(100.3) == 12  # (1000+300-50)/100 = 12.5 -> 12
-    assert cap.block_index_for_read(99.8) == 7  # (1000-200-50)/100 = 7.5 -> 7
+    # no anchor -> blocks discarded (defined state), frames still counted
+    assert cap.block_index_for_read() is None
+    cap.set_anchor(1000, 100.0)  # snap: basis = (1000 - 0 - 50) // 100 = 9
+    # D-607: each read advances the frame-count index by exactly 1
+    assert cap.block_index_for_read() == 9
+    assert cap.block_index_for_read() == 10
+    assert cap.block_index_for_read() == 11
     # seek: new anchor deviates > 500 ms from the extrapolated position -> snap
     cap.set_anchor(9000, 100.6)  # extrapolated would be 1000+600=1600, deviation 7400 ms
-    assert cap.block_index_for_read(100.7) == 90  # (9000+100-50)/100 = 90.5 -> 90
+    assert cap.block_index_for_read() == 89  # new basis (9000 - 50) // 100 = 89
     # dedup still prevents rewriting old indices after a seek back
-    cap.ingest_block_index([0.9, 0.9] * 50, 90, 2)
-    cap.set_anchor(1000, 100.8)
-    assert cap.block_index_for_read(100.9) == 10  # (1000+100-50)/100 = 10.5 -> 10
-    cap.ingest_block_index([0.1, 0.1] * 50, 10, 2)  # block 10
-    cap.set_anchor(5000, 101.0)  # seek forward again
-    assert cap.ingest_block_index([0.2, 0.2] * 50, 10, 2) is None  # old index -> no rewrite
+    cap.ingest_block_index([0.9, 0.9] * 50, 89, 2)
+    cap.set_anchor(1000, 100.8)  # extrapolated 9200, deviation 8200 -> snap back, basis 9
+    assert cap.block_index_for_read() == 9
+    cap.ingest_block_index([0.1, 0.1] * 50, 9, 2)  # block 9 (first write wins)
+    cap.set_anchor(5000, 101.0)  # seek forward again, basis 49
+    assert cap.ingest_block_index([0.2, 0.2] * 50, 9, 2) is None  # old index -> no rewrite
     cap.invalidate_anchor()
-    assert cap.block_index_for_read(101.1) is None  # invalidated -> discard
+    assert cap.block_index_for_read() is None  # invalidated -> discard
     # invalid position values are ignored
     cap.set_anchor("bogus", 100.0)
-    assert cap.block_index_for_read(101.0) is None
+    assert cap.block_index_for_read() is None
 
 
 def test_slow_quantized_get_state_keeps_full_block_coverage():
@@ -984,7 +987,7 @@ def test_slow_quantized_get_state_keeps_full_block_coverage():
             cap.set_anchor(pos, t_ms / 1000.0)  # heartbeat beat after its (slow) get_state
             next_beat_ms = t_ms + 500
         t_ms += 100  # one 100 ms block read completes
-        idx = cap.block_index_for_read(t_ms / 1000.0)
+        idx = cap.block_index_for_read()  # D-607: frame-count based, +1 per read
         if idx is not None:
             cap.ingest_block_index([0.5, 0.5] * 50, idx, 2)
     idxs = sorted(k for k, _ in cap.samples_since(-1))
@@ -1015,47 +1018,51 @@ def test_slow_quantized_get_state_keeps_full_block_coverage():
 
 def _d527_simulate_play(n_blocks: int, g_ms: int, warm: bool, rtt_ms: int = 50, open_ms: int = 200):
     """One uninterrupted play of n_blocks 100 ms blocks through the REAL WaveformCapture
-    anchor mapping. Beats every 500 ms; get_state takes g_ms and the position is observed
-    at call END, so the anchor (pos, ts=call end) is exact (D-507). Integer ms arithmetic.
+    frame-count mapping (D-607). Beats every 500 ms; get_state takes g_ms and the position
+    is observed at call END, so the anchor (pos, ts=call end) is exact (D-507).
     warm=True: reads from the first block (stream already open at play start);
     warm=False: reads start when the record request arrives + stream open (cold start)."""
     cap = WaveformCapture(monotonic=lambda: 0.0)
     end_ms = n_blocks * 100
-    b_ms = 0
-    while b_ms < end_ms:
-        cap.set_anchor(float(b_ms + g_ms), (b_ms + g_ms) / 1000.0)  # pos observed at call end
-        b_ms += 500
-    first_ms = 100 if warm else g_ms + rtt_ms + open_ms + 100
-    r_ms = first_ms
-    while r_ms < end_ms:
-        idx = cap.block_index_for_read(r_ms / 1000.0)
-        if idx is not None:
-            cap.ingest_block_index([0.5, 0.5] * 50, idx, 2)
-        r_ms += 100
+    t_ms = 0
+    next_beat_ms = 0
+    r_ms = 0 if warm else g_ms + rtt_ms + open_ms  # first read time
+    while t_ms < end_ms:
+        if t_ms >= next_beat_ms:
+            cap.set_anchor(float(t_ms + g_ms), (t_ms + g_ms) / 1000.0)  # pos observed at call end
+            next_beat_ms = t_ms + 500
+        if t_ms >= r_ms:
+            idx = cap.block_index_for_read()  # D-607: +1 per read from the snap basis
+            if idx is not None:
+                cap.ingest_block_index([0.5, 0.5] * 50, idx, 2)
+        t_ms += 100
     idxs = sorted(k for k, _ in cap.samples_since(-1))
     return idxs
 
 
 def test_d527_warm_capture_covers_leading_blocks_over_250_block_play():
-    # D-527 acceptance: uninterrupted play over 250 blocks with a warm capture stream ->
-    # >= 95% coverage AND first captured index 0 AND no gap inside the captured range,
-    # for slow (100..500 ms) get_state calls
+    # D-527 acceptance (D-607 frame-count mapping): uninterrupted play over 250 blocks
+    # with a warm capture stream -> >= 95% coverage, no gap inside the captured range and
+    # the first captured index at the first snap basis, for slow (100..500 ms) get_state
     for g_ms in (100, 300, 500):
         idxs = _d527_simulate_play(250, g_ms, warm=True)
         assert len(idxs) >= 0.95 * 250, f"g={g_ms}: coverage {len(idxs)}/250"
-        assert idxs[0] == 0, f"g={g_ms}: leading blocks must be captured, first={idxs[0]}"
-        assert idxs == list(range(0, idxs[-1] + 1)), f"g={g_ms}: gap inside captured indices: {idxs}"
+        assert idxs[0] == max(0, (g_ms - 50) // 100), f"g={g_ms}: first captured index must be the snap basis: {idxs[0]}"
+        assert idxs == list(range(idxs[0], idxs[-1] + 1)), f"g={g_ms}: gap inside captured indices: {idxs}"
 
 
 def test_d527_cold_start_contrast_loses_only_the_open_window():
     # Contrast that makes the acceptance test discriminate: with a COLD stream (pre-D-527
-    # behavior - stream opened at the record request) the first captured index is
-    # k = floor((g + rtt + open + 50) / 100) >= 3 and blocks 0..k-1 stay empty
+    # behavior - stream opened at the record request) the reads start g+rtt+open ms late,
+    # so exactly that many leading blocks are never read; what IS read stays gapless
     for g_ms in (100, 300, 500):
-        idxs = _d527_simulate_play(250, g_ms, warm=False)
-        k = (g_ms + 50 + 200 + 50) // 100
-        assert idxs[0] == k, f"g={g_ms}: cold start first index must be {k}: {idxs[0]}"
-        assert idxs[0] >= 3, "cold start demonstrably loses the leading blocks (pre-fix behavior)"
+        warm_idxs = _d527_simulate_play(250, g_ms, warm=True)
+        cold_idxs = _d527_simulate_play(250, g_ms, warm=False)
+        r_ms = g_ms + 50 + 200  # first cold read time
+        expected_cold = (24900 - r_ms) // 100 + 1
+        assert len(cold_idxs) == expected_cold, f"g={g_ms}: cold capture must lose exactly the open window: {len(cold_idxs)} vs {expected_cold}"
+        assert len(warm_idxs) == 250 and len(cold_idxs) < len(warm_idxs), "cold start demonstrably loses the leading blocks (pre-fix behavior)"
+        assert cold_idxs == list(range(cold_idxs[0], cold_idxs[-1] + 1)), "cold start stays gapless too (D-607)"
 
 
 async def test_d527_capture_started_at_play_start_leading_samples_sent_on_request():
@@ -1206,17 +1213,17 @@ def test_anchor_seek_snap_threshold_d507():
     # extrapolated one is a seek and snaps the mapping from the next block on; a smaller
     # deviation keeps the existing anchor (jitter must not move the mapping)
     cap = WaveformCapture(monotonic=lambda: 100.0)
-    cap.set_anchor(1000, 100.0)
-    cap.set_anchor(1200, 100.4)  # extrapolated = 1400, deviation 200 <= 500 -> keep old anchor
-    assert cap.block_index_for_read(100.5) == 14  # (1000 + 500 - 50) / 100 = 14.5 -> 14 (old anchor)
+    cap.set_anchor(1000, 100.0)  # snap: basis 9
+    cap.set_anchor(1200, 100.4)  # extrapolated = 1400, deviation 200 <= 500 -> keep old anchor/basis
+    assert cap.block_index_for_read() == 9  # D-607: old basis, +1 per read (old anchor kept)
     cap.set_anchor(2600, 100.6)  # extrapolated = 1600, deviation 1000 > 500 -> seek snap forward
-    assert cap.block_index_for_read(100.7) == 26  # (2600 + 100 - 50) / 100 = 26.5 -> 26
+    assert cap.block_index_for_read() == 25  # new basis (2600 - 50) // 100 = 25
     cap.set_anchor(500, 100.8)  # extrapolated = 2800, deviation 2300 > 500 -> seek snap back
-    assert cap.block_index_for_read(100.9) == 5  # (500 + 100 - 50) / 100 = 5.5 -> 5
+    assert cap.block_index_for_read() == 4  # new basis (500 - 50) // 100 = 4
     # dedup still prevents rewriting old indices after the seeks
-    cap.ingest_block_index([0.9, 0.9] * 50, 26, 2)
-    cap.set_anchor(3000, 101.0)  # seek forward again
-    assert cap.ingest_block_index([0.2, 0.2] * 50, 26, 2) is None
+    cap.ingest_block_index([0.9, 0.9] * 50, 25, 2)
+    cap.set_anchor(3000, 101.0)  # seek forward again, basis 29
+    assert cap.ingest_block_index([0.2, 0.2] * 50, 25, 2) is None
 
 
 def test_varying_get_state_latency_full_coverage_d507():
@@ -1237,7 +1244,7 @@ def test_varying_get_state_latency_full_coverage_d507():
             cap.set_anchor(pos, (t_ms + lat) / 1000.0)  # D-507a: timestamp AFTER get_state
             next_beat_ms = t_ms + 500
         t_ms += 100  # one 100 ms block read completes
-        idx = cap.block_index_for_read(t_ms / 1000.0)
+        idx = cap.block_index_for_read()  # D-607: frame-count based, +1 per read
         if idx is not None:
             cap.ingest_block_index([0.5, 0.5] * 50, idx, 2)
     idxs = sorted(k for k, _ in cap.samples_since(-1))
@@ -1439,20 +1446,23 @@ async def test_d525_heartbeat_measures_and_sends_get_state_ms():
 def test_d538_default_zero_latency_keeps_d501_mapping_unchanged():
     cap = WaveformCapture(monotonic=lambda: 100.0)
     assert cap.output_latency_ms() == 0.0
-    cap.set_anchor(1000, 100.0)
-    assert cap.block_index_for_read(100.2) == 11  # (1000+200-50)/100 = 11.5 -> 11
-    assert cap.block_index_for_read(100.3) == 12  # (1000+300-50)/100 = 12.5 -> 12
+    cap.set_anchor(1000, 100.0)  # snap: basis (1000 - 0 - 50) // 100 = 9
+    assert cap.block_index_for_read() == 9
+    assert cap.block_index_for_read() == 10
 
 
 def test_d538_latency_shifts_block_indices_left_by_latency():
     cap = WaveformCapture(monotonic=lambda: 100.0)
-    cap.set_anchor(1000, 100.0)
     cap.set_output_latency_ms(300.0)
     assert cap.output_latency_ms() == 300.0
-    # (1000 + 200 - 300 - 50) / 100 = 8.5 -> 8 (without latency: 11)
-    assert cap.block_index_for_read(100.2) == 8
-    # (1000 + 300 - 300 - 50) / 100 = 9.5 -> 9 (without latency: 12)
-    assert cap.block_index_for_read(100.3) == 9
+    cap.set_anchor(1000, 100.0)  # snap: basis (1000 - 300 - 50) // 100 = 6 (D-607: latency applies at the snap)
+    assert cap.block_index_for_read() == 6
+    assert cap.block_index_for_read() == 7
+    # a latency change mid-stream does NOT move the running index - it applies at the next snap
+    cap.set_output_latency_ms(0.0)
+    assert cap.block_index_for_read() == 8
+    cap.set_anchor(2600, 100.5)  # extrapolated 1500, deviation 1100 > 500 -> snap with the new latency: basis (2600-50)//100 = 25
+    assert cap.block_index_for_read() == 25
 
 
 def test_d538_set_output_latency_ms_tracks_value_and_ignores_invalid():
@@ -1470,18 +1480,16 @@ def test_d538_set_output_latency_ms_tracks_value_and_ignores_invalid():
 
 def test_d538_latency_underflow_stays_block_zero():
     cap = WaveformCapture(monotonic=lambda: 100.0)
-    cap.set_anchor(100, 100.0)
     cap.set_output_latency_ms(5000.0)
-    # (100 + 50 - 5000 - 50) is negative -> clamped to index 0
-    assert cap.block_index_for_read(100.05) == 0
+    cap.set_anchor(100, 100.0)  # basis (100 - 5000 - 50) // 100 is negative -> clamped to 0
+    assert cap.block_index_for_read() == 0
 
 
 def test_d538_initial_output_latency_injectable():
     cap = WaveformCapture(monotonic=lambda: 100.0, output_latency_ms=200.0)
     assert cap.output_latency_ms() == 200.0
-    cap.set_anchor(1000, 100.0)
-    # (1000 + 200 - 200 - 50) / 100 = 9.5 -> 9 (default 0 would give 11)
-    assert cap.block_index_for_read(100.2) == 9
+    cap.set_anchor(1000, 100.0)  # basis (1000 - 200 - 50) // 100 = 7 (default 0 would give 9)
+    assert cap.block_index_for_read() == 7
 
 
 # --- D-569: per-block feature flags in the capture + heartbeat transport ---

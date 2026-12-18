@@ -75,12 +75,8 @@ BYTES_PER_SAMPLE = 2  # s16le
 BLOCK_MS = 100  # D-484: one 100 ms block per capture step (10 blocks per second)
 BLOCK_FRAMES = SAMPLE_RATE * BLOCK_MS // 1000  # 4410 frames per block
 BLOCK_BYTES = BLOCK_FRAMES * 2 * BYTES_PER_SAMPLE  # one 100 ms stereo block = 17640 bytes
-BYTES_PER_MS = SAMPLE_RATE * 2 * BYTES_PER_SAMPLE / 1000.0  # 176.4 bytes per ms of stereo s16le
 # D-593: cap of the tail drain (blocks) before take_pending_as_prev
 TAIL_DRAIN_MAX_BLOCKS = 50
-# D-595: a read that completes faster than this came from the buffer (burst), not from
-# live audio - Windows pendant of the FIONREAD burst fix (read-duration proxy)
-BURST_READ_MAX_MS = 80.0
 
 
 def _fionread_bytes(fd) -> int:
@@ -227,6 +223,19 @@ class WaveformCapture:
         # every control.get_state(); the capture thread interpolates from it instead
         # of calling get_state() per block (which drifts on slow MPRIS chains)
         self._anchor: tuple[float, float] | None = None
+        # D-607 (ersetzt die ts-basierte Abbildung D-501/D-595): the block index is derived
+        # ONLY from the consumed sample count - _frames_consumed is increased by exactly
+        # BLOCK_FRAMES per read, and every seek snap records the anchor basis
+        # (_snap_basis = block index of the anchor position) together with the frame counter
+        # at the snap (_snap_frames). idx = _snap_basis + (_frames_consumed - _snap_frames)
+        # // BLOCK_FRAMES - 1, so the index rises by exactly 1 per read within a stream
+        # epoch - no wall clock, no FIONREAD in the index path, collisions impossible.
+        self._frames_consumed = 0
+        self._snap_basis = 0
+        self._snap_frames = 0
+        # set on every stream open: the next set_anchor re-snaps the basis against the
+        # new stream epoch (a cold-opened stream must not inherit a stale frame basis)
+        self._force_snap = False
         # D-493: target block set from the backend's missing_blocks - None means
         # "record everything" (behaviour without a list, unchanged)
         self._targets: set[int] | None = None
@@ -290,18 +299,22 @@ class WaveformCapture:
     # --- D-501: anchor interpolation (heartbeat-driven, not per block) ---
 
     def set_anchor(self, position_ms, monotonic_ts=None) -> None:
-        """D-501: set the anchor (playback position + its monotonic timestamp). The
+        """D-501/D-607: set the anchor (playback position + its monotonic timestamp). The
         heartbeat loop calls this after every control.get_state() with a position.
         A deviation from the extrapolated position of more than ANCHOR_SEEK_SNAP_MS
-        is a seek: the mapping snaps to the new anchor from the next block on (the
-        anchor is replaced; the ingest dedup still prevents rewriting old indices)."""
+        is a seek: the mapping snaps to the new anchor from the next block on. D-607:
+        on every snap the anchor basis is recomputed as the block index of the anchor
+        position minus the effective output latency (basis = (pos - latency - BLOCK_MS/2)
+        // BLOCK_MS, clamped to >= 0) and the current consumed-frame counter is recorded;
+        from the next read on the index is basis + blocks read since the snap (see
+        block_index_for_read). The ingest dedup still prevents rewriting old indices."""
         try:
             pos = float(position_ms)
         except (TypeError, ValueError):
             return
         ts = self._monotonic() if monotonic_ts is None else float(monotonic_ts)
         with self._lock:
-            if self._anchor is not None:
+            if self._anchor is not None and not self._force_snap:
                 old_pos, old_ts = self._anchor
                 extrapolated = old_pos + (ts - old_ts) * 1000.0
                 if abs(pos - extrapolated) <= ANCHOR_SEEK_SNAP_MS:
@@ -309,6 +322,10 @@ class WaveformCapture:
                     # jitter (e.g. quantized positions, varying get_state latency) must
                     # not move the block mapping; only a real seek snaps it
                     return
+            basis = max(0, int((pos - self._output_latency_ms - BLOCK_MS * 0.5) // BLOCK_MS))
+            self._snap_basis = basis
+            self._snap_frames = self._frames_consumed
+            self._force_snap = False
             self._anchor = (pos, ts)
 
     def invalidate_anchor(self) -> None:
@@ -335,27 +352,25 @@ class WaveformCapture:
         with self._lock:
             return self._output_latency_ms
 
-    def block_index_for_ts(self, ts: float) -> int | None:
-        """D-501/D-538/D-595: block index of one capture read whose (possibly corrected)
-        timestamp is `ts`. The interpolated position of the block middle is
-        anchor_pos + (ts - anchor_ts) * 1000 - output_latency_ms - BLOCK_MS/2 (D-538:
-        the loopback signal lags the player clock by the output latency, so it is
-        subtracted BEFORE the index is formed); without a valid anchor the block is
-        discarded (None)."""
+    def block_index_for_read(self) -> int | None:
+        """D-607 (ersetzt D-501/D-538/D-595 block_index_for_ts): block index of the
+        capture read that JUST completed. The index comes ONLY from the consumed sample
+        count: the frame counter is increased by exactly BLOCK_FRAMES per read and the
+        index is _snap_basis + (_frames_consumed - _snap_frames) // BLOCK_FRAMES - 1.
+        Within one stream epoch the index therefore rises by exactly 1 per read and each
+        index is used at most once - no wall clock and no FIONREAD backlog enter the
+        index path, so burst reads after a stall can no longer collapse onto the live
+        index (the D-595 symptom is removed by construction). Without a valid anchor
+        the block is discarded (None) and the frames are still counted, so a later snap
+        stays consistent. The effective output latency is applied via the anchor basis
+        at every snap (set_anchor), not per read."""
         with self._lock:
-            anchor = self._anchor
-            latency_ms = self._output_latency_ms
-        if anchor is None:
-            return None
-        pos, anchor_ts = anchor
-        interp_ms = pos + (float(ts) - anchor_ts) * 1000.0 - latency_ms - BLOCK_MS * 0.5
-        return max(0, int(interp_ms // BLOCK_MS))
-
-    def block_index_for_read(self, read_ts: float) -> int | None:
-        """D-501/D-538: block index of one capture read at monotonic time `read_ts`
-        (taken when the block read completed) - unchanged, delegates to
-        block_index_for_ts (D-595 adds the burst-corrected variant)."""
-        return self.block_index_for_ts(read_ts)
+            if self._anchor is None:
+                self._frames_consumed += BLOCK_FRAMES
+                return None
+            self._frames_consumed += BLOCK_FRAMES
+            idx = self._snap_basis + (self._frames_consumed - self._snap_frames) // BLOCK_FRAMES - 1
+            return max(0, idx)
 
     # --- state driven by the heartbeat loop ---
 
@@ -467,10 +482,9 @@ class WaveformCapture:
                     data, _overflowed = stream.read(frames=BLOCK_FRAMES)
                 except Exception:
                     break  # stream ended mid-drain -> keep what was read
-                read_ts = self._monotonic()
                 samples = np.asarray(data, dtype=np.float64).reshape(-1)
                 channels = getattr(stream, "channels", 2)
-                idx = self.block_index_for_read(read_ts)
+                idx = self.block_index_for_read()  # D-607: frame-count based, shared with the read loop
                 if idx is not None:
                     self.ingest_block_index(samples, idx, channels)
                     drained += 1
@@ -619,6 +633,13 @@ class WaveformCapture:
         self.loopback_available = True
         logger.info("waveform loopback capture started (sample_rate=%s)", self._sample_rate)
         self._stream = stream  # D-593: exposed for the tail drain
+        with self._lock:
+            # D-607: a fresh stream epoch restarts the consumed-frame counter; the next
+            # set_anchor re-snaps the anchor basis against the new stream (_force_snap),
+            # so a cold-opened stream does not inherit a stale frame basis
+            self._frames_consumed = 0
+            self._snap_frames = 0
+            self._force_snap = True
         try:
             with stream:
                 while not self._stop.is_set():
@@ -627,41 +648,18 @@ class WaveformCapture:
                         # `playing`, not `requested` - see the warm-capture note above)
                         self._stop.wait(0.25)
                         continue
-                    # D-595: burst detection BEFORE the read - Linux via FIONREAD (queued
-                    # pipe bytes), Windows via the measured read duration below
-                    queued_fn = getattr(stream, "queued_bytes", None)
-                    queued_ms = 0.0
-                    if callable(queued_fn):
-                        try:
-                            queued_ms = max(0, int(queued_fn())) / BYTES_PER_MS
-                        except Exception:
-                            queued_ms = 0.0
-                    t0 = self._monotonic()
                     with self._stream_lock:  # D-593: the tail drain never interleaves with a read
                         data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)
-                    read_ts = self._monotonic()  # block read completed now
-                    read_dur_ms = (read_ts - t0) * 1000.0
-                    if queued_ms > 0.0:
-                        # D-595 Linux: queued pipe data means the block being read is
-                        # older than the read completion - block_ts = read_ts - queued_ms/1000
-                        # (monotonic seconds; a burst after a stall lands on the right
-                        # indices instead of collapsing onto the live index)
-                        block_ts = read_ts - queued_ms / 1000.0
-                    elif read_dur_ms < BURST_READ_MAX_MS:
-                        # D-595 Windows pendant: a read faster than ~80 ms returned from the
-                        # buffer (burst) - the block is (BLOCK_MS - read_dur_ms) ms older
-                        block_ts = read_ts - (BLOCK_MS - read_dur_ms) / 1000.0
-                    else:
-                        block_ts = read_ts
                     # both paths (Windows sounddevice ndarray, Linux pipe ndarray) yield a
                     # 1-D float64 ndarray directly - no list round-trip anymore
                     samples = np.asarray(data, dtype=np.float64).reshape(-1)
                     channels = getattr(stream, "channels", 2)
-                    # D-501: the capture thread NEVER calls control.get_state() per
+                    # D-501/D-607: the capture thread NEVER calls control.get_state() per
                     # block (on Linux that is a chain of up to five subprocess spawns
                     # and drifts against the 100 ms block grid, losing ~50% of blocks) -
-                    # the block index comes from the heartbeat-set anchor instead
-                    idx = self.block_index_for_ts(block_ts)  # D-595: burst-corrected timestamp
+                    # the block index comes from the consumed frame count plus the
+                    # heartbeat-set anchor basis (no wall clock, no FIONREAD in the path)
+                    idx = self.block_index_for_read()
                     if idx is not None:
                         self.ingest_block_index(samples, idx, channels)
                     # else: no valid anchor -> block discarded (defined state)
