@@ -16,7 +16,11 @@
 // WAVEFORM_SVG_NODE_BUDGET, one path per channel half above) use the same layout.
 // Newly appearing bars grow in via the waveform-bar-in keyframe, unchanged bars do not
 // re-animate (stable keys), and the height/y transition smooths growing bars between
-// status polls.
+// status polls. In live mode the rect key additionally carries a content hash of the
+// bar value, so a corrected block re-animates exactly that bar (short waveform-bar-in)
+// while the rest of the wave stays stable; live values are absolutely scaled (not
+// max-normalized per poll), so appended blocks never rescale existing bars and the
+// whole wave no longer re-animates on every live update.
 //
 // D-575: optional coverage circle (bottom right, same look as in the song detail dialog):
 // coverage = 0..99 shows the number, done (100% or completed recording) shows a check
@@ -491,8 +495,14 @@ function WaveformBars({
           const hr = Math.max(0.5, (v[1] * 50) / 255);
           const fill = colFill(col.x); // D-574: per-block tint (color-mix or gradient) or neutral currentColor
           const tooltip = colTint.get(col.x)?.tooltip ?? null;
+          // the key carries a content hash of the bar value: a corrected block remounts
+          // and runs the short waveform-bar-in keyframe on exactly that bar (quick
+          // size animation, not the whole wave); unchanged bars keep their key and
+          // never re-animate - live values are absolutely scaled, so appended blocks
+          // never change existing bar values
+          const vKey = segmentDHash(`${v[0]}:${v[1]}`);
           return (
-            <g key={col.x} style={tooltip ? { pointerEvents: "auto" } : undefined}>
+            <g key={`${col.x}-${vKey}`} style={tooltip ? { pointerEvents: "auto" } : undefined}>
               {/* D-574: hover tooltip lists the flags of this block; only flagged bars get pointer events */}
               {tooltip ? <title>{tooltip}</title> : null}
               {/* D-526: bar spans [col.x, col.x + col.width) in device pixels;

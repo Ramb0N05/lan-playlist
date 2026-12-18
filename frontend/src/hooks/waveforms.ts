@@ -53,6 +53,23 @@ export function normalizeWaveValues(values: RawWaveValue[]): (WavePair | null)[]
   return values.map((_, i) => (l[i] === null ? null : [l[i] as number, r[i] as number]));
 }
 
+// Live recording growth uses ABSOLUTE scaling (raw loopback RMS 0..1 clamped -> 0..255)
+// instead of the per-poll max normalization: appending new blocks then never rescales
+// existing bars, so an unchanged block keeps an identical rendered value and never
+// re-animates - only genuinely new or corrected blocks change (and re-animate via
+// the per-bar key in WaveformDisplay). Without this, every new channel maximum during
+// recording rescaled the whole wave and the full length re-animated on every poll.
+// Stored/complete waves keep the max normalization of D-473.
+export function normalizeWaveValuesLive(values: RawWaveValue[]): (WavePair | null)[] {
+  const to255 = (v: number | null): number => Math.round(Math.max(0, Math.min(1, v ?? 0)) * 255);
+  return values.map((v) => {
+    if (v === null) return null;
+    const l = Array.isArray(v) ? v[0] : v;
+    const r = Array.isArray(v) ? v[1] : v;
+    return [to255(l), to255(r)];
+  });
+}
+
 export interface CardWaveform {
   values: (WavePair | null)[] | null; // sparse 100 ms blocks (daemon) / 300 api buckets; null = no data (renders nothing, D-485)
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) in daemon mode (fixed bar positions); undefined in api mode (grid = 300 buckets)
@@ -94,7 +111,7 @@ export function cardWaveform(
       const idxs = keys.map(Number).sort((a, b) => a - b);
       const sparse: RawWaveValue[] = new Array(idxs[idxs.length - 1] + 1).fill(null);
       for (const k of idxs) sparse[k] = (live as Record<string, RawWaveValue>)[String(k)];
-      return { values: normalizeWaveValues(sparse), totalBlocks, flags };
+      return { values: normalizeWaveValuesLive(sparse), totalBlocks, flags };
     }
     // complete/partial recordings come via the batched waveforms endpoint (100 ms stereo blocks)
     const rec = waveforms?.[trackId];
