@@ -7,7 +7,8 @@ Search order:
   4. environment variables (DAEMON_APP_URL, DAEMON_DEVICE_TOKEN, ...)
 
 TOML keys: app_url, device_token, spotify_executable_path, restart_on_exit,
-listener_port, heartbeat_interval_sec, waveform_latency_compensation_ms.
+listener_port, heartbeat_interval_sec, waveform_latency_compensation_ms,
+alsa_ring_buffer_latency_factor (D-596, optional, 0.05..1.0).
 """
 
 from __future__ import annotations
@@ -30,6 +31,11 @@ MAX_HEARTBEAT_INTERVAL_SEC = 30.0
 DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS = 0.0
 MIN_WAVEFORM_LATENCY_COMPENSATION_MS = 0.0
 MAX_WAVEFORM_LATENCY_COMPENSATION_MS = 5000.0
+
+# D-596: optional override of the alsa-ring-buffer latency damping factor on Linux
+# (0.05..1.0; default None -> measured value from the state file, else 0.5 calibrated).
+# Env DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR; devices/linux.py reads it directly.
+DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR = None
 
 DEFAULT_CONFIG_PATHS = [
     Path("lan-playlist-daemon.toml"),
@@ -64,6 +70,7 @@ class DaemonConfig:
     listener_port: int
     heartbeat_interval_sec: float = DEFAULT_HEARTBEAT_INTERVAL_SEC  # NFR-006
     waveform_latency_compensation_ms: float = DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS  # D-538
+    alsa_ring_buffer_latency_factor: float | None = DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR  # D-596
 
     @classmethod
     def from_env(cls) -> "DaemonConfig":
@@ -109,6 +116,16 @@ class DaemonConfig:
             MAX_WAVEFORM_LATENCY_COMPENSATION_MS,
             max(MIN_WAVEFORM_LATENCY_COMPENSATION_MS, waveform_latency_compensation_ms),
         )
+        # D-596: optional alsa-ring-buffer damping factor override (0.05..1.0); None ->
+        # the devices/linux.py provider resolves measured-cache -> calibrated default.
+        # A TOML/env value is propagated to the env var so the provider picks it up.
+        raw_factor = get("alsa_ring_buffer_latency_factor", "DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", None)
+        alsa_factor: float | None = None
+        if raw_factor is not None and str(raw_factor) != "":
+            try:
+                alsa_factor = min(1.0, max(0.05, float(raw_factor)))
+            except (TypeError, ValueError):
+                alsa_factor = None
         return cls(
             app_url=str(app_url).rstrip("/"),
             device_token=str(device_token),
@@ -117,4 +134,5 @@ class DaemonConfig:
             listener_port=int(get("listener_port", "DAEMON_LISTENER_PORT", 9753)),
             heartbeat_interval_sec=heartbeat_interval_sec,
             waveform_latency_compensation_ms=waveform_latency_compensation_ms,
+            alsa_ring_buffer_latency_factor=alsa_factor,
         )

@@ -3237,13 +3237,79 @@ def test_linux_default_output_latency_pulseaudio_latency_field_wins(monkeypatch)
     assert info["source"] == "pactl-latency"  # precedence over node.max-latency
 
 
-def test_linux_default_output_latency_alsa_ringbuffer_fallback(monkeypatch):
+def test_linux_default_output_latency_alsa_ringbuffer_fallback(monkeypatch, tmp_path):
     from daemon.devices import linux as devices
 
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))  # isolate the D-596 state file
+    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
     _patch_pactl_sinks(monkeypatch, devices, PACTL_SINKS_RINGBUFFER_ONLY, "alsa_output.usb-Generic-00.analog-stereo")
     info = devices.default_output_latency()
-    assert info["estimate_ms"] == pytest.approx(512 * 64 / 48000 * 1000)  # 682.67 ms
+    # D-596: damped by the calibrated factor 0.5 (raw 682.67 ms -> 341.33 ms)
+    assert info["estimate_ms"] == pytest.approx(512 * 64 / 48000 * 1000 * 0.5)
     assert info["source"] == "alsa-ring-buffer"
+    assert info["details"]["raw_ms"] == pytest.approx(512 * 64 / 48000 * 1000)
+    assert info["details"]["factor"] == pytest.approx(0.5)
+
+
+# --- D-596: alsa-ring-buffer damping factor (calibrated, cached in the state file) ---
+
+
+def test_d596_alsa_factor_env_override_and_cache(tmp_path, monkeypatch):
+    from daemon.devices import linux as devices
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", "0.25")
+    assert devices._alsa_factor() == pytest.approx(0.25)
+    # env wins over cache
+    devices.save_cached_alsa_factor(0.9, "test")
+    assert devices._alsa_factor() == pytest.approx(0.25)
+    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR")
+    assert devices._alsa_factor() == pytest.approx(0.9)  # cached value from the state file
+    # clamped on load
+    devices.save_cached_alsa_factor(99.0, "test")
+    assert devices._alsa_factor() == 1.0
+    (tmp_path / "lan-playlist-daemon" / "latency_state.json").write_text("{broken")
+    assert devices._alsa_factor() == pytest.approx(0.5)  # unreadable cache -> calibrated default
+
+
+def test_d596_factor_measured_once_against_pactl_latency_transient(tmp_path, monkeypatch, caplog):
+    from daemon.devices import linux as devices
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
+    # PulseAudio sink WITH ring-buffer properties (rate 44100 Hz): pactl latency
+    # 123456 usec = 123.456 ms, ring raw = 512*64/44100*1000 = 742.04 ms
+    # -> measured factor = 123.456/742.04 ~ 0.1664
+    sinks = PACTL_SINKS_PULSEAUDIO.replace(
+        '\t\tnode.max-latency = "16384/48000"',
+        '\t\tnode.max-latency = "16384/48000"\n\t\tapi.alsa.period-size = "512"\n\t\tapi.alsa.period-num = "64"',
+    )
+    _patch_pactl_sinks(monkeypatch, devices, sinks, "alsa_output.pci-0000_00_1b.0.analog-stereo")
+    with caplog.at_level(logging.INFO, logger="daemon.devices.linux"):
+        info = devices.default_output_latency()
+    assert info["source"] == "pactl-latency"  # source (a) still wins for the estimate
+    expected = 123.456 / (512 * 64 / 44100 * 1000)
+    assert devices.load_cached_alsa_factor() == pytest.approx(expected, rel=1e-3)
+    assert any("factor measured" in r.message for r in caplog.records)
+    # second call: cache present -> no re-measurement
+    caplog.clear()
+    devices.default_output_latency()
+    assert not any("factor measured" in r.message for r in caplog.records)
+
+
+def test_d596_config_alsa_factor_toml_and_env(monkeypatch, tmp_path):
+    _d538_env(monkeypatch)
+    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
+    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor is None
+    monkeypatch.setenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", "0.33")
+    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor == pytest.approx(0.33)
+    monkeypatch.setenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", "abc")
+    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor is None  # non-numeric -> None
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('app_url = "http://app.test"\ndevice_token = "t"\nalsa_ring_buffer_latency_factor = 0.42\n')
+    monkeypatch.setenv("DAEMON_CONFIG", str(cfg_file))
+    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
+    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor == pytest.approx(0.42)
 
 
 def test_linux_default_output_latency_empty_block_is_zero_none_source(monkeypatch):

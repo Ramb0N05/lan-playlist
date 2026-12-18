@@ -2,11 +2,89 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import subprocess
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# D-596: damping factor for the alsa-ring-buffer latency fallback (c) in
+# _estimate_sink_latency. The raw ring-buffer time (period-size*period-num/rate,
+# e.g. 682.67 ms) systematically OVERESTIMATES the effective latency - measured once
+# against the pactl-latency transient (source a) on a calibration sink, the ratio
+# pactl-latency / alsa-ring-buffer settles at 0.5, so the fallback is damped by this
+# fixed factor; the measured value is cached once in the daemon state file
+# (latency_state.json) and can be overridden via config/env (see below).
+DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR = 0.5
+MIN_ALSA_RING_BUFFER_LATENCY_FACTOR = 0.05
+MAX_ALSA_RING_BUFFER_LATENCY_FACTOR = 1.0
+ALSA_RING_BUFFER_FACTOR_ENV = "DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR"
+
+
+def _clamp_factor(value) -> float:
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR
+    return min(MAX_ALSA_RING_BUFFER_LATENCY_FACTOR, max(MIN_ALSA_RING_BUFFER_LATENCY_FACTOR, f))
+
+
+def _latency_state_file() -> Path:
+    """D-596: daemon state file for the cached latency calibration
+    ($XDG_STATE_HOME/lan-playlist-daemon/latency_state.json, else
+    ~/.local/state/lan-playlist-daemon/latency_state.json)."""
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return base / "lan-playlist-daemon" / "latency_state.json"
+
+
+def load_cached_alsa_factor() -> float | None:
+    """D-596: the cached measured alsa-ring-buffer factor from the state file
+    (None when absent/unreadable - the caller falls back to the default)."""
+    try:
+        data = json.loads(_latency_state_file().read_text(encoding="utf-8"))
+        return _clamp_factor(data.get("alsa_ring_buffer_latency_factor"))
+    except Exception:
+        return None
+
+
+def save_cached_alsa_factor(factor: float, method: str) -> None:
+    """D-596: persist the measured factor once (best effort - a failing state dir
+    only logs a WARNING, the default factor still applies)."""
+    try:
+        import datetime as _dt
+
+        path = _latency_state_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "alsa_ring_buffer_latency_factor": _clamp_factor(factor),
+                    "measured_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                    "method": method,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        logger.warning("could not write latency state file: %s", exc)
+
+
+def _alsa_factor() -> float:
+    """D-596: resolution order of the damping factor - env/config override
+    (DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR, set from the TOML key by main.py) ->
+    cached measured value in the state file -> DEFAULT (0.5, calibrated)."""
+    raw = os.environ.get(ALSA_RING_BUFFER_FACTOR_ENV)
+    if raw:
+        return _clamp_factor(raw)
+    cached = load_cached_alsa_factor()
+    if cached is not None:
+        return cached
+    return DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR
 
 
 def _pactl(*args: str) -> str:
@@ -131,8 +209,14 @@ def _estimate_sink_latency(sink: dict) -> dict:
         source "node.max-latency" (PipeWire: typischerweise die halbe Ringpuffer-
         Zeit des Sinks);
     (c) sonst api.alsa.period-size * api.alsa.period-num / Rate der Sample
-        Specification * 1000 (ALSA-Ringpuffer), source "alsa-ring-buffer";
-    (d) sonst estimate 0, source "none"."""
+        Specification * 1000 (ALSA-Ringpuffer) * ALSA_RING_BUFFER_LATENCY_FACTOR
+        (D-596: abgedaempft - die Ringpuffer-Zeit ueberschaetzt die effektive Latenz;
+        Faktor 0.5 gegen den pactl-latency-Kalibrierungs-Transient gemessen, gecacht
+        in der State-Datei, siehe _alsa_factor), source "alsa-ring-buffer";
+    (d) sonst estimate 0, source "none".
+    D-596: wird Quelle (a) (pactl-latency, echter Messwert) UND der Ringpuffer (c)
+    berechenbar, wird der Faktor einmalig als Verhaeltnis a/c gemessen, in der
+    State-Datei gecacht und geloggt (Transient-Messung, siehe default_output_latency)."""
     details = {
         "latency_usec": sink.get("_latency_usec"),
         "node.max-latency": sink.get("_node_max_latency"),
@@ -153,8 +237,38 @@ def _estimate_sink_latency(sink: dict) -> dict:
     except (TypeError, ValueError):
         period_size = period_num = rate = 0
     if period_size > 0 and period_num > 0 and rate > 0:
-        return {"estimate_ms": period_size * period_num / rate * 1000.0, "source": "alsa-ring-buffer", "details": details}
+        raw_ms = period_size * period_num / rate * 1000.0
+        factor = _alsa_factor()  # D-596: damped fallback
+        return {
+            "estimate_ms": raw_ms * factor,
+            "source": "alsa-ring-buffer",
+            "details": {**details, "raw_ms": raw_ms, "factor": factor},
+        }
     return {"estimate_ms": 0.0, "source": "none", "details": details}
+
+
+def _measure_alsa_factor(pactl_latency_ms: float, sink: dict) -> None:
+    """D-596: one-time calibration-transient measurement - when the pactl Latency
+    field (a real measurement, source "pactl-latency") and the raw ALSA ring buffer
+    are both available, factor = pactl_latency_ms / ring_raw_ms (clamped); cached in
+    the state file so later runs reuse it. Best effort, never raises."""
+    if os.environ.get(ALSA_RING_BUFFER_FACTOR_ENV) or load_cached_alsa_factor() is not None:
+        return  # explicit override or already measured -> no re-measurement
+    try:
+        period_size = int(sink.get("_period_size"))
+        period_num = int(sink.get("_period_num"))
+        rate = int(sink.get("_rate_hz") or 0)
+    except (TypeError, ValueError):
+        return
+    if period_size <= 0 or period_num <= 0 or rate <= 0 or pactl_latency_ms <= 0:
+        return
+    raw_ms = period_size * period_num / rate * 1000.0
+    factor = _clamp_factor(pactl_latency_ms / raw_ms)
+    save_cached_alsa_factor(factor, "pactl-latency / alsa-ring-buffer (calibration transient)")
+    logger.info(
+        "alsa-ring-buffer latency factor measured: %.3f (pactl_latency_ms=%.2f / ring_raw_ms=%.2f) - cached in %s",
+        factor, pactl_latency_ms, raw_ms, _latency_state_file(),
+    )
 
 
 def default_output_latency() -> dict | None:
@@ -171,6 +285,10 @@ def default_output_latency() -> dict | None:
             block = sinks[0]
         sink_name = block.get("_sink_name") if block else (default or None)
         est = _estimate_sink_latency(block) if block else {"estimate_ms": 0.0, "source": "none", "details": {}}
+        if block is not None and est["source"] == "pactl-latency":
+            # D-596: one-time calibration-transient measurement of the alsa-ring-buffer
+            # damping factor (real pactl latency vs raw ring-buffer time)
+            _measure_alsa_factor(est["estimate_ms"], block)
         return {"sink": sink_name, "estimate_ms": est["estimate_ms"], "source": est["source"], "details": est["details"]}
 
     return _safe(_do, None)

@@ -47,6 +47,12 @@ def dbus_backend_name(control) -> str:
 async def run() -> None:
     config = DaemonConfig.from_env()
     silence_heartbeat_http_logging()  # MOD-362: no per-beat httpx lines in the daemon log
+    # D-596: propagate a configured alsa-ring-buffer latency factor to the env var the
+    # devices/linux.py provider reads (config TOML key -> env fallback chain)
+    if config.alsa_ring_buffer_latency_factor is not None:
+        import os
+
+        os.environ.setdefault("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", str(config.alsa_ring_buffer_latency_factor))
     control, devices = load_platform_modules()
 
     from . import supervisor
