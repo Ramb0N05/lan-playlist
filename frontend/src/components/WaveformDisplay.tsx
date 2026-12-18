@@ -66,6 +66,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   bpmTestId,
   energyTestId,
   featureFlags,
+  featuresVisible = true, // D-603: false hides ONLY the feature-group icon overlay (per-block tints/tooltips stay)
   coverage,
   coverageDone = false,
   coveragePulsing = false,
@@ -87,6 +88,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   bpmTestId: string;
   energyTestId: string; // D-549
   featureFlags?: Record<string, string[]> | null; // D-572: per-block song-feature flags (null = no flag data)
+  featuresVisible?: boolean; // D-603: false -> the feature-group icon overlay scales to 0 (per-block tints/tooltips stay visible)
   coverage?: number; // D-575: coverage in percent 0..100 (undefined -> no circle)
   coverageDone?: boolean; // D-575: 100% or completed -> check mark, emerald, no pulse
   coveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
@@ -244,8 +246,15 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           stretches; rendered after the bars (same z-0, later in DOM -> above bars, below
           the z-10 badges), in BOTH render paths (rects and path), pointer-events-none.
           Same testids as before: {testId}-flag-<winner> */}
+      {/* D-603: the overlay stays mounted while hidden so the scale transition runs;
+          featuresVisible=false scales it to 0 (150 ms ease-in-out) - only the group
+          icons hide, the per-block tints/tooltips of the bars stay untouched */}
       {hasValues && iconGeos.length > 0 && size.cssWidth > 0 && size.cssHeight > 0 && (
-        <span aria-hidden="true" className="pointer-events-none absolute inset-0 z-0">
+        <span
+          aria-hidden="true"
+          data-testid={`${testId}-feature-overlay`}
+          className={`pointer-events-none absolute inset-0 z-0 origin-center transition-transform duration-150 ease-in-out ${featuresVisible ? "scale-100" : "scale-0"}`}
+        >
           <svg viewBox={`0 0 ${size.cssWidth} ${size.cssHeight}`} preserveAspectRatio="none" className="h-full w-full">
             {iconGeos.map((geo) => (
               <FeatureIcon

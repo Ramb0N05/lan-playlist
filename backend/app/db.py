@@ -68,6 +68,9 @@ def _migrate(engine) -> None:
         # D-452: per-user theme (light|dark|black), default dark
         if "theme" not in cols:
             conn.execute(text("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'dark'"))
+        # D-603: per-user feature-icon visibility on the queue/my-songs cards, default on
+        if "features_visible" not in cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN features_visible INTEGER NOT NULL DEFAULT 1"))
         acc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(spotify_accounts)"))]
         for col in ("spotify_user_id", "spotify_display_name", "spotify_email"):
             if col not in acc_cols:

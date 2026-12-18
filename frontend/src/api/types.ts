@@ -103,6 +103,7 @@ export interface Me {
   role: string;
   role_display_name?: string;
   theme?: string; // D-452: light|dark|black, default dark
+  features_visible?: boolean; // D-603: feature-group icons on queue/my-songs cards, default true
   permissions: Record<string, boolean>; // T2: effective permission matrix from the backend
 }
 

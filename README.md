@@ -267,7 +267,7 @@ The daemon's key/BPM analysis (`daemon/daemon/analysis.py`) is calibrated offlin
 - Extended Ballroom: Marchand, U. and Peeters, G., "The Extended Ballroom Dataset", ISMIR 2016 Late-Breaking Session (4180 30 s previews, 13 dance styles, annotated tempo); Knees, P. et al. (2015), ISMIR, 364-370 (Ballroom tempo annotations)
 - Key-profile templates: Krumhansl & Kessler (1982) and Temperley, Kostka & Payne (1999); Faraldo (2017) for the EDM key-dataset methodology
 
-The four song-feature flags (zaag, triplet_kick, reverse_bass, metal_wall, D-569/D-586..D-589) were calibrated on the own archive; the final full-corpus run incl. a held-out validation split, per-flag P/R/F1 and the BPM/key Soll/Ist table are documented in `calibration_report.md` (section D-590).
+The four song-feature flags (zaag, triplet_kick, reverse_bass, metal_wall, D-569/D-586..D-589) were calibrated on the own archive; the final full-corpus run incl. a held-out validation split, per-flag P/R/F1 and the BPM/key Soll/Ist table are documented in `calibration_report.md` (section D-590). On the queue and "Meine Songs" pages a per-user toggle next to the list heading (D-603, persisted server-side via `PUT /api/me/features-visible`) shows or hides the feature-group icons on the cards; the per-block flag tints and tooltips always stay visible.
 
 ## License
 

@@ -100,6 +100,7 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         "role": user.role,
         "role_display_name": role.display_name if role else user.role,
         "theme": user.theme or "dark",  # D-452
+        "features_visible": bool(user.features_visible if user.features_visible is not None else 1),  # D-603
         "permissions": permissions,
     }
 

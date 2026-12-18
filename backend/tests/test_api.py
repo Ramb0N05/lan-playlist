@@ -647,6 +647,28 @@ def test_theme_requires_login(client, seeded):
     assert client.put("/api/me/theme", json={"theme": "dark"}).status_code == 401
 
 
+# --- D-603: per-user feature-icon visibility (persisted like the theme) ---
+
+
+def test_features_visible_endpoint_and_me(client, seeded):
+    _login(client, "bob", "bob-password-123")
+    # default is visible
+    assert client.get("/api/auth/me").json()["features_visible"] is True
+    r = client.put("/api/me/features-visible", json={"features_visible": False})
+    assert r.status_code == 200 and r.json()["features_visible"] is False
+    assert client.get("/api/auth/me").json()["features_visible"] is False
+    r = client.put("/api/me/features-visible", json={"features_visible": True})
+    assert r.status_code == 200 and client.get("/api/auth/me").json()["features_visible"] is True
+    # invalid values are a 422 and leave the stored value unchanged
+    r = client.put("/api/me/features-visible", json={"features_visible": "yes"})
+    assert r.status_code == 422
+    assert client.get("/api/auth/me").json()["features_visible"] is True
+
+
+def test_features_visible_requires_login(client, seeded):
+    assert client.put("/api/me/features-visible", json={"features_visible": False}).status_code == 401
+
+
 # --- D-536: complete flag per track (coverage == 1.0, daemon mode only) ---
 
 

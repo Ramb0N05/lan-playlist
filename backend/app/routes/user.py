@@ -106,6 +106,18 @@ def update_theme(payload: dict, user: User = Depends(require_any_user), db: Sess
     return {"theme": user.theme}
 
 
+@router.put("/features-visible")
+def update_features_visible(payload: dict, user: User = Depends(require_any_user), db: Session = Depends(get_db)):
+    """D-603: user toggles the feature-group icons on the queue/my-songs cards; persisted
+    per user (analog to the theme, D-452), so the state survives across devices."""
+    value = payload.get("features_visible")
+    if not isinstance(value, bool):
+        raise HTTPException(422, {"error": {"code": "bad_value", "message": "features_visible muss true oder false sein"}})
+    user.features_visible = 1 if value else 0
+    db.commit()
+    return {"features_visible": value}
+
+
 @router.get("/songs")
 def my_songs(user: User = Depends(require_any_user), db: Session = Depends(get_db)):
     event = _active_event(db)

@@ -5272,6 +5272,72 @@ def main() -> int:
 
             check("d574-per-block-tint-gradient-tooltip", c_d574_per_block_tint_gradient_tooltip)
 
+            def c_d603_feature_toggle_queue_and_my_songs():
+                # D-603: the toggle sits right of the "Warteschlange" heading; clicking it
+                # scales the feature-icon overlay to 0 while the per-block tints stay;
+                # the state persists per user via PUT /api/me/features-visible
+                flags_t2 = {str(i): ["zaag"] for i in range(100, 200)}
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000, flags=flags_t2)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    _settle(0.25)
+                has("queue-item-2-waveform")
+                _settle(0.8)
+                btn = has("toggle-features-queue")
+                assert "bg-emerald-600" in (btn.get_attribute("class") or ""), "D-603: default visible -> emerald toggle"
+                assert btn.get_attribute("title") == "Feature-Icons ausblenden"
+                assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-flag-zaag']"), "D-603: icons rendered by default"
+                cls_before = driver.execute_script(
+                    "return (document.querySelector(\"[data-testid='queue-item-2-waveform-feature-overlay']\")||{}).className || '';"
+                )
+                assert "scale-100" in cls_before, f"D-603: overlay scale-100 by default: {cls_before!r}"
+                btn.click()
+                _settle(0.6)
+                btn = has("toggle-features-queue")
+                assert "bg-emerald-600" not in (btn.get_attribute("class") or ""), "D-603: hidden -> neutral toggle"
+                assert btn.get_attribute("title") == "Feature-Icons anzeigen"
+                cls_after = driver.execute_script(
+                    "return (document.querySelector(\"[data-testid='queue-item-2-waveform-feature-overlay']\")||{}).className || '';"
+                )
+                assert "scale-0" in cls_after, f"D-603: overlay scales to 0 after toggle: {cls_after!r}"
+                # icons stay in the DOM (animated hide) and the per-block tints stay
+                assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-flag-zaag']"), "D-603: icons stay mounted while hidden"
+                info = driver.execute_script(
+                    "const bars = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                    "const els = [...bars.querySelectorAll('path.waveform-bar, rect.waveform-bar')];"
+                    "return { mixZaag: els.filter(e => (e.getAttribute('fill') || '').includes('#ef4444')).length };"
+                )
+                assert info["mixZaag"] > 0, "D-603: per-block tints remain while icons are hidden"
+                # persisted per user: reload keeps the hidden state (logged in as admin)
+                driver.get(daemon_url)
+                has("nav-logo")
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='toggle-features-queue']"):
+                    _settle(0.25)
+                _settle(1)
+                btn = has("toggle-features-queue")
+                assert "bg-emerald-600" not in (btn.get_attribute("class") or ""), "D-603: hidden state persists after reload (server-side per user)"
+                # toggle back on, then check "Meine Songs"
+                btn.click()
+                _settle(0.6)
+                has("nav-user").click()
+                _settle(1)
+                my_btn = has("toggle-features-my-songs")
+                assert "bg-emerald-600" in (my_btn.get_attribute("class") or ""), "D-603: my-songs toggle reflects the shared per-user state"
+                my_btn.click()
+                _settle(0.6)
+                assert "bg-emerald-600" not in (has("toggle-features-my-songs").get_attribute("class") or ""), "D-603: my-songs toggle hides too"
+                has("toggle-features-my-songs").click()  # restore visible for later checks
+                _settle(0.6)
+                # restore the seeded recording flags
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+
+            check("d603-feature-toggle-queue-my-songs", c_d603_feature_toggle_queue_and_my_songs)
+
             def _force_t1_session():
                 # D-544: re-open the t1 recording session so waveform_record_mode is read
                 # from the CURRENT row state deterministically - report a different song

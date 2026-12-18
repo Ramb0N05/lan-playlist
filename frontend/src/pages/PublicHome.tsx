@@ -11,7 +11,8 @@ import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
 import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
 import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialog";
 import { SquareCover } from "../components/SquareCover";
-import { Button, Card, formatDuration } from "../components/ui";
+import { Button, Card, IconBtn, formatDuration } from "../components/ui";
+import { useFeaturesVisible } from "../hooks/featuresVisible";
 import { copyText } from "../lib/clipboard";
 import { cardCoverage } from "../lib/coverage";
 import { resetModeLabel } from "../lib/resetModes";
@@ -68,6 +69,8 @@ function StatusSongLine({
 
 export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => void; isLoggedIn?: boolean }) {
   const queryClient = useQueryClient();
+  // D-603: per-user feature-icon visibility for the queue cards (persisted via /api/me)
+  const { featuresVisible, toggleFeaturesVisible } = useFeaturesVisible();
   // D-492: adaptive poll - 1 s while a daemon recording is needed, else 5 s
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: statusRefetchInterval });
   const stats = usePollingQuery<PublicStats>(["public-stats"], "/api/public/stats");
@@ -389,7 +392,18 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
       </Card>
 
       <Card>
-        <h2 className="mb-2 text-lg font-semibold">Warteschlange</h2>
+        {/* D-603: feature-icon toggle right next to the heading in the same row */}
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Warteschlange</h2>
+          <IconBtn
+            testId="toggle-features-queue"
+            title={featuresVisible ? "Feature-Icons ausblenden" : "Feature-Icons anzeigen"}
+            onClick={toggleFeaturesVisible}
+            emerald={featuresVisible}
+          >
+            {featuresVisible ? "👁" : "🙈"}
+          </IconBtn>
+        </div>
         <ul className="space-y-1 text-sm" data-testid="queue">
           {s?.queue?.length ? (
             s.queue.map((q) => {
@@ -448,6 +462,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   waveformCoveragePulsing={cov.pulsing}
                   waveformEnergy={wfEnergy}
                   waveformFlags={wf?.flags ?? null}
+                  featuresVisible={featuresVisible}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation
                   waveformPulse={
                     isCurrent &&

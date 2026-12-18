@@ -97,6 +97,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformEnergy = null,
   waveformPulse = false,
   waveformFlags = null,
+  featuresVisible = true, // D-603: passed through to WaveformDisplay (feature-group icons only)
 }: {
   item: QueueSongItem;
   isCurrent: boolean;
@@ -118,6 +119,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformEnergy?: number | null; // D-549: daemon mode - energy score 0..100 (null -> no badge)
   waveformPulse?: boolean; // D-544: badges of the current song pulse while initial/full_revalidation recording
   waveformFlags?: Record<string, string[]> | null; // D-572: daemon mode - per-block feature flags (null -> no flag data)
+  featuresVisible?: boolean; // D-603: false -> feature-group icons hidden (tints stay), default true
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   return (
@@ -148,6 +150,7 @@ export const QueueSongCard = memo(function QueueSongCard({
           bpmTestId={`${testIds.row}-waveform-bpm`}
           energyTestId={`${testIds.row}-waveform-energy`}
           featureFlags={waveformFlags}
+          featuresVisible={featuresVisible}
           // D-575: coverage circle inside the waveform display, desktop only (hidden
           // md:flex) - replaces the former D-536 complete marker of this card
           coverage={waveformCoverage}

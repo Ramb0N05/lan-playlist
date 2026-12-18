@@ -16,7 +16,8 @@ import { formatDateTime } from "../lib/datetime";
 import { THEMES, THEME_LABELS, applyTheme, type Theme } from "../lib/theme";
 import { QueueSongCard, useQueueWipe, type QueueSongItem } from "../components/QueueSongCard";
 import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialog";
-import { Button, Card, Input, formatDuration, formatSec } from "../components/ui";
+import { Button, Card, IconBtn, Input, formatDuration, formatSec } from "../components/ui";
+import { useFeaturesVisible } from "../hooks/featuresVisible";
 
 // MOD-381/D-076: search debounce 400 ms, minimum 3 trimmed chars, 5 min identical-query cache
 const SEARCH_DEBOUNCE_MS = 400;
@@ -27,6 +28,8 @@ export function UserView() {
   const queryClient = useQueryClient();
   const overview = usePollingQuery<MeOverview>(["me-overview"], "/api/me/overview");
   const me = usePollingQuery<{ display_name?: string; theme?: string }>(["me"], "/api/auth/me", { refetchInterval: false });
+  // D-603: per-user feature-icon visibility for the "Meine Songs" cards (persisted via /api/me)
+  const { featuresVisible, toggleFeaturesVisible } = useFeaturesVisible();
   // E6: same status stream as Public Home (shared query cache, D-492 adaptive poll) so
   // the current-song highlight appears with the same latency as in the public queue
   const status = usePollingQuery<PublicStatus>(["public-status"], "/api/public/status", { refetchInterval: statusRefetchInterval });
@@ -285,7 +288,18 @@ export function UserView() {
       </Card>
 
       <Card>
-        <h2 className="mb-2 text-lg font-semibold">Meine Songs</h2>
+        {/* D-603: feature-icon toggle right next to the heading in the same row */}
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Meine Songs</h2>
+          <IconBtn
+            testId="toggle-features-my-songs"
+            title={featuresVisible ? "Feature-Icons ausblenden" : "Feature-Icons anzeigen"}
+            onClick={toggleFeaturesVisible}
+            emerald={featuresVisible}
+          >
+            {featuresVisible ? "👁" : "🙈"}
+          </IconBtn>
+        </div>
         {/* E6: "Meine Songs" uses the exact queue-card design of the public page
             (cover, title, artist, duration · timestamp) - only without the user line;
             a currently playing own song gets the same highlight + wipe animation */}
@@ -342,6 +356,7 @@ export function UserView() {
                   waveformCoveragePulsing={cov.pulsing}
                   waveformEnergy={wfEnergy}
                   waveformFlags={wf?.flags ?? null}
+                  featuresVisible={featuresVisible}
                   // D-544: badges pulse only while the current song records in initial/full_revalidation
                   waveformPulse={
                     isCurrent &&
