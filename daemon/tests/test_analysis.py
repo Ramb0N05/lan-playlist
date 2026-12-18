@@ -106,6 +106,36 @@ def test_estimate_key_rejects_degenerate_input():
     assert estimate_key(np.ones(12)) is None  # flat -> no tonal content
 
 
+def test_d598_chroma_block_silent_block_no_userwarning():
+    """D-598: chroma_block catches empty/silent blocks early (RMS < CHROMA_SILENCE_RMS ->
+    zero vector WITHOUT calling chroma_stft) and passes tuning=0.0 explicitly - the
+    librosa UserWarning 'Trying to estimate tuning from empty frequency set'
+    (librosa/core/pitch.py:104) must NOT be emitted for a null block."""
+    import warnings
+
+    from daemon.analysis import CHROMA_SILENCE_RMS, chroma_block
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = chroma_block(np.zeros(SR // 10), SR)  # one silent 100 ms block
+    assert out.shape == (12,)
+    assert float(np.abs(out).sum()) == 0.0
+    assert not [w for w in caught if issubclass(w.category, UserWarning)], [str(w.message) for w in caught]
+    # empty block too
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert float(np.abs(chroma_block(np.zeros(0), SR)).sum()) == 0.0
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
+    # a real (non-silent) block still produces a chroma vector and must not warn either
+    sig = _feat_zaag(dur=1.0)[: SR // 10]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = chroma_block(sig, SR)
+    assert out.shape == (12,) and float(out.sum()) > 0.0
+    assert not [w for w in caught if issubclass(w.category, UserWarning) and "tuning" in str(w.message)]
+    assert 0.0 < CHROMA_SILENCE_RMS < 0.01
+
+
 # --- BPM detection: librosa onset envelope + beat_track ---
 
 

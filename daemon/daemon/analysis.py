@@ -252,14 +252,25 @@ def _mono(samples, channels: int = 2) -> np.ndarray:
     return arr
 
 
+# D-598: a block whose RMS is below this is silent -> chroma_block returns a zero vector
+# WITHOUT calling chroma_stft (an all-zero spectrum makes librosa's pitch_tuning emit
+# "Trying to estimate tuning from empty frequency set", librosa/core/pitch.py:104)
+CHROMA_SILENCE_RMS = 1e-4
+
+
 def chroma_block(mono: np.ndarray, sample_rate: int) -> np.ndarray:
-    """12-dim pitch-class vector of ONE captured block (mean over the block's frames)."""
+    """12-dim pitch-class vector of ONE captured block (mean over the block's frames).
+    D-598 (aendert K10): silent/empty blocks are caught early (RMS < CHROMA_SILENCE_RMS
+    -> zero vector, no chroma_stft call, no librosa tuning UserWarning) and `tuning=0.0`
+    is passed explicitly, so the tuning estimation never runs on an empty frequency set."""
     mono = np.asarray(mono, dtype=np.float64)
     if mono.size == 0:
         return np.zeros(CHROMA_BINS, dtype=np.float64)
+    if float(np.sqrt(np.mean(mono * mono))) < CHROMA_SILENCE_RMS:
+        return np.zeros(CHROMA_BINS, dtype=np.float64)  # D-598: silent block -> zeros, no warning
     if mono.size < N_FFT:
         mono = np.pad(mono, (0, N_FFT - mono.size))
-    c = librosa.feature.chroma_stft(y=mono, sr=sample_rate, n_fft=N_FFT, hop_length=HOP_LENGTH)
+    c = librosa.feature.chroma_stft(y=mono, sr=sample_rate, n_fft=N_FFT, hop_length=HOP_LENGTH, tuning=0.0)  # D-598: explicit tuning
     return np.asarray(c.mean(axis=1), dtype=np.float64)
 
 
