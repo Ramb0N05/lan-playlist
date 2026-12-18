@@ -196,8 +196,13 @@ class StubCapture:
         self.pending.clear()
 
     def take_pending_as_prev(self):  # D-545
+        self.calls = getattr(self, "calls", []) + ["take_pending_as_prev"]
         self.prev = dict(self.pending)
         self.pending.clear()
+
+    def drain_tail(self, max_blocks=50):  # D-593
+        self.calls = getattr(self, "calls", []) + ["drain_tail"]
+        return 0
 
     def prev_samples(self):  # D-545
         return [[k, self.prev[k]] for k in sorted(getattr(self, "prev", {}))]
@@ -670,6 +675,113 @@ async def test_d591_build_payload_carries_waveform_events():
     payload = build_payload(FakeConfig(), FakeControl(), FakeDevices(), "running", include_heavy=False,
                             playback={"playing": True, "title": "T"}, waveform_events=[])
     assert "waveform_events" not in payload  # empty -> field omitted (downward compatible)
+
+
+# --- D-593: FIONREAD tail drain before take_pending_as_prev ---
+
+
+def test_d593_fionread_queued_bytes_on_a_real_pipe():
+    import os
+
+    from daemon.capture import _fionread_bytes
+
+    r, w = os.pipe()
+    try:
+        assert _fionread_bytes(r) == 0
+        os.write(w, b"x" * 17640)
+        assert _fionread_bytes(r) == 17640
+        os.write(w, b"y" * 100)
+        assert _fionread_bytes(r) == 17740
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_d593_drain_tail_ingests_queued_blocks_with_last_anchor():
+    from daemon.capture import BLOCK_FRAMES
+
+    class FakeStream:
+        channels = 2
+
+        def __init__(self, blocks):
+            self._blocks = list(blocks)
+
+        def queued_bytes(self):
+            return len(self._blocks) * 17640
+
+        def read(self, frames):
+            assert frames == BLOCK_FRAMES
+            return np.asarray(self._blocks.pop(0), dtype=np.float64), False
+
+    class _Clock:
+        t = 100.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = _Clock()
+    cap = WaveformCapture(monotonic=clock.monotonic)
+    cap.set_anchor(1000, 100.0)  # last valid anchor before the track change
+
+    class AdvStream(FakeStream):
+        def read(self, frames):
+            clock.t += 0.1  # one 100 ms block of time per read
+            return super().read(frames)
+
+    cap._stream = AdvStream([[0.5] * (BLOCK_FRAMES * 2), [0.7] * (BLOCK_FRAMES * 2)])
+    drained = cap.drain_tail()
+    assert drained == 2
+    samples = cap.samples_since(-1)
+    # anchor (1000 ms, t=100); reads at t=100.1/100.2 -> interp 1050/1150 - 50 -> idx 10, 11
+    assert [s[0] for s in samples] == [10, 11]
+    assert samples[0][1] == [pytest.approx(0.5), pytest.approx(0.5)]
+    # no stream / no queued_bytes -> defined 0
+    cap._stream = None
+    assert cap.drain_tail() == 0
+
+
+async def test_d593_heartbeat_drains_tail_before_take_pending_as_prev():
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 180000}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500}
+
+    cap = StubCapture()
+    cap.pending = {1800: [0.9, 0.9]}
+    sends = []
+    responses = [
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "A", "duration_ms": 200000}},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "A", "duration_ms": 200000}},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "A", "duration_ms": 200000}},
+        {"ok": True, "waveform_record_requested": {"spotify_track_id": "B", "duration_ms": 100000, "action": "start", "scope": "full"}},
+    ]
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        return responses[len(sends) - 1] if len(sends) <= len(responses) else {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 4:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    # the change beat (sends[3], flip at t=1001.5) ran drain_tail BEFORE take_pending_as_prev
+    assert cap.calls == ["drain_tail", "take_pending_as_prev"]
+    assert sends[3]["waveform_samples_prev"] == [[1800, [0.9, 0.9]]]
 
 
 def test_d591_listener_waveform_record_accepts_v2_object(monkeypatch):

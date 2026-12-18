@@ -392,6 +392,12 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
             # backend can still merge them into the PREVIOUS track's row.
             # Once per key change, so a failed beat does not discard fresh samples.
             last_waveform_ack = -1
+            # D-593: tail drain - unread pipe data (FIONREAD) is read and ingested with
+            # the last valid anchor BEFORE the pending split, so the previous track's
+            # tail blocks ride with the prev batch instead of being lost
+            drain_fn = getattr(capture, "drain_tail", None)
+            if callable(drain_fn):
+                drain_fn()
             capture.take_pending_as_prev()
             wf_reset_key = key
         scheduled = (now - last_sent) >= interval

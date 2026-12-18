@@ -74,6 +74,26 @@ SAMPLE_RATE = 44100
 BYTES_PER_SAMPLE = 2  # s16le
 BLOCK_MS = 100  # D-484: one 100 ms block per capture step (10 blocks per second)
 BLOCK_FRAMES = SAMPLE_RATE * BLOCK_MS // 1000  # 4410 frames per block
+BLOCK_BYTES = BLOCK_FRAMES * 2 * BYTES_PER_SAMPLE  # one 100 ms stereo block = 17640 bytes
+BYTES_PER_MS = SAMPLE_RATE * 2 * BYTES_PER_SAMPLE / 1000.0  # 176.4 bytes per ms of stereo s16le
+# D-593: cap of the tail drain (blocks) before take_pending_as_prev
+TAIL_DRAIN_MAX_BLOCKS = 50
+
+
+def _fionread_bytes(fd) -> int:
+    """D-593: bytes currently queued in the pipe (FIONREAD ioctl, POSIX only).
+    Returns 0 on any failure or on non-POSIX platforms (defined fallback)."""
+    if sys.platform == "win32":
+        return 0
+    try:
+        import fcntl
+        import struct
+        import termios
+
+        buf = fcntl.ioctl(fd, termios.FIONREAD, struct.pack("i", 0))
+        return max(0, struct.unpack("i", buf)[0])
+    except Exception:
+        return 0
 # D-501: a new anchor position deviating from the extrapolated one by more than
 # this is a seek - the mapping snaps to the new anchor from the next block on
 ANCHOR_SEEK_SNAP_MS = 500
@@ -116,6 +136,14 @@ class _LinuxLoopbackStream:
         # manual byteorder check + byteswap; result is a 1-D float64 ndarray
         pcm = np.frombuffer(chunk, dtype="<i2").astype(np.float64) / 32768.0
         return pcm, False
+
+    def queued_bytes(self) -> int:
+        """D-593: bytes currently queued in the subprocess pipe (FIONREAD). 0 when the
+        fd cannot be queried (non-POSIX, closed pipe, ...)."""
+        try:
+            return _fionread_bytes(self._proc.stdout.fileno())
+        except Exception:
+            return 0
 
 
 def rms_value(samples) -> float:
@@ -204,6 +232,10 @@ class WaveformCapture:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.loopback_available = False  # defined no-loopback state until a stream opens
+        # D-593: the active stream + a lock so the tail drain (heartbeat thread) and the
+        # capture read (capture thread) never interleave on the same pipe
+        self._stream = None
+        self._stream_lock = threading.Lock()
         # D-538: output latency (ms) subtracted before the block index is formed - the
         # loopback PCM reaches the monitor L seconds after the player clock, so the
         # waveform content of song time T lands at index (T + L) / BLOCK_MS without it.
@@ -399,6 +431,44 @@ class WaveformCapture:
         with self._lock:
             self._prev_pending.clear()
 
+    def drain_tail(self, max_blocks: int = TAIL_DRAIN_MAX_BLOCKS) -> int:
+        """D-593: tail drain before take_pending_as_prev() - unread pipe data (FIONREAD)
+        is read and ingested with the last valid anchor, so the previous track's tail
+        blocks are not lost at a track change. Returns the number of blocks drained.
+        Defined fallback: without a queued_bytes-capable stream, on lock timeout (the
+        capture thread is inside a blocking read) or on a stream error, nothing is
+        drained (0)."""
+        stream = self._stream
+        queued_fn = getattr(stream, "queued_bytes", None)
+        if stream is None or not callable(queued_fn):
+            return 0
+        try:
+            queued = int(queued_fn())
+        except Exception:
+            return 0
+        n_blocks = min(max_blocks, queued // BLOCK_BYTES)
+        if n_blocks <= 0:
+            return 0
+        if not self._stream_lock.acquire(timeout=0.5):
+            return 0  # capture thread holds the pipe in a blocking read -> skip (defined)
+        drained = 0
+        try:
+            for _ in range(n_blocks):
+                try:
+                    data, _overflowed = stream.read(frames=BLOCK_FRAMES)
+                except Exception:
+                    break  # stream ended mid-drain -> keep what was read
+                read_ts = self._monotonic()
+                samples = np.asarray(data, dtype=np.float64).reshape(-1)
+                channels = getattr(stream, "channels", 2)
+                idx = self.block_index_for_read(read_ts)
+                if idx is not None:
+                    self.ingest_block_index(samples, idx, channels)
+                    drained += 1
+        finally:
+            self._stream_lock.release()
+        return drained
+
     # --- D-519: evaluated key/BPM analysis of the rolling PCM window ---
 
     def analysis(self) -> dict:
@@ -539,6 +609,7 @@ class WaveformCapture:
             return
         self.loopback_available = True
         logger.info("waveform loopback capture started (sample_rate=%s)", self._sample_rate)
+        self._stream = stream  # D-593: exposed for the tail drain
         try:
             with stream:
                 while not self._stop.is_set():
@@ -547,7 +618,8 @@ class WaveformCapture:
                         # `playing`, not `requested` - see the warm-capture note above)
                         self._stop.wait(0.25)
                         continue
-                    data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)
+                    with self._stream_lock:  # D-593: the tail drain never interleaves with a read
+                        data, _overflowed = stream.read(frames=BLOCK_FRAMES)  # one 100 ms block (D-484)
                     read_ts = self._monotonic()  # block read completed now
                     # both paths (Windows sounddevice ndarray, Linux pipe ndarray) yield a
                     # 1-D float64 ndarray directly - no list round-trip anymore
@@ -565,3 +637,5 @@ class WaveformCapture:
         except Exception as exc:
             logger.warning("waveform loopback capture stopped: %s", exc)
             self.loopback_available = False
+        finally:
+            self._stream = None  # D-593: no drain target anymore
