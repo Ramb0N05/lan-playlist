@@ -3586,3 +3586,259 @@ async def test_d538_play_start_refresh_applies_and_logs_only_on_effective_change
     assert len(updated) == 1
     assert "effective_ms=200.00" in updated[0].message
     assert cap.latency_ms == pytest.approx(200.0)
+
+
+# --- D-610 (P4): real loopback latency probe (waveform_latency_mode) ---
+
+
+def test_d610_normalize_mode_and_invalid_fallback():
+    from daemon.latency_probe import LatencyProbe, normalize_mode, DEFAULT_LATENCY_MODE, LATENCY_MODES
+
+    assert LATENCY_MODES == ("click", "passive", "lazy", "hybrid", "active")
+    assert DEFAULT_LATENCY_MODE == "active"
+    assert normalize_mode("click") == "click"
+    assert normalize_mode(" ACTIVE ") == "active"
+    assert normalize_mode("bogus") == "active"  # invalid -> default
+    assert normalize_mode(None) == "active"
+    probe = LatencyProbe(mode="bogus", open_monitor=lambda: None, click_player=lambda: None)
+    assert probe.mode == "active"
+
+
+def test_d610_config_latency_mode_toml_env_and_invalid(monkeypatch, tmp_path):
+    from daemon.config import DaemonConfig
+
+    base_env = {
+        "DAEMON_APP_URL": "http://app.test",
+        "DAEMON_DEVICE_TOKEN": "tok",
+        "DAEMON_CONFIG": str(tmp_path / "cfg.toml"),
+    }
+    for k, v in base_env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_MODE", raising=False)
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_latency_mode='hybrid'\n")
+    assert DaemonConfig.from_env().waveform_latency_mode == "hybrid"
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_latency_mode='bogus'\n")
+    assert DaemonConfig.from_env().waveform_latency_mode == "active"  # invalid -> default
+    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_MODE", "click")
+    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\n")
+    assert DaemonConfig.from_env().waveform_latency_mode == "click"  # env fallback
+    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_MODE", raising=False)
+    assert DaemonConfig.from_env().waveform_latency_mode == "active"  # default
+
+
+def test_d610_ttfb_measurement_logs_and_caches(tmp_path, caplog):
+    import numpy as np
+
+    from daemon.latency_probe import LatencyProbe, load_cached_latency
+
+    class Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = Clock()
+
+    class Mon:
+        def read(self, frames):
+            clock.t += 1.8  # 1.8 s until the first byte arrives
+            return np.zeros(int(frames) * 2), False
+
+        def close(self):
+            pass
+
+    state = tmp_path / "latency_state.json"
+    state.write_text('{"alsa_ring_buffer_latency_factor": 0.5}')  # D-596 key must survive
+    probe = LatencyProbe(mode="active", monotonic=clock.monotonic, state_path=state, open_monitor=lambda: Mon())
+    with caplog.at_level(logging.INFO):
+        ms = probe.measure_start()
+    assert ms == pytest.approx(1800.0)
+    assert load_cached_latency(state) == pytest.approx(1800.0)
+    import json as _json
+
+    data = _json.loads(state.read_text())
+    assert data["alsa_ring_buffer_latency_factor"] == 0.5  # existing cache entry kept
+    assert data["loopback_latency_method"] == "active/start"
+    assert any("loopback latency measured: 1800.00 ms" in r.getMessage() for r in caplog.records)
+    # passive mode has nothing to measure at start
+    probe_passive = LatencyProbe(mode="passive", state_path=state, open_monitor=lambda: Mon(), click_player=lambda: None)
+    assert probe_passive.measure_start() is None
+
+
+def test_d610_click_and_hybrid_and_lazy_remeasure(tmp_path):
+    import numpy as np
+
+    from daemon.latency_probe import LatencyProbe
+
+    class Clock:
+        t = 0.0
+
+        def monotonic(self):
+            return self.t
+
+    clock = Clock()
+    clicks = []
+
+    def click():
+        clicks.append(clock.t)
+
+    class Mon:
+        def __init__(self):
+            self.reads = 0
+
+        def read(self, frames):
+            self.reads += 1
+            clock.t += 0.02
+            arr = np.zeros(int(frames) * 2)
+            if self.reads >= 3:  # onset after 3 reads (~60 ms)
+                arr[:] = 0.5
+            return arr, False
+
+        def close(self):
+            pass
+
+    # click mode: start measurement = click onset
+    probe = LatencyProbe(mode="click", monotonic=clock.monotonic, state_path=tmp_path / "s.json", open_monitor=Mon, click_player=click)
+    assert probe.measure_start() == pytest.approx(60.0, abs=1.0)
+    # hybrid: start = ttfb, re-measure in the window = click
+    clock.t = 0.0
+    probe_h = LatencyProbe(mode="hybrid", monotonic=clock.monotonic, state_path=tmp_path / "s2.json", open_monitor=Mon, click_player=click)
+    assert probe_h.measure_start() == pytest.approx(20.0)  # ttfb = one read of 20 ms
+    clock.t = 0.0
+    assert probe_h.remeasure_before_song_end(100000, 120000) is None  # 20 s before end -> no-op
+    assert probe_h.remeasure_before_song_end(116000, 120000) == pytest.approx(60.0, abs=1.0)  # 4 s before end -> click
+    # lazy: no re-measure before the song end
+    probe_l = LatencyProbe(mode="lazy", monotonic=clock.monotonic, state_path=tmp_path / "s3.json", open_monitor=Mon, click_player=click)
+    assert probe_l.remeasure_before_song_end(119900, 120000) is None
+    # active: re-measure = ttfb
+    clock.t = 0.0
+    probe_a = LatencyProbe(mode="active", monotonic=clock.monotonic, state_path=tmp_path / "s4.json", open_monitor=Mon, click_player=click)
+    assert probe_a.remeasure_before_song_end(119000, 120000) == pytest.approx(20.0)
+    assert probe_a.remeasure_before_song_end(0, 120000) is None
+
+
+class _D610Probe:
+    """Scripted probe stub: measure_start returns a fixed value, remeasure records calls."""
+
+    def __init__(self, start_ms=1900.0, re_ms=2100.0):
+        self.start_ms = start_ms
+        self.re_ms = re_ms
+        self.remeasure_calls = []
+
+    def measure_start(self):
+        return self.start_ms
+
+    def remeasure_before_song_end(self, position_ms, duration_ms):
+        self.remeasure_calls.append((position_ms, duration_ms))
+        return self.re_ms
+
+
+class _D610Capture:
+    """Minimal capture stub recording drain latency + anchor order."""
+
+    def __init__(self):
+        self.latency_ms = None
+        self.drain_latency_ms = None
+        self.order = []
+        self.loopback_available = True
+        self.pending = {}
+
+    def set_output_latency_ms(self, ms):
+        self.latency_ms = ms
+
+    def output_latency_ms(self):
+        return 500.0  # effective (config-corrected) latency
+
+    def set_anchor(self, position_ms, monotonic_ts=None):
+        pass
+
+    def invalidate_anchor(self):
+        self.order.append("invalidate_anchor")
+
+    def set_requested(self, requested):
+        pass
+
+    def ensure_started(self):
+        pass
+
+    def sync_playback(self, playback):
+        pass
+
+    def samples_since(self, ack_max):
+        return []
+
+    def ack(self, max_idx):
+        pass
+
+    def discard_pending(self):
+        pass
+
+    def take_pending_as_prev(self):
+        self.order.append("take_pending_as_prev")
+
+    def drain_tail(self, max_blocks=50, latency_ms=None):
+        self.order.append("drain_tail")
+        self.drain_latency_ms = latency_ms
+        return 0
+
+    def prev_samples(self):
+        return []
+
+    def ack_prev(self):
+        pass
+
+    def analysis(self):
+        return {"track_key": None, "track_mode": None, "bpm": None}
+
+    def final_analysis(self):
+        return {"track_key": None, "track_mode": None, "bpm": None}
+
+    def reset_analysis(self):
+        pass
+
+    def set_target_blocks(self, blocks):
+        pass
+
+
+async def test_d610_heartbeat_measures_at_start_uses_measured_for_drain_and_remeasures():
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+    cap = _D610Capture()
+    probe = _D610Probe(start_ms=1900.0, re_ms=2100.0)
+    sends = []
+
+    class Ctrl:
+        def get_state(self):
+            # song A until t=1001.5 with position near the end of a 200 s song, then song B
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 196000}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500}
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        req = {"action": "start", "spotify_track_id": "A", "duration_ms": 200000, "scope": "full"}
+        return {"ok": True, "waveform_record_requested": req}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), Ctrl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap, latency_probe=probe)
+    )
+    try:
+        for _ in range(20000):
+            if len(sends) >= 4:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    # re-measured in the last 5 s of song A (200000 - 196000 = 4000 <= 5000), once per play
+    assert (196000, 200000) in probe.remeasure_calls
+    assert sum(1 for p, d in probe.remeasure_calls if d == 200000 and d - p <= 5000) == 1
+    # at the track change the drain used the MEASURED latency (2100 ms), not the
+    # config-corrected effective one (500 ms), and ran before invalidate_anchor
+    assert cap.drain_latency_ms == pytest.approx(2100.0)
+    assert cap.order[:2] == ["drain_tail", "take_pending_as_prev"] or cap.order[0] == "drain_tail"
+    assert "invalidate_anchor" in cap.order and cap.order.index("drain_tail") < cap.order.index("invalidate_anchor")

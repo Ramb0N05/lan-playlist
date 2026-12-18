@@ -211,7 +211,7 @@ async def send_heartbeat(
     return response.json()
 
 
-async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None, log_buffer=None, capture=None) -> None:
+async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None, log_buffer=None, capture=None, latency_probe=None) -> None:
     """Send a heartbeat every heartbeat_interval_sec; immediate (throttled) extra
     beat on playing/title/artist change. `send`, `sleep` and `monotonic` are
     injectable for tests. MOD-130: when a log_buffer is given, each beat carries
@@ -264,6 +264,12 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     last_shuffle: bool | None = None
     last_loop: str | None = None
     analysis_flags = {"features": True, "bpm": True, "key": True}
+    # D-610 (P4): real loopback latency measured by the latency probe - at daemon start
+    # (measure_start) and re-measured in the last 5 s before the song end; applied to
+    # the tail drain at a stop/track change (ignoring the config correction there)
+    measured_latency_ms: float | None = None
+    last_wf_duration_ms = 0
+    last_remeasure_key = None
 
     def _provider_latency_info():
         fn = getattr(devices, "default_output_latency", None)
@@ -311,6 +317,10 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
         # D-538: one provider query at daemon start, applied and logged (sink, parsed
         # values, source, surcharge, effective value)
         _apply_latency(_provider_latency_info(), None, force_log=True)
+    if capture is not None and latency_probe is not None:
+        # D-610: measure the real loopback latency once at daemon start (mode-dependent,
+        # cached in latency_state.json and logged by the probe)
+        measured_latency_ms = latency_probe.measure_start()
     while True:
         now = monotonic()
         status = get_status()
@@ -363,9 +373,12 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     # so the previous track's buffered end blocks are ingested with the OLD
                     # anchor basis and move into the prev buffer; only afterwards the anchor
                     # is invalidated and re-set from the new track's position below
+                    # D-610: at the song end the MEASURED latency drives the drain duration
+                    # (ignores the config correction there); fallback: effective latency
                     drain_fn = getattr(capture, "drain_tail", None)
                     if callable(drain_fn):
-                        drain_fn(latency_ms=capture.output_latency_ms())
+                        drain_ms = measured_latency_ms if measured_latency_ms is not None else capture.output_latency_ms()
+                        drain_fn(latency_ms=drain_ms)
                     capture.take_pending_as_prev()
                     wf_reset_key = key
                 capture.invalidate_anchor()
@@ -377,6 +390,18 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 # ahead at every anchor renewal (the ingest dedup then drops the
                 # skipped indices -> periodic gaps in the beat rhythm)
                 capture.set_anchor(pos, monotonic())
+            # D-610 (P4): re-measure the real loopback latency in the last 5 s before the
+            # song end (once per play) - active/hybrid/click re-measure, lazy/passive do
+            # not; the new value is used at the song end (tail drain) and, with
+            # waveform_auto_latency, as the effective latency (D-611)
+            if (
+                capture is not None and latency_probe is not None and playing
+                and pos is not None and last_wf_duration_ms > 0 and key != last_remeasure_key
+            ):
+                re_ms = latency_probe.remeasure_before_song_end(pos, last_wf_duration_ms)
+                if re_ms is not None:
+                    measured_latency_ms = re_ms
+                    last_remeasure_key = key
         # D-502: adaptive interval - 0.5 s while playing with an active recording
         # request, the configured interval while playing (replaces the old 1 s
         # playing stage, backwards compatible), 5 s when idle
@@ -516,6 +541,14 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                         else:
                             recording_active = True  # D-502: drives the 0.5 s beat interval
                             req_track = req.get("spotify_track_id") if isinstance(req, dict) else None
+                            # D-610: the request's duration_ms drives the "last 5 s before
+                            # the song end" re-measurement window of the latency probe
+                            try:
+                                req_duration = float(req.get("duration_ms")) if isinstance(req, dict) else 0.0
+                            except (TypeError, ValueError):
+                                req_duration = 0.0
+                            if req_duration > 0:
+                                last_wf_duration_ms = req_duration
                             # D-497/D-591: scope "partial" (legacy: mode "partial_refetch")
                             # limits the capture to exactly the missing_blocks target set;
                             # every other scope/mode captures the whole track (target None)

@@ -8,7 +8,9 @@ Search order:
 
 TOML keys: app_url, device_token, spotify_executable_path, restart_on_exit,
 listener_port, heartbeat_interval_sec, waveform_latency_compensation_ms,
-alsa_ring_buffer_latency_factor (D-596, optional, 0.05..1.0).
+alsa_ring_buffer_latency_factor (D-596, optional, 0.05..1.0),
+waveform_latency_mode (D-610, optional, click|passive|lazy|hybrid|active,
+default active).
 """
 
 from __future__ import annotations
@@ -36,6 +38,13 @@ MAX_WAVEFORM_LATENCY_COMPENSATION_MS = 5000.0
 # (0.05..1.0; default None -> measured value from the state file, else 0.5 calibrated).
 # Env DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR; devices/linux.py reads it directly.
 DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR = None
+
+# D-610 (P4): measurement method of the real loopback latency - one of
+# click|passive|lazy|hybrid|active (default active = time-to-first-byte at monitor
+# stream open, re-measured in the last 5 s before the song end); invalid/missing
+# values fall back to the default (documented in spec/new.md).
+LATENCY_MODES = ("click", "passive", "lazy", "hybrid", "active")
+DEFAULT_WAVEFORM_LATENCY_MODE = "active"
 
 DEFAULT_CONFIG_PATHS = [
     Path("lan-playlist-daemon.toml"),
@@ -71,6 +80,7 @@ class DaemonConfig:
     heartbeat_interval_sec: float = DEFAULT_HEARTBEAT_INTERVAL_SEC  # NFR-006
     waveform_latency_compensation_ms: float = DEFAULT_WAVEFORM_LATENCY_COMPENSATION_MS  # D-538
     alsa_ring_buffer_latency_factor: float | None = DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR  # D-596
+    waveform_latency_mode: str = DEFAULT_WAVEFORM_LATENCY_MODE  # D-610
 
     @classmethod
     def from_env(cls) -> "DaemonConfig":
@@ -126,6 +136,11 @@ class DaemonConfig:
                 alsa_factor = min(1.0, max(0.05, float(raw_factor)))
             except (TypeError, ValueError):
                 alsa_factor = None
+        # D-610: measurement method of the real loopback latency; invalid -> default
+        raw_mode = get("waveform_latency_mode", "DAEMON_WAVEFORM_LATENCY_MODE", DEFAULT_WAVEFORM_LATENCY_MODE)
+        waveform_latency_mode = str(raw_mode).strip().lower() if raw_mode is not None else DEFAULT_WAVEFORM_LATENCY_MODE
+        if waveform_latency_mode not in LATENCY_MODES:
+            waveform_latency_mode = DEFAULT_WAVEFORM_LATENCY_MODE
         return cls(
             app_url=str(app_url).rstrip("/"),
             device_token=str(device_token),
@@ -135,4 +150,5 @@ class DaemonConfig:
             heartbeat_interval_sec=heartbeat_interval_sec,
             waveform_latency_compensation_ms=waveform_latency_compensation_ms,
             alsa_ring_buffer_latency_factor=alsa_factor,
+            waveform_latency_mode=waveform_latency_mode,
         )

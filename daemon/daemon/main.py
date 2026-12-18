@@ -70,8 +70,14 @@ async def run() -> None:
     # D-471: loopback capture for daemon-mode waveforms; started lazily on the first
     # waveform_record_requested from the backend (own thread, lazy audio import)
     from .capture import WaveformCapture
+    from .latency_probe import LatencyProbe
 
     capture = WaveformCapture(control)
+    # D-610 (P4): real loopback latency measurement, method from the config
+    # (waveform_latency_mode, default active); measured values are cached in
+    # latency_state.json and used at the song end (tail drain) and - with
+    # waveform_auto_latency - as the effective output latency (D-611)
+    latency_probe = LatencyProbe(mode=config.waveform_latency_mode)
     app = create_listener(config, control, devices, capture=capture)  # D-516: capture reachable for the waveform_record command
     server_config = uvicorn.Config(app, host="0.0.0.0", port=config.listener_port, log_level="warning")
     server = uvicorn.Server(server_config)
@@ -89,7 +95,7 @@ async def run() -> None:
         await asyncio.gather(
             server.serve(),
             supervision_loop(),
-            heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer, capture=capture),
+            heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer, capture=capture, latency_probe=latency_probe),
         )
     finally:
         await close_http_client()  # D-516: close the persistent heartbeat client on shutdown
