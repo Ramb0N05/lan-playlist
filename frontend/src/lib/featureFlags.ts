@@ -158,9 +158,45 @@ export function mergeTintInfos(infos: readonly (BlockTintInfo | null)[]): BlockT
   return { flags: ordered, colors: ordered.map((f) => FEATURE_COLORS[f]), tooltip: ordered.join(", ") };
 }
 
+// a layout column as needed for the icon geometry: pixel span plus the bar value (D-604:
+// the icon must never vertically overflow the bars below it, so its side is limited by the
+// MINIMUM bar height of the group, not by the whole block-area height)
+export interface IconGeometryColumn {
+  x: number;
+  width: number;
+  blockStart: number;
+  blockEnd: number;
+  value: readonly [number, number] | null; // per-channel-half bar heights in viewBox units 0..255 (null = no bar)
+}
+
+// D-604: minimum total bar height (hl + hr, viewBox units 0..50 per half) over all columns of
+// the group that actually render a bar, converted to device px (hDev device px = 100 viewBox
+// units). Columns without a value render no bar and are skipped; a group without any bar
+// gets 0. hl/hr follow the render rule max(0.5, v*50/255).
+export function groupMinBarHeightDevPx(
+  group: FeatureGroup,
+  columns: readonly IconGeometryColumn[],
+  heightDevPx: number,
+): number {
+  const hDev = Math.max(1, Math.floor(heightDevPx) || 100);
+  let minUnits = Infinity;
+  for (const c of columns) {
+    if (c.blockEnd <= group.start || c.blockStart > group.end) continue;
+    if (c.value == null) continue;
+    const hl = Math.max(0.5, (c.value[0] * 50) / 255);
+    const hr = Math.max(0.5, (c.value[1] * 50) / 255);
+    minUnits = Math.min(minUnits, hl + hr);
+  }
+  if (minUnits === Infinity) return 0;
+  return (minUnits * hDev) / 100;
+}
+
 // geometry of one group's icon in viewBox units. columns come from computeWaveformLayout
 // (x/width in device px = viewBox x units, the svg viewBox is "0 0 W_dev 100"); heightDevPx is
 // the rendered svg height in device px (100 viewBox units map to heightDevPx px).
+// D-604: icon side (device px) = min(group width, min bar height of the group - margin), so
+// the icon never vertically overflows the underlying bars; groups whose bars are too low for
+// the margin (side <= 0) render no icon.
 export interface GroupIconGeometry {
   group: FeatureGroup;
   x: number; // viewBox x of the icon's top-left corner
@@ -171,10 +207,11 @@ export interface GroupIconGeometry {
 
 export function computeGroupIconGeometries(
   groups: readonly FeatureGroup[],
-  columns: readonly { x: number; width: number; blockStart: number; blockEnd: number }[],
+  columns: readonly IconGeometryColumn[],
   heightDevPx: number,
 ): GroupIconGeometry[] {
   const out: GroupIconGeometry[] = [];
+  const h = Math.max(1, Math.floor(heightDevPx) || 100);
   for (const g of groups) {
     // pixel span of the group: first column overlapping [start, end] .. last one
     let x0: number | null = null;
@@ -187,8 +224,9 @@ export function computeGroupIconGeometries(
     if (x0 === null) continue;
     const widthPx = x1 - x0;
     if (widthPx < GROUP_ICON_MIN_PX) continue; // no icon below 24 device px total width
-    const h = Math.max(1, Math.floor(heightDevPx) || 100);
-    const sizePx = Math.min(widthPx, h - GROUP_ICON_HEIGHT_MARGIN_PX);
+    // D-604: height limit from the group's lowest bar, not the whole block area
+    const sizePx = Math.min(widthPx, groupMinBarHeightDevPx(g, columns, h) - GROUP_ICON_HEIGHT_MARGIN_PX);
+    if (sizePx <= 0) continue; // bars too low for the margin -> no icon
     const size = (sizePx * 100) / h; // viewBox units (100 units = h device px)
     out.push({
       group: g,
@@ -219,7 +257,7 @@ export interface GroupIconGeometryCss {
 
 export function computeGroupIconGeometriesCss(
   groups: readonly FeatureGroup[],
-  columns: readonly { x: number; width: number; blockStart: number; blockEnd: number }[],
+  columns: readonly IconGeometryColumn[],
   cssHeight: number,
   dpr: number,
 ): GroupIconGeometryCss[] {
@@ -238,7 +276,9 @@ export function computeGroupIconGeometriesCss(
     if (x0 === null) continue;
     const widthDev = x1 - x0;
     if (widthDev < GROUP_ICON_MIN_PX) continue; // no icon below 24 device px total width
-    const sizeDev = Math.min(widthDev, hDev - GROUP_ICON_HEIGHT_MARGIN_PX);
+    // D-604: height limit from the group's lowest bar (device px), not the whole block area
+    const sizeDev = Math.min(widthDev, groupMinBarHeightDevPx(g, columns, hDev) - GROUP_ICON_HEIGHT_MARGIN_PX);
+    if (sizeDev <= 0) continue; // bars too low for the margin -> no icon
     const size = sizeDev / ratio; // side length in css px
     out.push({
       group: g,

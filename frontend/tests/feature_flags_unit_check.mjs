@@ -2,8 +2,9 @@
 // with plain Node (type stripping), wired into ui_dom_check.py so it runs in the ui-tests CI job.
 // Covers the boundary cases: majority exactly 50% -> no majority (priority decides), merge gap
 // exactly as long as the shorter group -> NO merge (strictly smaller), gap < shorter -> merge
-// (transitive), icon only at >= 24 device px total width, icon side = min(group width, block-area
-// height - 3) centered on y = 50, multi-flag blocks count for each flag, null flags -> no groups.
+// (transitive), icon only at >= 24 device px total width, icon side = min(group width, min bar
+// height of the group - 3) centered on y = 50 (D-604: never overflows the bars below),
+// multi-flag blocks count for each flag, null flags -> no groups.
 import {
   buildFeatureGroups,
   groupWinner,
@@ -89,10 +90,15 @@ assert(buildFeatureGroups({ "5": [] }).length === 0, "flag block with empty list
   eq(tintColor("zaag"), `color-mix(in srgb, ${FEATURE_COLORS.zaag} ${FEATURE_TINT_MIX_PCT}%, currentColor)`, "tint mixes winner color into currentColor");
 }
 
-// 6) icon geometry: min 24 px total width, square side = min(widthPx, heightPx - 3), centered on y = 50
+// column factory: full-height bars by default (value [255, 255] -> hl = hr = 50 viewBox units
+// -> total bar height = 100 units = the whole block-area height in device px)
+const mkCols = (n, w, value = [255, 255]) =>
+  Array.from({ length: n }, (_, c) => ({ x: c * w, width: w, blockStart: c, blockEnd: c + 1, value }));
+
+// 6) icon geometry: min 24 px total width, square side = min(widthPx, minBarHeightDevPx - 3), centered on y = 50
 {
   // columns: 100 device px wide card, 10 columns of 10 px covering blocks 0..9
-  const columns = Array.from({ length: 10 }, (_, c) => ({ x: c * 10, width: 10, blockStart: c, blockEnd: c + 1 }));
+  const columns = mkCols(10, 10);
   const flags = {};
   for (const b of [0, 1]) flags[b] = ["zaag"]; // group span blocks 0..1 -> width 20 px < 24 -> no icon
   let geos = computeGroupIconGeometries(buildFeatureGroups(flags), columns, 72);
@@ -110,15 +116,15 @@ assert(buildFeatureGroups({ "5": [] }).length === 0, "flag block with empty list
   // exactly 24 px -> icon; height-limited: wide group, small height -> side = height - 3
   const flags24 = {};
   for (const b of [0, 1, 2]) flags24[b] = ["metal_wall"]; // 30 px... use 24 px: blocks 0..1 + col width 12
-  const cols24 = Array.from({ length: 10 }, (_, c) => ({ x: c * 12, width: 12, blockStart: c, blockEnd: c + 1 }));
+  const cols24 = mkCols(10, 12);
   const f24 = { 0: ["zaag"], 1: ["zaag"] }; // width 24 px exactly
   geos = computeGroupIconGeometries(buildFeatureGroups(f24), cols24, 72);
   eq(geos.length, 1, "exactly 24 px -> icon rendered");
   const f23 = { 0: ["zaag"], 1: ["zaag"] };
-  const cols23 = Array.from({ length: 10 }, (_, c) => ({ x: c * 11, width: 11, blockStart: c, blockEnd: c + 1 })); // 22 px
+  const cols23 = mkCols(10, 11); // 22 px
   eq(computeGroupIconGeometries(buildFeatureGroups(f23), cols23, 72).length, 0, "22 px < 24 px -> no icon");
-  // height-limited: group 80 px wide, block area 40 px high -> side = 37 px -> viewBox 92.5
-  const colsWide = Array.from({ length: 10 }, (_, c) => ({ x: c * 8, width: 8, blockStart: c, blockEnd: c + 1 }));
+  // height-limited: group 80 px wide, block area 40 px high, full bars -> side = 37 px -> viewBox 92.5
+  const colsWide = mkCols(10, 8);
   const fWide = {};
   for (let b = 0; b < 10; b++) fWide[b] = ["reverse_bass"]; // 80 px
   geos = computeGroupIconGeometries(buildFeatureGroups(fWide), colsWide, 40);
@@ -168,7 +174,7 @@ assert(buildFeatureGroups({ "5": [] }).length === 0, "flag block with empty list
 {
   // columns in device px (dpr = 2): 10 columns of 20 device px = 10 css px covering blocks 0..9
   const dpr = 2;
-  const columns = Array.from({ length: 10 }, (_, c) => ({ x: c * 20, width: 20, blockStart: c, blockEnd: c + 1 }));
+  const columns = mkCols(10, 20);
   const cssHeight = 36; // -> 72 device px block area
   // group blocks 0..2 -> 60 device px = 30 css px wide, >= 24 device px -> icon
   const flags = { 0: ["zaag"], 1: ["zaag"], 2: ["zaag"] };
@@ -181,15 +187,55 @@ assert(buildFeatureGroups({ "5": [] }).length === 0, "flag block with empty list
   assert(Math.abs(g.x + g.size / 2 - 15) < 1e-9, "D-583: icon horizontally centered in the group (center 15 css px)");
   eq(g.widthPx, 30, "D-583: group width in css px");
   // threshold stays in device px: 22 device px < 24 -> no icon even at dpr = 1
-  const cols23 = Array.from({ length: 10 }, (_, c) => ({ x: c * 11, width: 11, blockStart: c, blockEnd: c + 1 }));
+  const cols23 = mkCols(10, 11);
   eq(computeGroupIconGeometriesCss(buildFeatureGroups({ 0: ["zaag"], 1: ["zaag"] }), cols23, 36, 1).length, 0, "D-583: 22 device px < 24 -> no icon");
   // height-limited at dpr = 2: block area 40 css px = 80 device px, wide group -> side = 77 device px = 38.5 css px
-  const colsWide = Array.from({ length: 10 }, (_, c) => ({ x: c * 16, width: 16, blockStart: c, blockEnd: c + 1 })); // 160 device px
+  const colsWide = mkCols(10, 16); // 160 device px
   const fWide = {};
   for (let b = 0; b < 10; b++) fWide[b] = ["reverse_bass"];
   const wide = computeGroupIconGeometriesCss(buildFeatureGroups(fWide), colsWide, 40, 2);
   eq(wide.length, 1, "D-583: wide group icon");
   assert(Math.abs(wide[0].size - (80 - GROUP_ICON_HEIGHT_MARGIN_PX) / 2) < 1e-9, "D-583: side = min(width, height - 3) in device px, converted to css px");
+}
+
+// 10) D-604: icon side = min(group width, MIN bar height of the group - 3) in device px -
+//     the icon never vertically overflows the underlying bars; low-amplitude passages
+//     shrink the icon automatically; all-null group -> no icon; side <= 0 -> no icon
+{
+  const hDev = 72; // block area 72 device px (100 viewBox units)
+  // bar height of a column in device px: (hl + hr) * hDev / 100, hl/hr = max(0.5, v*50/255)
+  const barDev = (v) => (Math.max(0.5, (v[0] * 50) / 255) + Math.max(0.5, (v[1] * 50) / 255)) * hDev / 100;
+  // low amplitude: value [26, 26] -> hl = hr = 5.098 -> bar 10.196 units -> 7.34 device px
+  const low = [26, 26];
+  const colsLow = mkCols(10, 10, low); // every column low
+  const fLow = {};
+  for (let b = 0; b < 4; b++) fLow[b] = ["zaag"]; // 40 device px wide group
+  let geos = computeGroupIconGeometries(buildFeatureGroups(fLow), colsLow, hDev);
+  eq(geos.length, 1, "D-604: wide-enough low-amplitude group still gets an icon (smaller)");
+  const minBar = barDev(low); // 7.34 dev px
+  const expectSideVb = ((minBar - GROUP_ICON_HEIGHT_MARGIN_PX) * 100) / hDev;
+  assert(Math.abs(geos[0].size - expectSideVb) < 1e-9, `D-604: side = minBarHeight - 3 (got ${geos[0].size}, want ${expectSideVb})`);
+  assert(geos[0].size < (40 * 100) / hDev, "D-604: low-amplitude icon smaller than its group width");
+  assert(geos[0].size <= (minBar - GROUP_ICON_HEIGHT_MARGIN_PX) * 100 / hDev + 1e-9, "D-604: icon never exceeds min bar height - margin");
+  // mixed heights: one full column + one low column in the group -> min wins
+  const colsMix = Array.from({ length: 10 }, (_, c) => ({
+    x: c * 10, width: 10, blockStart: c, blockEnd: c + 1, value: c === 2 ? low : [255, 255],
+  }));
+  geos = computeGroupIconGeometries(buildFeatureGroups(fLow), colsMix, hDev);
+  eq(geos.length, 1, "D-604: mixed group icon");
+  assert(Math.abs(geos[0].size - expectSideVb) < 1e-9, "D-604: the LOWEST bar of the group limits the side");
+  // all-null columns in the group -> no bars -> no icon
+  const colsNull = mkCols(10, 10, null);
+  eq(computeGroupIconGeometries(buildFeatureGroups(fLow), colsNull, hDev).length, 0, "D-604: group without any bar -> no icon");
+  // bars too low for the margin (bar 1 unit = 0.72 dev px -> side negative) -> no icon
+  const colsTiny = mkCols(10, 10, [1, 1]);
+  eq(computeGroupIconGeometries(buildFeatureGroups(fLow), colsTiny, hDev).length, 0, "D-604: side <= 0 -> no icon");
+  // css variant: same rule, side in css px at dpr = 2 (hDev = 144 for cssHeight 72)
+  const geosCss = computeGroupIconGeometriesCss(buildFeatureGroups(fLow), mkCols(10, 20, low), 72, 2);
+  eq(geosCss.length, 1, "D-604: css variant renders the low-amplitude icon");
+  const minBarCss = (barDev(low) * 2); // device px at hDev = 144
+  assert(Math.abs(geosCss[0].size - (minBarCss - GROUP_ICON_HEIGHT_MARGIN_PX) / 2) < 1e-9, "D-604: css side = (minBarDev - 3) / dpr");
+  assert(Math.abs(geosCss[0].y + geosCss[0].size / 2 - 36) < 1e-9, "D-604: css icon centered on the css midline");
 }
 
 if (failures > 0) {

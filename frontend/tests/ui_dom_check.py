@@ -5682,6 +5682,70 @@ def main() -> int:
 
             check("d583-legend-icons-32px-and-waveform-icons-square", c_d583_legend_icons_32px_and_waveform_icons_square)
 
+            def c_d604_waveform_display_details():
+                # D-604: (a) icon never overflows the lowest bar of its group (side =
+                # min(group width, min bar height - 3) in device px); (b) coverage circle
+                # and export button sit at z-20 above the z-10 card text with cursor-default;
+                # (c) waveform-text-shadow on badge row, coverage, export and the card text
+                # lines; (d) bars keep the waveform-bar transition class (both render paths)
+                flags_t2 = {str(i): ["zaag"] for i in range(100, 220)}
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags=flags_t2)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform-flag-zaag']"):
+                    _settle(0.25)
+                _settle(0.8)
+                geo = driver.execute_script(
+                    "const icon = document.querySelector(\"[data-testid='queue-item-2-waveform-flag-zaag']\");"
+                    "if (!icon) return null;"
+                    "const r = icon.getBoundingClientRect();"
+                    "const overlay = document.querySelector(\"[data-testid='queue-item-2-waveform-feature-overlay']\");"
+                    "const barsSvg = document.querySelector(\"[data-testid='queue-item-2-waveform']\").querySelector('svg');"
+                    "const barsBox = document.querySelector(\"[data-testid='queue-item-2-waveform']\").getBoundingClientRect();"
+                    "return {iw: r.width, ih: r.height, top: r.top, bottom: r.bottom, barsTop: barsBox.top, barsBottom: barsBox.bottom, vb: barsSvg.getAttribute('viewBox')};"
+                )
+                assert geo, "D-604: flag icon must exist"
+                assert abs(geo["iw"] - geo["ih"]) <= 1.0, f"D-604: icon stays square: {geo['iw']}x{geo['ih']}"
+                # the icon must never vertically overflow the bars svg (the underlying blocks)
+                assert geo["top"] >= geo["barsTop"] - 0.5 and geo["bottom"] <= geo["barsBottom"] + 0.5, f"D-604: icon must stay inside the bar area vertically: {geo}"
+                # with the seeded 0.8/0.2 alternating wave the lowest bar limits the side:
+                # icon height must be clearly below the full card height
+                assert geo["ih"] < (geo["barsBottom"] - geo["barsTop"]) - 2, f"D-604: low-amplitude passage shrinks the icon: {geo}"
+                # (b) z-index + cursor-default on coverage circle and export button
+                for tid in ("queue-item-2-waveform-coverage", "queue-item-2-waveform-coverage-export"):
+                    el = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{tid}']")
+                    if not el:
+                        continue  # coverage circle only renders with coverage != null
+                    cls = el[0].get_attribute("class") or ""
+                    assert "z-20" in cls, f"D-604: {tid} must be z-20 above the z-10 card text: {cls!r}"
+                    assert "cursor-default" in cls, f"D-604: {tid} text carries cursor-default: {cls!r}"
+                    assert "waveform-text-shadow" in cls, f"D-604: {tid} carries the text shadow: {cls!r}"
+                    assert el[0].get_attribute("title"), f"D-604: {tid} keeps its title on the element itself"
+                # (c) text shadow on badge row elements and the card text lines
+                for tid in ("queue-item-2-waveform-energy", "queue-item-2-waveform-key", "queue-item-2-waveform-bpm"):
+                    els = driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{tid}']")
+                    if els:
+                        assert "waveform-text-shadow" in (els[0].get_attribute("class") or ""), f"D-604: badge {tid} carries the text shadow"
+                row = has("queue-item-2")
+                for line in row.find_elements(By.CSS_SELECTOR, ".waveform-text-shadow"):
+                    pass  # at least the text lines carry the class
+                n_shadow = len(row.find_elements(By.CSS_SELECTOR, ".waveform-text-shadow"))
+                assert n_shadow >= 3, f"D-604: card text lines (position + 3 lines) carry the text shadow: {n_shadow}"
+                # (d) bars keep the transition/animation classes in the rect render path
+                bars_cls = driver.execute_script(
+                    "const b = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                    "const el = b.querySelector('rect.waveform-bar, path.waveform-bar');"
+                    "return el ? el.getAttribute('class') : null;"
+                )
+                assert bars_cls and "waveform-bar" in bars_cls, f"D-604: bars keep the waveform-bar class: {bars_cls!r}"
+                # restore the seeded state for later checks
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+
+            check("d604-waveform-display-details", c_d604_waveform_display_details)
+
             def c_d584_coverage_missing_hover_and_export_button():
                 # D-584: (a) hovering the coverage circle shows the still missing blocks in
                 # the title (covered in d575); here: the export button next to the circle -

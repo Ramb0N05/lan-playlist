@@ -179,7 +179,8 @@ export const QueueSongCard = memo(function QueueSongCard({
           positions like "#999" without wrap) so the remaining content never shifts;
           D-463: right-aligned so the gap from the position text to the cover equals
           the gap from the cover to the text block */}
-      <span className="relative z-10 w-[35px] shrink-0 self-center text-center text-neutral-400">#{item.position}</span>
+      {/* D-604: waveform-text-shadow on the card text lines (they sit above the waveform) */}
+      <span className="waveform-text-shadow relative z-10 w-[35px] shrink-0 self-center text-center text-neutral-400">#{item.position}</span>
       {item.cover_url && (
         // MOD-398 (D-088): queue covers are 48x48 (h-12 w-12); relative + z-10 above the progress fill
         <img
@@ -194,10 +195,11 @@ export const QueueSongCard = memo(function QueueSongCard({
           all three lines always render so row heights stay stable; z-10 above the waveform */}
       <span className="relative z-10 min-w-0 flex-1">
         {/* E8 + D-463: all three lines truncate at every breakpoint; the artist line is
-            neutral-400 in every view and at every breakpoint like in the admin playlist cards */}
-        <div className="truncate">{item.title}</div>
-        <div className="truncate text-neutral-400">{item.artist}</div>
-        <div className="truncate">
+            neutral-400 in every view and at every breakpoint like in the admin playlist cards;
+            D-604: waveform-text-shadow on all three text lines (above the waveform) */}
+        <div className="waveform-text-shadow truncate">{item.title}</div>
+        <div className="waveform-text-shadow truncate text-neutral-400">{item.artist}</div>
+        <div className="waveform-text-shadow truncate">
           {isCurrent ? (
             // current row: the duration slot carries the interpolated "m:ss von m:ss"
             <span data-testid={testIds.progress}>

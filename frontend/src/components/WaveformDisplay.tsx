@@ -52,6 +52,15 @@ export const WAVEFORM_BPM_SLOT_CH = 7;
 // value ever wraps to a second line
 export const WAVEFORM_BADGE_GAP_PX = 10;
 
+// D-604: cheap content hash of a segment path - a changed d remounts the segment (key),
+// so the value change runs the short waveform-bar-in keyframe (max 300 ms) in the path
+// render path too; unchanged segments keep their key and never re-animate
+function segmentDHash(d: string): number {
+  let h = 0;
+  for (let i = 0; i < d.length; i++) h = (h * 31 + d.charCodeAt(i)) | 0;
+  return h;
+}
+
 export const WaveformDisplay = memo(function WaveformDisplay({
   values,
   totalBlocks,
@@ -286,7 +295,8 @@ export const WaveformDisplay = memo(function WaveformDisplay({
         >
           {energyVisible && (
             // D-549: energy badge - lightning emoji U+26A1, one space, then the integer score
-            <span data-testid={energyTestId} className={`whitespace-nowrap text-xs font-semibold text-amber-300 ${visCls}`} title="Energie-Score (0–100)">
+            // D-604: waveform-text-shadow on every text above the waveform
+            <span data-testid={energyTestId} className={`waveform-text-shadow whitespace-nowrap text-xs font-semibold text-amber-300 ${visCls}`} title="Energie-Score (0–100)">
               <span className={pulse ? "waveform-badge-pulse" : undefined}>⚡ {energy}</span>
             </span>
           )}
@@ -295,7 +305,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
             // two-digit Camelot codes sit on the same vertical midline
             <span
               data-testid={keyTestId}
-              className={`min-w-0 whitespace-nowrap text-center text-xs font-semibold ${visCls}`}
+              className={`waveform-text-shadow min-w-0 whitespace-nowrap text-center text-xs font-semibold ${visCls}`}
               style={{ color: camelotColor(tonality), width: `${WAVEFORM_KEY_SLOT_CH}ch`, minWidth: 0, flex: "none" }}
               title={tonalityTitle(tonality)}
             >
@@ -304,7 +314,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           )}
           {bpm != null && (
             // D-542: fixed 7-char column ("200 BPM" max)
-            <span data-testid={bpmTestId} className={`min-w-0 whitespace-nowrap text-xs font-semibold text-neutral-400 ${visCls}`} style={{ width: `${WAVEFORM_BPM_SLOT_CH}ch`, minWidth: 0, flex: "none" }}>
+            <span data-testid={bpmTestId} className={`waveform-text-shadow min-w-0 whitespace-nowrap text-xs font-semibold text-neutral-400 ${visCls}`} style={{ width: `${WAVEFORM_BPM_SLOT_CH}ch`, minWidth: 0, flex: "none" }}>
               <span className={pulse ? "waveform-badge-pulse" : undefined}>{Math.round(bpm)} BPM</span>
             </span>
           )}
@@ -321,7 +331,10 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           data-testid={coverageTestId}
           // D-584: hover shows the number of still missing blocks (or "vollständig" at 100%)
           title={coverageTitle}
-          className={`absolute bottom-1 right-1 z-10 flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold ${
+          // D-604: z-20 above the z-10 card text (hover/click win), cursor-default on the
+          // text, subtle text shadow; the title sits on the span itself so the tooltip
+          // also fires when the pointer is over the text
+          className={`waveform-text-shadow absolute bottom-1 right-1 z-20 flex h-6 w-6 cursor-default items-center justify-center rounded-full text-[10px] font-semibold ${
             coverageDesktopOnly ? "hidden md:flex" : ""
           } ${coverageDone ? "bg-emerald-600 text-emerald-50" : "bg-neutral-800/80 text-neutral-200"} ${coveragePulsing ? "coverage-pulse" : ""}`}
         >
@@ -340,7 +353,9 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           title="Waveform als JSON exportieren"
           aria-label="Waveform als JSON exportieren"
           onClick={onExportWaveform}
-          className={`absolute bottom-1 right-8 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-neutral-800/80 text-[10px] text-neutral-200 hover:bg-neutral-700 ${coverageDesktopOnly ? "hidden md:flex" : ""}`}
+          // D-604: z-20 above the z-10 card text (hover/click win), cursor-default on the
+          // icon text, subtle text shadow; title on the button itself
+          className={`waveform-text-shadow absolute bottom-1 right-8 z-20 flex h-6 w-6 cursor-default items-center justify-center rounded-full bg-neutral-800/80 text-[10px] text-neutral-200 hover:bg-neutral-700 ${coverageDesktopOnly ? "hidden md:flex" : ""}`}
         >
           ⬇
         </button>
@@ -394,9 +409,12 @@ function WaveformBars({
   );
   // D-574: hover tooltip via <title> on the flagged element; the bars span is
   // pointer-events-none, so only flagged segments re-enable pointer events to receive hover
+  // D-604: the key carries the content hash of d - a changed segment remounts and runs
+  // the short keyframe animation (bars regrow from the midline, max 300 ms); unchanged
+  // segments keep their key and stay still
   const segPath = (s: { d: string; fill: string; tooltip: string | null }, cls: string, key: string) => (
     <path
-      key={key}
+      key={`${key}-${segmentDHash(s.d)}`}
       className={cls}
       shapeRendering="crispEdges"
       d={s.d}

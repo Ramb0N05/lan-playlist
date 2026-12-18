@@ -152,6 +152,13 @@ body {
   }
 }
 
+/* D-604: subtle text shadow for every text rendered above a waveform (badge row,
+   coverage circle, export button in WaveformDisplay; the text lines of the cards in
+   QueueSongCard) - dezent sichtbar in all three themes */
+.waveform-text-shadow {
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.65);
+}
+
 /* D-473/D-485: a growing daemon waveform gets new bars per 2 s status poll (D-483) -
    the height/y transition (same 300 ms as the queue wipe) smooths the growth of bars
    whose value increased between polls */
