@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AdminUser } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select } from "../../components/ui";
+import { Dialog } from "../../components/Dialog";
 
 export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
   const queryClient = useQueryClient();
@@ -190,9 +191,9 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
       </Card>
 
       {editUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" data-testid="user-edit-dialog">
-          <Card className="w-96 space-y-2">
-            <h2 className="text-lg font-semibold">Nutzer bearbeiten: {editUser.username}</h2>
+        // D-602: shared dialog helper (backdrop click closes)
+        <Dialog testId="user-edit-dialog" onClose={() => setEditUser(null)} className="w-96 space-y-2">
+          <h2 className="text-lg font-semibold">Nutzer bearbeiten: {editUser.username}</h2>
             <Input placeholder="Anzeigename (optional)" value={editDisplay} onChange={(e) => setEditDisplay(e.target.value)} data-testid="edit-display-name" />
             <Button variant="ghost" onClick={() => updateUser.mutate({ id: editUser.id, display_name: editDisplay })} testId="edit-save-display">
               Anzeigename speichern
@@ -225,8 +226,7 @@ export function UsersAdmin({ staffOnly = false }: { staffOnly?: boolean }) {
               </Button>
             </div>
             <Button variant="ghost" onClick={() => setEditUser(null)} testId="edit-close">Schließen</Button>
-          </Card>
-        </div>
+        </Dialog>
       )}
 
       <Card>

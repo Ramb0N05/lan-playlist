@@ -13,7 +13,8 @@ import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
 import { usePlayhead } from "../hooks/playhead";
 import { cardWaveform, useWaveforms } from "../hooks/waveforms";
-import { Button, Card, formatDuration } from "./ui";
+import { Button, formatDuration } from "./ui";
+import { Dialog } from "./Dialog";
 import { Playhead } from "./Playhead";
 import { WaveformDisplay } from "./WaveformDisplay";
 import { FeatureIcon } from "./FeatureIcon";
@@ -143,30 +144,16 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   };
 
   return (
-    <div
-      // D-577: mobile (< md) the dialog is a fullscreen window (no wrapper padding, the
-      // card fills the viewport); desktop (md+) unchanged: centered, max-w-5xl, p-4
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 md:p-4"
-      data-testid="song-detail-dialog"
-      onClick={onClose}
+    // D-602: shared dialog helper; D-577 sizing kept (mobile fullscreen, desktop centered
+    // max-w-5xl), all testids unchanged, backdrop click closes
+    <Dialog
+      testId="song-detail-dialog"
+      onClose={onClose}
+      size="maximizedMobile"
+      closeTestId="song-detail-close"
+      className="space-y-1 text-sm"
     >
-      {/* D-494: dialog width = page content width (max-w-5xl) on desktop; D-577: fullscreen
-          card on mobile (h-full w-full, no rounding, scrollable) */}
-      <Card className="relative h-full w-full max-w-none rounded-none overflow-y-auto space-y-1 text-sm md:h-auto md:max-w-5xl md:rounded-lg">
-        <div onClick={(e) => e.stopPropagation()}>
-          {/* D-577: close button with an X symbol at the TOP RIGHT of the dialog (replaces
-              the former bottom ghost button; testid song-detail-close unchanged) */}
-          <button
-            type="button"
-            onClick={onClose}
-            data-testid="song-detail-close"
-            title="Schließen"
-            aria-label="Schließen"
-            className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded bg-neutral-800 text-sm text-neutral-200 hover:bg-neutral-700"
-          >
-            ✕
-          </button>
-          {/* D-458: position as "#{position} " prefix directly before the title */}
+      {/* D-458: position as "#{position} " prefix directly before the title */}
           <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">#{song.position} {song.title}</h2>
           {/* D-465: large cover, horizontally centered, always square, side = min(300px,
               dialog inner width); fixed 16px gap to the text below */}
@@ -290,8 +277,6 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
               </Button>
             </div>
           )}
-        </div>
-      </Card>
-    </div>
+    </Dialog>
   );
 }

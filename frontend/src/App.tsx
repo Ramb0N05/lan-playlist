@@ -13,7 +13,8 @@ import { AuditAdmin } from "./pages/admin/AuditAdmin";
 import { LogsAdmin } from "./pages/admin/LogsAdmin";
 import { StatsAdmin } from "./pages/admin/StatsAdmin";
 import { RolesAdmin } from "./pages/admin/RolesAdmin";
-import { Button, Card, Input } from "./components/ui";
+import { Button, Input } from "./components/ui";
+import { Dialog } from "./components/Dialog";
 import { applyTheme } from "./lib/theme";
 import { applyFaviconSet, logoUrl, motifForDayIndex } from "./lib/logos";
 import { NAV_STATUS_POLL_MS } from "./hooks/polling";
@@ -154,9 +155,9 @@ export default function App() {
       </nav>
 
       {showLogin && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" data-testid="login-dialog">
-          <Card className="w-80 space-y-2">
-            <h2 className="text-lg font-semibold">Anmelden</h2>
+        // D-602: shared dialog helper (backdrop click closes)
+        <Dialog testId="login-dialog" onClose={() => setShowLogin(false)} className="w-80 space-y-2">
+          <h2 className="text-lg font-semibold">Anmelden</h2>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -185,8 +186,7 @@ export default function App() {
                 </div>
               </div>
             </form>
-          </Card>
-        </div>
+        </Dialog>
       )}
 
       {effectiveView === "public" && <PublicHome onLogin={() => setShowLogin(true)} isLoggedIn={!!role} />}

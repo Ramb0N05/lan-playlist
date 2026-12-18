@@ -3110,14 +3110,21 @@ def main() -> int:
 
         check("admin-pages-mobile-390", c_admin_pages_mobile_390)
 
-        # --- D-451: "Leeren" clears backend log, daemon log and audit log (with confirm) ---
+        # --- D-451 + D-602: "Leeren" opens a forced confirm dialog (shared Dialog helper,
+        # replaces window.confirm), only its confirm button clears the store ---
         def c_d451_clear_logs():
-            driver.execute_script("window.confirm = () => true;")  # auto-accept the confirmation
             has("tab-logs-backend").click()
             _settle(1)
             assert has("clear-log-backend"), "D-451: clear-log-backend button missing"
             assert "bg-red-900/60" in (has("clear-log-backend").get_attribute("class") or ""), "D-451: Leeren uses dangerSoft"
             has("clear-log-backend").click()
+            _settle(0.8)
+            # D-602: the forced confirm dialog is up and a backdrop click must NOT close it
+            assert has("confirm-clear-log-backend"), "D-602: confirm dialog must open on clear-log-backend click"
+            driver.execute_script("document.querySelector(\"[data-testid='confirm-clear-log-backend']\").click();")
+            _settle(0.5)
+            assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='confirm-clear-log-backend']"), "D-602: forced dialog must stay open on backdrop click"
+            has("confirm-clear-log-backend-confirm").click()
             _settle(1.5)
             # after clearing, only the logs_clear audit line itself may remain in the backend log
             msgs = driver.execute_script(
@@ -3128,6 +3135,14 @@ def main() -> int:
             _settle(1)
             assert has("clear-log-daemon"), "D-451: clear-log-daemon button missing"
             has("clear-log-daemon").click()
+            _settle(0.8)
+            assert has("confirm-clear-log-daemon"), "D-602: confirm dialog must open on clear-log-daemon click"
+            has("confirm-clear-log-daemon-cancel").click()  # cancel keeps the entries
+            _settle(0.5)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='confirm-clear-log-daemon']"), "D-602: cancel must close the confirm dialog"
+            has("clear-log-daemon").click()
+            _settle(0.8)
+            has("confirm-clear-log-daemon-confirm").click()
             _settle(1.5)
             txt = driver.execute_script("return document.querySelector(\"[data-testid='log-list-daemon']\").textContent;")
             assert "Keine Einträge." in txt, f"D-451: daemon log must be cleared (incl. seeded entries): {txt!r}"
@@ -3135,6 +3150,9 @@ def main() -> int:
             _settle(1)
             assert has("clear-audit"), "D-451: clear-audit button missing"
             has("clear-audit").click()
+            _settle(0.8)
+            assert has("confirm-clear-audit"), "D-602: confirm dialog must open on clear-audit click"
+            has("confirm-clear-audit-confirm").click()
             _settle(1.5)
             actions = driver.execute_script(
                 "return Array.from(document.querySelectorAll(\"[data-testid='audit-list'] li\")).map((li) => li.textContent);"
@@ -3142,6 +3160,46 @@ def main() -> int:
             assert actions and all("logs_clear" in a for a in actions), f"D-451: only logs_clear entries may remain: {actions}"
 
         check("d451-clear-logs", c_d451_clear_logs)
+
+        # --- D-602: shared dialog helper - login dialog opens, backdrop click closes it ---
+        def c_d602_dialog_helper():
+            # log out first so the login dialog can be opened from the nav
+            if driver.find_elements(By.CSS_SELECTOR, "[data-testid='logout-button']"):
+                has("logout-button").click()
+                _settle(1)
+            has("nav-login").click()
+            _settle(0.8)
+            assert has("login-dialog"), "D-602: login dialog must open via shared helper"
+            dlg = has("login-dialog")
+            assert "bg-black/60" in (dlg.get_attribute("class") or ""), "D-602: login dialog backdrop bg-black/60"
+            assert "z-50" in (dlg.get_attribute("class") or ""), "D-602: login dialog z-50"
+            has("login-username")  # dialog content intact
+            # backdrop click (on the wrapper itself) closes a non-forced dialog
+            driver.execute_script("document.querySelector(\"[data-testid='login-dialog']\").click();")
+            _settle(0.8)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='login-dialog']"), "D-602: backdrop click must close the login dialog"
+            # reopen and close via the Abbrechen button
+            has("nav-login").click()
+            _settle(0.8)
+            assert has("login-dialog")
+            driver.execute_script(
+                "const b = document.querySelector(\"[data-testid='login-dialog'] button:not([type='submit'])\"); b.click();"
+            )
+            _settle(0.8)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='login-dialog']"), "D-602: Abbrechen must close the login dialog"
+            # log back in as admin for the following checks
+            has("nav-login").click()
+            _settle(0.5)
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+            _wait_for("nav-admin")
+            # restore the admin view for the following checks
+            if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='admin-tabs']"):
+                has("nav-admin").click()
+                _wait_for("tab-stats")
+
+        check("d602-dialog-helper", c_d602_dialog_helper)
 
         has("tab-stats").click()
         _settle(1)

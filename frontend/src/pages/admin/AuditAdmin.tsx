@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AuditEntry } from "../../api/types";
 import { Button, Card, Input, Select } from "../../components/ui";
+import { ConfirmDialog } from "../../components/Dialog";
 import { auditEntriesToLogText, auditFileName, downloadTextFile } from "../../lib/export";
 import { formatDateTime } from "../../lib/datetime";
 
@@ -134,6 +135,8 @@ export function AuditAdmin() {
     mutationFn: () => api.del("/api/admin/audit"),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["audit"] }),
   });
+  // D-602: "Leeren" opens a forced confirm dialog (replaces window.confirm)
+  const [confirmClear, setConfirmClear] = useState(false);
 
   return (
     <div data-testid="audit-admin">
@@ -169,9 +172,7 @@ export function AuditAdmin() {
           {/* D-451: "Leeren" deletes all audit entries (aendert D-431), with confirmation */}
           <Button
             variant="dangerSoft"
-            onClick={() => {
-              if (window.confirm("Audit-Log wirklich vollständig leeren? Alle Einträge werden gelöscht.")) clearAudit.mutate();
-            }}
+            onClick={() => setConfirmClear(true)}
             testId="clear-audit"
           >
             Leeren
@@ -226,6 +227,19 @@ export function AuditAdmin() {
           })}
         </ul>
       </Card>
+      {confirmClear && (
+        // D-602: forced confirm dialog over the shared helper (text unchanged from window.confirm)
+        <ConfirmDialog
+          dialogKey="clear-audit"
+          message="Audit-Log wirklich vollständig leeren? Alle Einträge werden gelöscht."
+          confirmLabel="Leeren"
+          onConfirm={() => {
+            setConfirmClear(false);
+            clearAudit.mutate();
+          }}
+          onCancel={() => setConfirmClear(false)}
+        />
+      )}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { LogEntry } from "../../api/types";
 import { Button, Card, Input, Select } from "../../components/ui";
+import { ConfirmDialog } from "../../components/Dialog";
 import { downloadTextFile, logFileName, logsToLogText } from "../../lib/export";
 import { formatDateTime } from "../../lib/datetime";
 
@@ -41,6 +42,8 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
   const [loggerFilter, setLoggerFilter] = useState("");
   const [textFilter, setTextFilter] = useState("");
   const [deviceFilter, setDeviceFilter] = useState("");
+  // D-602: "Leeren" opens a forced confirm dialog (replaces window.confirm)
+  const [confirmClear, setConfirmClear] = useState(false);
   const params = new URLSearchParams();
   params.set("limit", "200");
   if (level) params.set("level", level);
@@ -101,9 +104,7 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
           {/* D-451: "Leeren" deletes all entries of this log store, with confirmation */}
           <Button
             variant="dangerSoft"
-            onClick={() => {
-              if (window.confirm(`${title} wirklich vollständig leeren? Alle Einträge werden gelöscht.`)) clearLogs.mutate();
-            }}
+            onClick={() => setConfirmClear(true)}
             testId={`clear-log-${source}`}
           >
             Leeren
@@ -121,6 +122,19 @@ export function LogsAdmin({ source }: { source: "backend" | "daemon" }) {
           {!logs.data?.entries?.length && <li className="text-neutral-500">Keine Einträge.</li>}
         </ul>
       </Card>
+      {confirmClear && (
+        // D-602: forced confirm dialog over the shared helper (text unchanged from window.confirm)
+        <ConfirmDialog
+          dialogKey={`clear-log-${source}`}
+          message={`${title} wirklich vollständig leeren? Alle Einträge werden gelöscht.`}
+          confirmLabel="Leeren"
+          onConfirm={() => {
+            setConfirmClear(false);
+            clearLogs.mutate();
+          }}
+          onCancel={() => setConfirmClear(false)}
+        />
+      )}
     </div>
   );
 }

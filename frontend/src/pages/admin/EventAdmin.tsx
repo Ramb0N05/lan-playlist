@@ -6,6 +6,7 @@ import { useDebouncedValue } from "../../hooks/debounce";
 import { usePollingQuery } from "../../hooks/polling";
 import { formatDateTime } from "../../lib/datetime";
 import { Button, Card, Input, Select, Toggle } from "../../components/ui";
+import { ConfirmDialog } from "../../components/Dialog";
 
 interface EventItem {
   id: number;
@@ -82,6 +83,8 @@ export function EventAdmin() {
     add_mode: "standard", // D-558: default song-add mode
   });
   const [message, setMessage] = useState<string | null>(null);
+  // D-602: saving the ACTIVE event opens a forced confirm dialog (replaces window.confirm)
+  const [confirmActiveSave, setConfirmActiveSave] = useState(false);
 
   // D-514: reset-term preview - the dropdown/time changes are debounced (~300 ms) and
   // the preview of the next reset for today's event day is loaded from the backend
@@ -350,10 +353,7 @@ export function EventAdmin() {
           <Button
             onClick={() => {
               if (activeEvent) {
-                const ok = window.confirm(
-                  "Achtung: Du änderst die AKTIVE Veranstaltung. Budgets, Reset-Zeiten und Grenzwerte wirken sich sofort auf alle Nutzer aus. Trotzdem speichern?"
-                );
-                if (ok) update.mutate(form);
+                setConfirmActiveSave(true);
               } else {
                 create.mutate(form);
               }
@@ -365,6 +365,19 @@ export function EventAdmin() {
         </div>
         {message && <div className="mt-2 text-sm text-amber-400">{message}</div>}
       </Card>
+      {confirmActiveSave && (
+        // D-602: forced confirm dialog over the shared helper (text unchanged from window.confirm)
+        <ConfirmDialog
+          dialogKey="event-active-save"
+          message="Achtung: Du änderst die AKTIVE Veranstaltung. Budgets, Reset-Zeiten und Grenzwerte wirken sich sofort auf alle Nutzer aus. Trotzdem speichern?"
+          confirmLabel="Trotzdem speichern"
+          onConfirm={() => {
+            setConfirmActiveSave(false);
+            update.mutate(form);
+          }}
+          onCancel={() => setConfirmActiveSave(false)}
+        />
+      )}
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Veranstaltungen</h2>
