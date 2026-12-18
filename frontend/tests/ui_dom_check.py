@@ -1589,6 +1589,10 @@ def main() -> int:
             has("cover-1")  # wait for cover-1 instead of fixed sleep
             driver.find_element(By.CSS_SELECTOR, "[data-testid='cover-1']").click()
             has("song-detail-dialog")  # wait for song-detail-dialog instead of fixed sleep
+            # the dialog's waveform fetch is async - wait until the waveform element is rendered
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-waveform']"):
+                _settle(0.25)
             info = driver.execute_script(
                 WAVE_COLS_FN +
                 "const d = document.querySelector(\"[data-testid='song-detail-dialog']\");"
@@ -3232,11 +3236,11 @@ def main() -> int:
             driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
             driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
             driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
-            _wait_for("nav-admin")
+            has("nav-admin")
             # restore the admin view for the following checks
             if not driver.find_elements(By.CSS_SELECTOR, "[data-testid='admin-tabs']"):
                 has("nav-admin").click()
-                _wait_for("tab-stats")
+                has("tab-stats")
 
         check("d602-dialog-helper", c_d602_dialog_helper)
 
