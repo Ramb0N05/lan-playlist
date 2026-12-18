@@ -269,6 +269,7 @@ def _live_snapshot(db: Session) -> dict:
         "waveform_energy": None,  # D-549: live energy score of the current song (daemon mode)
         "waveform_flags": None,  # D-570: live per-block feature flags (null = no flag data / outside daemon mode)
         "waveform_record_mode": None,  # D-544: null outside daemon mode, overwritten below
+        "waveform_events": _device_routes.last_waveform_events(),  # D-599: latest daemon events (position/state changes)
     }
     event = _active_event(db)
     if event is not None and get_settings().waveform_source == "daemon" and state.get("track_id"):

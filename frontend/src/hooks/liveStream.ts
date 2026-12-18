@@ -7,7 +7,7 @@
 // flags the fallback and statusRefetchInterval switches back to the D-492 1 s path.
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { PublicStatus } from "../api/types";
+import type { PublicStatus, WaveformEvent } from "../api/types";
 import { noteMeasuredLatencyMs } from "./polling";
 
 let sseFallback = false;
@@ -57,8 +57,38 @@ export function useStatusStream(enabled: boolean) {
         waveform_key: d.waveform_key ?? null, // D-515
         waveform_record_mode: d.waveform_record_mode ?? null, // D-544
         waveform_flags: d.waveform_flags ?? null, // D-572: live per-block feature flags
+        waveform_events: Array.isArray(d.waveform_events) ? d.waveform_events : [], // D-599: latest daemon events in the snapshot
       });
       if (d.observed_at) lastSseObservedAt = d.observed_at;
+    });
+    es.addEventListener("waveform_events", (ev) => {
+      // D-599: pushed daemon events (position/track_change/pause/play/shuffle/loop) -
+      // state changes update the current song by push instead of only by poll
+      const d = parse(ev);
+      const events: WaveformEvent[] = Array.isArray(d.events) ? d.events : [];
+      if (!events.length) return;
+      let trackChange = false;
+      let playingPatch: boolean | null = null;
+      for (const e of events) {
+        if (e.type === "track_change") trackChange = true;
+        if (e.type === "pause" || e.type === "play") playingPatch = e.type === "play";
+        if (e.type === "track_change" && typeof e.playing === "boolean") playingPatch = e.playing;
+      }
+      queryClient.setQueryData<PublicStatus>(["public-status"], (old) => {
+        if (!old || !old.current) return old;
+        const patch: CurrentPatch = { waveform_events: events };
+        if (playingPatch !== null) {
+          patch.is_playing = playingPatch;
+          patch.paused = !playingPatch;
+        }
+        return { ...old, current: { ...old.current, ...patch } };
+      });
+      if (trackChange) {
+        // a track change event -> refetch the status immediately so the new current song
+        // (title/artist/queue identity) arrives within one round trip
+        queryClient.invalidateQueries({ queryKey: ["public-status"] });
+        void queryClient.refetchQueries({ queryKey: ["public-status"] });
+      }
     });
     es.addEventListener("position", (ev) => {
       const d = parse(ev);

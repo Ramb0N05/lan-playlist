@@ -2933,6 +2933,48 @@ def test_d597_play_session_keeps_all_flag_measurements_and_play_end_majority(db,
     device_routes._wf_sessions.clear()
 
 
+def test_d599_heartbeat_publishes_waveform_events_and_snapshot_carries_them(db, event, song, device, monkeypatch):
+    """D-599: the daemon's waveform_events (position/track_change/pause/play/shuffle/loop)
+    are popped from the heartbeat payload (never land in last_report_json), published as
+    their own SSE event and carried in the SSE snapshot; old daemons without the field are
+    unaffected (downward compatible)."""
+    _daemon_mode(monkeypatch)
+    from app.services import live as live_hub
+    from app.routes import device as device_routes
+
+    published = []
+    monkeypatch.setattr(live_hub, "publish", lambda kind, payload: published.append((kind, payload)))
+    device_routes._last_waveform_events.clear()
+    events = [
+        {"type": "position", "position_ms": 3000, "observed_ts": 1.5},
+        {"type": "shuffle", "enabled": True},
+    ]
+    beat = _beat(PLAYING)
+    beat["waveform_events"] = events
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    ev_pub = [p for k, p in published if k == "waveform_events"]
+    assert ev_pub and ev_pub[0]["events"] == events  # pushed as SSE event
+    # popped -> never persisted into last_report_json
+    import json as _json
+    assert "waveform_events" not in _json.loads(device.last_report_json)
+    # snapshot carries the latest events
+    import asyncio as _asyncio
+    snap = _asyncio.run(public_routes.public_status_stream_snapshot(db)) if hasattr(public_routes, "public_status_stream_snapshot") else None
+    from app.routes.public import _live_snapshot
+    snap = _live_snapshot(db)
+    assert [e["type"] for e in snap["waveform_events"]] == ["position", "shuffle"]
+    assert all("received_at" in e for e in snap["waveform_events"])
+    # old daemon: no waveform_events field -> no publish, snapshot list unchanged/empty
+    published.clear()
+    device_routes._last_waveform_events.clear()
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 4000}), db=db, x_device_token="tok")
+    db.commit()
+    assert not [p for k, p in published if k == "waveform_events"]
+    assert _live_snapshot(db)["waveform_events"] == []
+    device_routes._last_waveform_events.clear()
+
+
 def test_d570_waveforms_endpoint_serves_flags_map(db, event, song, monkeypatch):
     """D-570: /api/public/waveforms carries the flags map in daemon mode (None per track
     without flag data), empty in api mode."""

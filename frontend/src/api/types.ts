@@ -1,3 +1,16 @@
+// D-599: one daemon waveform event since the last beat (position/track_change/pause/play/shuffle/loop)
+export interface WaveformEvent {
+  type: string;
+  position_ms?: number | null;
+  observed_ts?: number | null;
+  title?: string | null;
+  artist?: string | null;
+  playing?: boolean;
+  enabled?: boolean | null;
+  mode?: string | null;
+  received_at?: string | null;
+}
+
 export interface PublicStatus {
   event: { id: number; name: string; status: string; timezone: string } | null;
   day_index: number; // D-462: event day index (0 without an active event), drives the logo motif rotation
@@ -32,6 +45,7 @@ export interface PublicStatus {
     waveform_key?: { key: number; mode: number } | null; // D-515: daemon mode, tonality of the current song
     waveform_record_mode?: "initial" | "full_revalidation" | "partial_refetch" | null; // D-544: daemon mode, recording mode of the current song (null outside daemon mode / without recording need)
     waveform_flags?: Record<string, string[]> | null; // D-572: daemon mode, live per-block feature flags of the current song (null = no flag data)
+    waveform_events?: WaveformEvent[]; // D-599: daemon mode, latest waveform events (position/state changes) from the snapshot
     latency_ms?: number | null; // D-521: measured transport delay of the last heartbeat beat
   } | null;
   queue: {

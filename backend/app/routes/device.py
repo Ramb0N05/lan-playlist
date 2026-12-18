@@ -32,6 +32,18 @@ def last_latency_ms() -> float | None:
     return next(reversed(_last_latency_ms.values())) if _last_latency_ms else None
 
 
+# D-599: the most recent waveform_events batches (per beat: position/track_change/pause/
+# play/shuffle/loop), kept for the SSE snapshot so a freshly connected client sees the
+# latest events without waiting for the next beat; bounded to the last 50 entries
+_last_waveform_events: list[dict] = []
+WAVEFORM_EVENTS_KEEP = 50
+
+
+def last_waveform_events() -> list[dict]:
+    """D-599: the most recent waveform_events entries (oldest first, bounded)."""
+    return list(_last_waveform_events)
+
+
 def _compute_latency_ms(position_ts, rtt_ms, offset_ms, received_at, get_state_ms=None) -> float | None:
     """D-521/D-525: transport delay of one beat in ms - the daemon's position observation
     timestamp (its wall clock, corrected by the measured clock offset) to this handler's
@@ -450,6 +462,17 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # D-570: the daemon transports ONLY the evaluated per-block feature flags
     # (block_index, [flag, ...]) - popped like the samples, stored on the recording row
     hb_feature_flags = payload.pop("feature_flags", None)
+    # D-599: the daemon's event list since its last beat (position/track_change/pause/
+    # play/shuffle/loop) - popped like the samples (transient), kept for the SSE snapshot
+    # and published as its own SSE event for the live display
+    hb_waveform_events = payload.pop("waveform_events", None)
+    if isinstance(hb_waveform_events, list) and hb_waveform_events:
+        for ev in hb_waveform_events:
+            if isinstance(ev, dict):
+                entry = dict(ev)
+                entry["received_at"] = utcnow_iso()
+                _last_waveform_events.append(entry)
+        del _last_waveform_events[:-WAVEFORM_EVENTS_KEEP]
     # D-521: latency measurement fields (position observation timestamp + previous beat's
     # RTT/clock offset) - popped like the samples, used for the per-beat transport delay
     hb_position_ts = payload.pop("position_ts", None)
@@ -627,6 +650,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # waveform "blocks" delta is published by the write task after its commit
     from ..services import live as live_hub
 
+    if isinstance(hb_waveform_events, list) and hb_waveform_events:
+        # D-599: the daemon's waveform_events (position/track_change/pause/play/shuffle/
+        # loop) go out as their own SSE event, so the live display reacts to state changes
+        # by push instead of only by poll
+        try:
+            live_hub.publish("waveform_events", {"events": hb_waveform_events, "observed_at": utcnow_iso()})
+        except Exception:
+            pass  # never let the live stream break the heartbeat
     try:
         live_hub.publish("position", {
             "position_ms": new_playback.get("position_ms"),
