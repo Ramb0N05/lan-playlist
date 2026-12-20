@@ -14,6 +14,7 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "skyfield>=1.55",  # block 12: sun/Mars rises + KAD modes (replaces the former external sunrise API)
+    "cryptography>=43",  # PLG-ANF-007: ed25519 detached signature verification of plugin packages
 ]
 
 [project.optional-dependencies]
@@ -29,7 +30,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["app", "app.auth", "app.routes", "app.services", "app.spotify", "app.scheduler"]
+packages = ["app", "app.auth", "app.plugins", "app.routes", "app.services", "app.spotify", "app.scheduler"]
 
 [tool.setuptools.dynamic]
 # single source of truth: backend/VERSION (V-01)
