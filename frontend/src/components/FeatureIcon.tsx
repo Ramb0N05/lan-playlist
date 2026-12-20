@@ -3,6 +3,7 @@
 // contours in anthracite, fills matching the object. Rendered via <FeatureIcon flag x y size/>.
 import { memo, type JSX } from "react";
 import type { FeatureFlag } from "../lib/featureFlags";
+import { catalogIcon } from "../lib/featureCatalog"; // PLG-ANF-011: plugin-contributed SVG icons
 
 const CONTOUR = "#262626"; // anthracite contours (D-572)
 
@@ -87,6 +88,16 @@ function MotorCylinder() {
   );
 }
 
+// fallback icon for flags without a core icon and without a plugin-provided SVG
+function FallbackIcon() {
+  return (
+    <g stroke={CONTOUR} strokeWidth="2.5" strokeLinejoin="round">
+      <rect x="26" y="26" width="48" height="48" rx="6" fill="#d4d4d4" />
+      <circle cx="50" cy="50" r="9" fill="#f5f5f5" />
+    </g>
+  );
+}
+
 const ICONS: Record<FeatureFlag, () => JSX.Element> = {
   zaag: SawBlade,
   metal_wall: EGuitar,
@@ -102,13 +113,24 @@ export const FeatureIcon = memo(function FeatureIcon({
   size,
   testId,
 }: {
-  flag: FeatureFlag;
+  flag: string; // PLG-ANF-011: core or plugin-contributed flag name
   x: number;
   y: number;
   size: number;
   testId?: string;
 }) {
-  const Icon = ICONS[flag];
+  // PLG-ANF-011 (MOD-F3): plugin-provided SVG (server-side sanitized) wins, then the
+  // core icon, then a generic fallback for unknown flags
+  const pluginSvg = catalogIcon(flag);
+  if (pluginSvg) {
+    return (
+      <g data-testid={testId} transform={`translate(${x} ${y}) scale(${size / 100})`}>
+        <rect x="0" y="0" width="100" height="100" fill="transparent" />
+        <g dangerouslySetInnerHTML={{ __html: pluginSvg }} />
+      </g>
+    );
+  }
+  const Icon = (ICONS as Record<string, () => JSX.Element>)[flag] ?? FallbackIcon;
   return (
     <g data-testid={testId} transform={`translate(${x} ${y}) scale(${size / 100})`}>
       <rect x="0" y="0" width="100" height="100" fill="transparent" />

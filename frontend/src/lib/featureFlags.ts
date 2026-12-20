@@ -13,19 +13,26 @@
 // left-to-right iteration, a merged group counts with its total span (first..last block, gaps
 // included) for further comparisons - transitive until no merge applies.
 
-export const FEATURE_FLAGS = ["zaag", "triplet_kick", "reverse_bass", "metal_wall"] as const;
+// PLG-ANF-011 (MOD-F2): the core defaults live in lib/featureCatalog.ts; the runtime
+// catalog merges plugin-contributed flags from GET /api/features on top. The exports
+// below stay as the core fallback (also used by the node unit checks).
+import {
+  CORE_FEATURE_FLAGS,
+  CORE_FEATURE_COLORS,
+  CORE_FEATURE_FLAG_PRIORITY,
+  catalogPriority,
+  catalogColor,
+  isKnownFlag,
+} from "./featureCatalog.ts";
+
+export const FEATURE_FLAGS = CORE_FEATURE_FLAGS;
 export type FeatureFlag = (typeof FEATURE_FLAGS)[number];
 
 // fixed winner priority (D-572): ZAAG -> TRIPLET_KICK -> REVERSE_BASS -> METAL_WALL
-export const FEATURE_FLAG_PRIORITY: readonly FeatureFlag[] = FEATURE_FLAGS;
+export const FEATURE_FLAG_PRIORITY: readonly string[] = CORE_FEATURE_FLAG_PRIORITY;
 
 // winner tint colors (D-572): zaag red, metal_wall orange, triplet_kick purple, reverse_bass blue
-export const FEATURE_COLORS: Record<FeatureFlag, string> = {
-  zaag: "#ef4444",
-  triplet_kick: "#a855f7",
-  reverse_bass: "#3b82f6",
-  metal_wall: "#f97316",
-};
+export const FEATURE_COLORS: Record<string, string> = CORE_FEATURE_COLORS;
 
 // dezent tint: the bar keeps its original color, the winner color is mixed in at this share
 export const FEATURE_TINT_MIX_PCT = 20; // color-mix(in srgb, <winner> 20%, currentColor)
@@ -40,27 +47,28 @@ export type FlagMap = Record<string, readonly string[]>;
 export interface FeatureGroup {
   start: number; // first block index of the span (inclusive)
   end: number; // last block index of the span (inclusive, gap blocks included after merging)
-  winner: FeatureFlag;
+  winner: string; // winning flag name (core or plugin-contributed, PLG-ANF-011)
 }
 
-function isFlag(f: string): f is FeatureFlag {
-  return (FEATURE_FLAGS as readonly string[]).includes(f);
+function isFlag(f: string): boolean {
+  return isKnownFlag(f); // PLG-ANF-011: catalog-aware (core + plugin flags)
 }
 
 // winner of one group span: strict majority first (priority order), else max count (priority tiebreak)
-export function groupWinner(blockFlags: Map<number, Set<FeatureFlag>>, start: number, end: number): FeatureFlag {
+export function groupWinner(blockFlags: Map<number, Set<string>>, start: number, end: number): string {
   const span = end - start + 1;
-  const countOf = (f: FeatureFlag) => {
+  const countOf = (f: string) => {
     let c = 0;
     for (let b = start; b <= end; b++) if (blockFlags.get(b)?.has(f)) c++;
     return c;
   };
-  for (const f of FEATURE_FLAG_PRIORITY) {
+  const priority = catalogPriority(); // PLG-ANF-011: runtime catalog order
+  for (const f of priority) {
     if (countOf(f) > span / 2) return f; // step 1: >50% wins, first hit in priority order
   }
-  let best: FeatureFlag = FEATURE_FLAG_PRIORITY[0];
+  let best: string = priority[0];
   let bestCount = -1;
-  for (const f of FEATURE_FLAG_PRIORITY) {
+  for (const f of priority) {
     const c = countOf(f);
     if (c > bestCount) {
       best = f;
@@ -73,11 +81,11 @@ export function groupWinner(blockFlags: Map<number, Set<FeatureFlag>>, start: nu
 // build the (merged) feature groups of one track; null/empty flags -> []
 export function buildFeatureGroups(flags: FlagMap | null | undefined): FeatureGroup[] {
   if (!flags) return [];
-  const blockFlags = new Map<number, Set<FeatureFlag>>();
+  const blockFlags = new Map<number, Set<string>>();
   for (const [k, v] of Object.entries(flags)) {
     const idx = Number(k);
     if (!Number.isInteger(idx) || idx < 0 || !Array.isArray(v)) continue;
-    const set = new Set<FeatureFlag>();
+    const set = new Set<string>();
     for (const f of v) if (isFlag(f)) set.add(f);
     if (set.size > 0) blockFlags.set(idx, set);
   }
@@ -116,15 +124,15 @@ export function buildFeatureGroups(flags: FlagMap | null | undefined): FeatureGr
 }
 
 // tint color (CSS) of a column/block covered by a group, else null (original bar color)
-export function tintForBlock(groups: readonly FeatureGroup[], block: number): FeatureFlag | null {
+export function tintForBlock(groups: readonly FeatureGroup[], block: number): string | null {
   for (const g of groups) {
     if (block >= g.start && block <= g.end) return g.winner;
   }
   return null;
 }
 
-export function tintColor(winner: FeatureFlag): string {
-  return `color-mix(in srgb, ${FEATURE_COLORS[winner]} ${FEATURE_TINT_MIX_PCT}%, currentColor)`;
+export function tintColor(winner: string): string {
+  return `color-mix(in srgb, ${catalogColor(winner)} ${FEATURE_TINT_MIX_PCT}%, currentColor)`; // PLG-ANF-011: catalog color
 }
 
 // D-574: per-block tint info. Every single block with at least one flag is tinted (blocks
@@ -132,8 +140,8 @@ export function tintColor(winner: FeatureFlag): string {
 // solid color-mix tint (FEATURE_TINT_MIX_PCT); several flags -> a linear gradient over the
 // flag colors in FEATURE_FLAG_PRIORITY order; the tooltip lists the flags of this block.
 export interface BlockTintInfo {
-  flags: FeatureFlag[]; // flags of the block in FEATURE_FLAG_PRIORITY order
-  colors: string[]; // FEATURE_COLORS per flag (gradient stops, same order)
+  flags: string[]; // flags of the block in catalog priority order
+  colors: string[]; // catalog color per flag (gradient stops, same order)
   tooltip: string; // comma-separated flag names of this block, e.g. "zaag, metal_wall"
 }
 
@@ -141,21 +149,21 @@ export function blockTintInfo(flags: FlagMap | null | undefined, block: number):
   if (!flags) return null;
   const raw = flags[String(block)];
   if (!Array.isArray(raw)) return null;
-  const set = new Set<FeatureFlag>();
+  const set = new Set<string>();
   for (const f of raw) if (isFlag(f)) set.add(f);
   if (set.size === 0) return null;
-  const ordered = FEATURE_FLAG_PRIORITY.filter((f) => set.has(f));
-  return { flags: ordered, colors: ordered.map((f) => FEATURE_COLORS[f]), tooltip: ordered.join(", ") };
+  const ordered = catalogPriority().filter((f) => set.has(f)); // PLG-ANF-011
+  return { flags: ordered, colors: ordered.map((f) => catalogColor(f)), tooltip: ordered.join(", ") };
 }
 
 // D-574: merge the tint infos of several blocks covered by one aggregated column into one:
 // the union of their flags in priority order (single color -> solid tint, several -> gradient)
 export function mergeTintInfos(infos: readonly (BlockTintInfo | null)[]): BlockTintInfo | null {
-  const set = new Set<FeatureFlag>();
+  const set = new Set<string>();
   for (const info of infos) if (info) for (const f of info.flags) set.add(f);
   if (set.size === 0) return null;
-  const ordered = FEATURE_FLAG_PRIORITY.filter((f) => set.has(f));
-  return { flags: ordered, colors: ordered.map((f) => FEATURE_COLORS[f]), tooltip: ordered.join(", ") };
+  const ordered = catalogPriority().filter((f) => set.has(f)); // PLG-ANF-011
+  return { flags: ordered, colors: ordered.map((f) => catalogColor(f)), tooltip: ordered.join(", ") };
 }
 
 // a layout column as needed for the icon geometry: pixel span plus the bar value (D-604:

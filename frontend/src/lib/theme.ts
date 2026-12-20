@@ -19,3 +19,20 @@ export function applyTheme(theme: string) {
   el.classList.remove("light", "dark", "black");
   el.classList.add(t);
 }
+
+// PLG-ANF-011 (MOD-F4): theme plugins contribute CSS custom properties on :root
+// (tokens from theme/tokens.json, served via GET /api/features). The per-user theme
+// class above stays in charge of light/dark/black.
+let pluginTokenKeys: string[] = [];
+
+export function applyPluginThemeTokens(tokens: Record<string, string> | null): void {
+  const el = document.documentElement;
+  for (const k of pluginTokenKeys) el.style.removeProperty(k);
+  pluginTokenKeys = [];
+  if (tokens) {
+    for (const [k, v] of Object.entries(tokens)) {
+      el.style.setProperty(k, v);
+      pluginTokenKeys.push(k);
+    }
+  }
+}

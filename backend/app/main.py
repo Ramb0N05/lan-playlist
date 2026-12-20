@@ -39,6 +39,7 @@ from .routes import (
     user,
 )
 from .plugins import admin_routes as admin_plugins
+from .plugins import public_routes as plugins_public
 from .scheduler import jobs
 from .services import reset_time  # noqa: F401  (reset-time modes, used by the scheduler)
 from .timeutil import utcnow_iso
@@ -214,7 +215,7 @@ def create_app() -> FastAPI:
         response.headers["X-App-Version"] = get_version()
         return response
 
-    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, admin_logs, admin_plugins, device):
+    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, admin_logs, admin_plugins, plugins_public, device):
         app.include_router(module.router)
 
     from .spotify.auth import auth_states
