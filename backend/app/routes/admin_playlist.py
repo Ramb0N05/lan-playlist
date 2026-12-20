@@ -13,7 +13,7 @@ from ..auth.dependencies import require_permission
 from ..config import get_settings
 from ..db import get_db
 from ..models import Event, Song, TrackCache, User, display_name_of
-from ..schemas import AdminSongAddRequest, AssignRequest, AutoShuffleRequest, ReorderRequest, ShuffleRequest
+from ..schemas import AdminSongAddRequest, AssignRequest, AutoShuffleRequest, ReAddRequest, ReorderRequest, ShuffleRequest
 from ..services.playback import get_valid_token
 from ..services.playlist import PlaylistError, add_song, assign_song, remove_song_async, reorder_song, resolve_track_id, shuffle_playlist, unassign_song
 from ..spotify.client import SpotifyClient, SpotifyError
@@ -105,6 +105,9 @@ async def get_playlist(db: Session = Depends(get_db), actor: User = Depends(requ
             "cover_url_300": cache.cover_url_300 if cache else None,  # B4: ~300px variant, frontend falls back to cover_url
             "cover_url_large": large_cover_url(cache),  # D-513: large source (smallest > 300 px)
             "waveform_complete": waveform_complete.get(s.spotify_track_id) if waveform_complete else None,  # D-536: null outside daemon mode
+            "removed": s.removed_at is not None,  # B4: played songs removed from Spotify stay listed as ENTFERNT
+            "removed_at": s.removed_at,
+            "added_by_user_id": s.added_by_user_id,  # B4: preselects the old user in the re-add dialog
         })
     return {
         "playlist_id": event.active_playlist_id,
@@ -222,6 +225,39 @@ async def admin_remove_song(song_id: int, db: Session = Depends(get_db), actor: 
     return {"ok": True}
 
 
+@router.post("/songs/{song_id}/re-add", status_code=201)
+async def readd_song_route(song_id: int, payload: ReAddRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """B4: re-add a removed song - body {user_id | null (privileged), override_comment?}.
+    Full validation chain + budget charge like a normal add (the old user is the
+    caller's preselected default), then removed_at is cleared and the song moves to
+    the end of the queue."""
+    from ..services.playlist import readd_song
+    from ..models import EventConfig
+
+    event = _active_event(db)
+    song = db.get(Song, song_id)
+    if event is None or song is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    if song.removed_at is None:
+        raise HTTPException(409, {"error": {"code": "not_removed", "message": "Song ist nicht als entfernt markiert"}})
+    target_user = None
+    if payload.user_id is not None:
+        target_user = db.get(User, payload.user_id)
+        if target_user is None:
+            raise HTTPException(404, {"error": {"code": "user_not_found", "message": "Nutzer nicht gefunden"}})
+    config = db.get(EventConfig, event.id)
+    try:
+        song = await readd_song(
+            db, SpotifyClient(), event, config, song, await get_valid_token(db, "admin") or "",
+            user=target_user, override_comment=payload.override_comment,
+        )
+    except PlaylistError as exc:
+        raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
+    return {"id": song.id, "title": song.title, "position": song.position_in_playlist}
+
+
 @router.put("/songs/{song_id}/assign")
 async def assign(song_id: int, payload: AssignRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
     event = _active_event(db)
@@ -318,18 +354,20 @@ async def clear_play_stats(db: Session = Depends(get_db), actor: User = Depends(
     waveform-invalidate endpoints (playlist.edit); no active event -> 404.
     Response {"cleared": n}; audit action play_stats_clear with event_id and row count."""
     from ..services import audit, play_counters
+    from ..services.playlist import delete_removed_songs
 
     event = _active_event(db)
     if event is None:
         raise HTTPException(404, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    removed_songs = delete_removed_songs(db, event.id)  # B4: ENTFERNT rows endgültig löschen
     n = play_counters.clear_play_counters(db, event.id)
     audit.log_action(
         db, "play_stats_clear",
-        {"event_id": event.id, "cleared": n},
+        {"event_id": event.id, "cleared": n, "removed_songs_deleted": removed_songs},
         actor_user_id=actor.id,
     )
     db.commit()
-    return {"cleared": n}
+    return {"cleared": n, "removed_songs_deleted": removed_songs}
 
 
 @router.put("/reorder")

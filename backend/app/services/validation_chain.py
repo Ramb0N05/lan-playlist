@@ -168,6 +168,8 @@ def run_chain(db: Session, ctx: ChainContext, overrides: set[str] | None = None)
 
 
 def duplicate_in_playlist(db: Session, event_id: int, spotify_track_id: str) -> bool:
+    # B4: removed songs (removed_at set) are not in the active playlist anymore and
+    # do not count as duplicates - their row is re-activated by the re-add endpoint
     return db.execute(
-        select(Song.id).where(Song.event_id == event_id, Song.spotify_track_id == spotify_track_id)
+        select(Song.id).where(Song.event_id == event_id, Song.spotify_track_id == spotify_track_id, Song.removed_at.is_(None))
     ).first() is not None

@@ -172,6 +172,11 @@ def _migrate(engine) -> None:
         # D-570: per-block song-feature flags JSON; NULL = no flag data (altrow marker)
         if "feature_flags" not in twr_cols:
             conn.execute(text("ALTER TABLE track_waveform_recording ADD COLUMN feature_flags TEXT"))
+        # B4: removed_at on songs (NULL = active; played songs removed from the
+        # Spotify playlist are kept as removed until play-stats clear)
+        song_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(songs)"))]
+        if "removed_at" not in song_cols:
+            conn.execute(text("ALTER TABLE songs ADD COLUMN removed_at TEXT"))
         # D-457: persisted rating state per play_history row + persistent play counters
         ph_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(play_history)"))]
         if "rating" not in ph_cols:

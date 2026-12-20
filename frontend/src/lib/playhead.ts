@@ -18,11 +18,14 @@ export function playheadPercent(progressMs: number, durationMs: number): number 
 // is empty or no entry carries a spotify_track_id. Used for the early song-change detection
 // (useSongChangePrewarm in hooks/polling.ts) purely from the existing status data.
 export function nextQueueSongId(
-  queue: readonly { position: number; spotify_track_id?: string | null }[],
+  queue: readonly { position: number | null; spotify_track_id?: string | null }[],
   currentPosition: number,
 ): string | null {
   if (!queue.length) return null;
-  const next = queue.find((q) => q.position === currentPosition + 1);
-  const fallback = next ?? queue.reduce((a, b) => (a.position <= b.position ? a : b));
+  // B4: removed entries carry position null and are never "next"
+  const active = queue.filter((q) => q.position != null);
+  if (!active.length) return null;
+  const next = active.find((q) => q.position === currentPosition + 1);
+  const fallback = next ?? active.reduce((a, b) => ((a.position ?? 0) <= (b.position ?? 0) ? a : b));
   return fallback?.spotify_track_id ?? null;
 }

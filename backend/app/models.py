@@ -269,6 +269,9 @@ class Song(Base):
     added_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     added_at: Mapped[str] = mapped_column(String, nullable=False)
     position_in_playlist: Mapped[int] = mapped_column(Integer, nullable=False)
+    # B4: NULL = active; set when a played song leaves the Spotify playlist (kept as
+    # "ENTFERNT" until play-stats clear deletes the row); unplayed songs are deleted hard
+    removed_at: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class PlayHistory(Base):

@@ -27,7 +27,7 @@ import type { Tonality } from "../lib/tonality";
 
 export interface SongDetail {
   song_id: number | null;
-  position: number;
+  position: number | null; // B4: null for removed queue entries
   title: string;
   artist: string;
   duration_ms: number;
@@ -156,7 +156,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
       className="space-y-1 text-sm"
     >
       {/* D-458: position as "#{position} " prefix directly before the title */}
-          <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">#{song.position} {song.title}</h2>
+          <h2 className="mb-2 text-lg font-semibold" data-testid="song-detail-title">{song.position != null ? `#${song.position} ` : ""}{song.title}</h2>
           {/* D-465: large cover, horizontally centered, always square, side = min(300px,
               dialog inner width); fixed 16px gap to the text below */}
           {cover && (

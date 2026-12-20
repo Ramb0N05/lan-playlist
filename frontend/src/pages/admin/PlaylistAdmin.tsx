@@ -8,7 +8,7 @@ import { api } from "../../api/client";
 import { usePollingQuery } from "../../hooks/polling";
 import type { AdminSong, AdminUser, Me, PlaylistView } from "../../api/types";
 import { Button, Card, IconBtn, Input, Select, formatDuration } from "../../components/ui";
-import { ConfirmDialog } from "../../components/Dialog";
+import { ConfirmDialog, Dialog } from "../../components/Dialog";
 import { SongDetailDialog, type SongDetail } from "../../components/SongDetailDialog";
 import { formatDateTime } from "../../lib/datetime";
 
@@ -88,6 +88,24 @@ export function PlaylistAdmin() {
     onSuccess: refresh,
     onError: (e: any) => setMessage(e.message),
   });
+  // B4: re-add a removed (ENTFERNT) song - opens the user-select dialog first; the
+  // old added_by user is preselected, "privileged" is possible
+  const [readdTarget, setReaddTarget] = useState<AdminSong | null>(null);
+  const [readdUser, setReaddUser] = useState("");
+  const readd = useMutation({
+    mutationFn: ({ id, userId }: { id: number; userId: number | null }) =>
+      api.post(`/api/admin/playlist/songs/${id}/re-add`, { user_id: userId, override_comment: comment || undefined }),
+    onSuccess: () => {
+      refresh();
+      setReaddTarget(null);
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
+  const openReadd = (s: AdminSong) => {
+    setReaddTarget(s);
+    // B4: the old user is preselected (via added_by_user_id), privileged otherwise
+    setReaddUser(s.added_by_user_id != null ? String(s.added_by_user_id) : "privileged");
+  };
   const reorder = useMutation({
     mutationFn: (body: { song_id: number; new_position: number }) => api.put("/api/admin/playlist/reorder", body),
     onSuccess: refresh,
@@ -425,12 +443,15 @@ export function PlaylistAdmin() {
         )}
         {/* D-104: the override comment sits directly under the heading, above the table and the mobile card list, full width */}
         <Input className="mb-2 w-full max-w-full" placeholder="Override-Kommentar (Pflicht bei Grenzwert-Übergehung)" value={comment} onChange={(e) => setComment(e.target.value)} data-testid="override-comment" />
-        {isMobile ? (
+        {/* B4: removed (ENTFERNT) songs render in their own section below the active list */}
+        {(() => {
+          const activeSongs = p?.songs?.filter((s) => !s.removed) ?? [];
+          return isMobile ? (
           // T5: below md one card per song; all data-testids identical to the table variant
           <div className="space-y-2" data-testid="playlist-cards">
             {/* E8: mobile song cards use equal padding on every side (p-2), so the
                 action buttons no longer stick to the card's bottom edge */}
-            {p?.songs?.map((s) => (
+            {activeSongs.map((s) => (
               <div key={s.id} className="space-y-1 rounded-lg border border-neutral-800 p-2" data-testid={`song-row-${s.id}`}>
                 {/* B6: cover spans all text lines; duration + timestamp + user are own lines under the artist */}
                 <div className="flex items-center gap-2">
@@ -470,7 +491,7 @@ export function PlaylistAdmin() {
               </tr>
             </thead>
             <tbody>
-              {p?.songs?.map((s) => (
+              {(p?.songs?.filter((s) => !s.removed) ?? []).map((s) => (
                 <tr key={s.id} data-testid={`song-row-${s.id}`} className="border-b border-neutral-800 last:border-0">
                   <td className="px-1.5 py-0.5">{s.position}</td>
                   {/* C8: uniform 2px vertical padding per song row (py-0.5) */}
@@ -496,8 +517,75 @@ export function PlaylistAdmin() {
               ))}
             </tbody>
           </table>
-        )}
+        );
+        })()}
       </Card>
+
+      {/* B4: removed (ENTFERNT) songs in their own section with a re-add button each;
+          the button opens the user-select dialog (old user preselected, privileged possible) */}
+      {(p?.songs?.some((s) => s.removed)) && (
+        <Card>
+          <h2 className="mb-2 text-lg font-semibold">Entfernt</h2>
+          <ul className="space-y-1 text-sm" data-testid="removed-songs">
+            {(p?.songs?.filter((s) => s.removed) ?? []).map((s) => (
+              <li
+                key={s.id}
+                className="relative flex h-[72px] items-center gap-2 overflow-hidden rounded-lg bg-neutral-900/60 px-2 py-1 opacity-70 grayscale"
+                data-testid={`removed-song-${s.id}`}
+              >
+                <span className="entfernt-stamp" data-testid={`removed-song-${s.id}-stamp`} aria-hidden="true">
+                  ENTFERNT
+                </span>
+                {s.cover_url && <img src={s.cover_url} alt="" className="cover-img relative z-10 h-12 w-12 rounded object-cover" data-testid={`removed-cover-${s.id}`} />}
+                <span className="relative z-10 min-w-0 flex-1">
+                  <div className="truncate">{s.title}</div>
+                  <div className="truncate text-neutral-400">{s.artist}</div>
+                  <div className="truncate text-neutral-500">{formatDuration(s.duration_ms)}</div>
+                </span>
+                <Button testId={`readd-${s.id}`} onClick={() => openReadd(s)} disabled={readd.isPending}>
+                  Erneut hinzufügen
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      {/* B4: re-add dialog - user select (old user preselected) + privileged option */}
+      {readdTarget && (
+        <Dialog testId="readd-dialog" onClose={() => setReaddTarget(null)} className="w-96" closeTestId="readd-dialog-close">
+          <h3 className="mb-2 text-lg font-semibold">Erneut hinzufügen: {readdTarget.title}</h3>
+          <div className="mb-2 text-sm text-neutral-400">
+            Budget wird normal abgerechnet. Nutzer wählen (alter Nutzer vorausgewählt):
+          </div>
+          <Select
+            value={readdUser}
+            onChange={(e) => setReaddUser(e.target.value)}
+            data-testid="readd-user-select"
+            className="mb-3 w-full"
+          >
+            <option value="privileged">privileged (kein Nutzerbudget)</option>
+            {users.data?.users?.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.display_name || u.username} ({u.username})
+              </option>
+            ))}
+          </Select>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setReaddTarget(null)} testId="readd-cancel">
+              Abbrechen
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!readdUser || readd.isPending}
+              onClick={() => readd.mutate({ id: readdTarget.id, userId: readdUser === "privileged" ? null : Number(readdUser) })}
+              testId="readd-confirm"
+            >
+              Hinzufügen
+            </Button>
+          </div>
+        </Dialog>
+      )}
 
       {/* D-458: song detail dialog from the playlist covers */}
       {detail && <SongDetailDialog song={detail} onClose={() => setDetail(null)} />}

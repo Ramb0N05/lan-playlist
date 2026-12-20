@@ -113,7 +113,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   });
 
   const openDetail = (q: {
-    position: number;
+    position: number | null; // B4: null for removed queue entries
     title: string;
     artist: string;
     duration_ms: number;
@@ -249,10 +249,12 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   }, [waveformMode, waveforms.data, s?.current, s?.queue]);
   // the currently recording card is the only "live" one (individual rects, bar-in keyframes)
   const liveTrackId = s?.current?.waveform_recording_status === "growing" ? s.current.spotify_track_id : null;
-  // stable testIds per queue position (memoized -> memo() on the card sees stable props)
+  // stable testIds per queue position (memoized -> memo() on the card sees stable props);
+  // B4: removed entries have position null and get song-id-based ids instead
   const testIdsByPos = useMemo(() => {
     const m = new Map<number, { row: string; cover: string; progress: string; bar: string }>();
     for (const q of s?.queue ?? []) {
+      if (q.position == null) continue;
       m.set(q.position, { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" });
     }
     return m;
@@ -261,6 +263,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const trailingByPos = useMemo(() => {
     const m = new Map<number, ReactNode>();
     for (const q of s?.queue ?? []) {
+      if (q.position == null) continue;
       m.set(
         q.position,
         q.privileged ? (
@@ -285,18 +288,20 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   }, [s?.queue, s?.default_role]);
   const openDetailCb = useCallback((q: Parameters<typeof openDetail>[0]) => openDetail(q), [s?.default_role]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // D-447: the queue entry with the latest added_at (empty queue -> no line)
-  const lastAdded = s?.queue?.length ? s.queue.reduce((a, b) => ((b.added_at ?? "") >= (a.added_at ?? "") ? b : a)) : null;
+  // D-447: the queue entry with the latest added_at (empty queue -> no line);
+  // B4: removed entries (position null) are not candidates
+  const activeQueue = s?.queue?.filter((q) => q.position != null) ?? [];
+  const lastAdded = activeQueue.length ? activeQueue.reduce((a, b) => ((b.added_at ?? "") >= (a.added_at ?? "") ? b : a)) : null;
   // D-456: next-up song - no current song -> smallest queue position; current song with
-  // position p -> smallest position > p; none left -> no line
+  // position p -> smallest position > p; none left -> no line (B4: active entries only)
   const nextUp = (() => {
-    const q = s?.queue ?? [];
+    const q = activeQueue;
     if (!q.length) return null;
-    if (!s?.current) return q.reduce((a, b) => (a.position <= b.position ? a : b));
+    if (!s?.current) return q.reduce((a, b) => (a.position! <= b.position! ? a : b));
     const curPos = s.current.position;
-    const candidates = q.filter((e) => e.position > curPos);
+    const candidates = q.filter((e) => e.position! > curPos);
     if (!candidates.length) return null;
-    return candidates.reduce((a, b) => (a.position <= b.position ? a : b));
+    return candidates.reduce((a, b) => (a.position! <= b.position! ? a : b));
   })();
 
   return (
@@ -486,9 +491,11 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 complete: waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false,
                 recordMode: isCurrent ? (s?.current?.waveform_record_mode ?? null) : null,
               });
+              // B4: removed entries have position null -> key and testids fall back to the song id
+              const rowKey = q.position ?? `removed-${q.song_id}`;
               return (
                 <QueueSongCard
-                  key={q.position}
+                  key={rowKey}
                   item={q}
                   isCurrent={isCurrent}
                   progressMs={isCurrent && s.current ? progressMs : 0}
@@ -514,8 +521,12 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                     isCurrent &&
                     (s?.current?.waveform_record_mode === "initial" || s?.current?.waveform_record_mode === "full_revalidation")
                   }
-                  trailing={trailingByPos.get(q.position)}
-                  testIds={testIdsByPos.get(q.position) ?? { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" }}
+                  trailing={q.position != null ? trailingByPos.get(q.position) : undefined}
+                  testIds={
+                    q.position != null
+                      ? (testIdsByPos.get(q.position) ?? { row: `queue-item-${q.position}`, cover: `cover-${q.position}`, progress: `queue-progress-${q.position}`, bar: "progress-bar" })
+                      : { row: `queue-item-removed-${q.song_id}`, cover: `cover-removed-${q.song_id}`, progress: `queue-progress-removed-${q.song_id}`, bar: "progress-bar" }
+                  }
                 />
               );
             })

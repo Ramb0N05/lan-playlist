@@ -400,7 +400,7 @@ def test_d601_clear_endpoint_clears_and_audits(client, db, event):
     assert r.status_code == 200
     r = client.post("/api/admin/playlist/play-stats/clear")
     assert r.status_code == 200
-    assert r.json() == {"cleared": 2}
+    assert r.json() == {"cleared": 2, "removed_songs_deleted": 0}
     db.commit()
     for tid in ("tC", "tD"):
         c = _counter(db, event, tid)

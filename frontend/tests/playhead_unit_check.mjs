@@ -46,6 +46,19 @@ assert(playheadPercent(NaN, 200_000) === 0, "NaN progress must be 0%");
   assert(nextQueueSongId(q, 99) === "t1", "D-585: unknown position -> lowest position");
 }
 
+// 6) B4: removed queue entries (position null) are never "next" and never win the
+//    lowest-position fallback
+{
+  const q = [
+    { position: 1, spotify_track_id: "t1" },
+    { position: null, removed: true, spotify_track_id: "gone" },
+    { position: 2, spotify_track_id: "t2" },
+  ];
+  assert(nextQueueSongId(q, 1) === "t2", "B4: removed entry (position null) skipped for next");
+  assert(nextQueueSongId(q, 2) === "t1", "B4: wrap-around ignores removed entries");
+  assert(nextQueueSongId([{ position: null, removed: true, spotify_track_id: "gone" }], 1) === null, "B4: only removed entries -> null");
+}
+
 if (failures) {
   console.error(`${failures} playhead check(s) failed`);
   process.exit(1);

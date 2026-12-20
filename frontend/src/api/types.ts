@@ -49,7 +49,9 @@ export interface PublicStatus {
     latency_ms?: number | null; // D-521: measured transport delay of the last heartbeat beat
   } | null;
   queue: {
-    position: number;
+    position: number | null; // B4: null for removed songs (listed at the end)
+    removed?: boolean; // B4: played song removed from the Spotify playlist (ENTFERNT)
+    removed_at?: string | null; // B4
     title: string;
     artist: string;
     duration_ms: number;
@@ -133,6 +135,9 @@ export interface AdminSong {
   privileged: boolean;
   spotify_track_id: string; // D-458: Spotify link in the detail dialog
   waveform_complete?: boolean | null; // D-536: daemon mode only - coverage == 1.0; null in api/off mode
+  removed?: boolean; // B4: played song removed from the Spotify playlist (ENTFERNT section)
+  removed_at?: string | null; // B4
+  added_by_user_id?: number | null; // B4: preselects the old user in the re-add dialog
 }
 
 export interface PlaylistView {

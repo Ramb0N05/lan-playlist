@@ -186,11 +186,17 @@ async def public_status(db: Session = Depends(get_db)):
     from ..services.playlist import song_display_fields
 
     queue = []
-    for s in songs:
+    # B4: removed songs (played songs that left the Spotify playlist) are appended at
+    # the end with removed=true and position=null; only active songs carry positions
+    active_songs = [s for s in songs if s.removed_at is None]
+    removed_songs = sorted((s for s in songs if s.removed_at is not None), key=lambda s: s.removed_at or "")
+    for s in [*active_songs, *removed_songs]:
         # MOD-383: display fallback chain - Song values, else TrackCache, else the track id
         title, artist, duration_ms = song_display_fields(s, caches.get(s.spotify_track_id))
         queue.append({
-            "position": s.position_in_playlist,
+            "position": s.position_in_playlist if s.removed_at is None else None,
+            "removed": s.removed_at is not None,  # B4
+            "removed_at": s.removed_at,  # B4
             "title": title,
             "artist": artist,
             "duration_ms": duration_ms,
@@ -241,7 +247,7 @@ async def public_status(db: Session = Depends(get_db)):
         "current": current,
         "day_index": day_index,  # D-462
         "queue": queue,
-        "total_duration_ms": sum(q["duration_ms"] for q in queue),  # MOD-383: resolved display durations
+        "total_duration_ms": sum(q["duration_ms"] for q in queue if not q.get("removed")),  # MOD-383 + B4: active songs only
         "next_reset_ts": next_reset,
         "playlist_url": f"https://open.spotify.com/playlist/{playlist_id}",
         "default_role": default_role_name,

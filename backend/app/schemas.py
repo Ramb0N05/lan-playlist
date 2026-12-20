@@ -232,6 +232,13 @@ class AssignRequest(BaseModel):
     override_comment: str | None = None
 
 
+class ReAddRequest(BaseModel):
+    # B4: user_id null -> privileged re-add; otherwise the chosen user is charged
+    # the normal budget like a fresh add
+    user_id: int | None = None
+    override_comment: str | None = None
+
+
 class ReorderRequest(BaseModel):
     song_id: int
     new_position: int

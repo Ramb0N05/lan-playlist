@@ -11,10 +11,10 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from ..models import Event, EventConfig, PlayHistory, Song, TrackCache, User, UserEventState, display_name_of
+from ..models import Event, EventConfig, PlayHistory, Song, TrackCache, TrackWaveformRecording, User, UserEventState, display_name_of
 from ..spotify.links import LinkParseError, parse_track_link
 from ..timeutil import utcnow_iso
 from . import audit, budget
@@ -361,6 +361,57 @@ def song_played(db: Session, song: Song) -> bool:
     return db.execute(select(PlayHistory.id).where(PlayHistory.song_id == song.id)).first() is not None
 
 
+def _current_playing_track_id(db: Session) -> str | None:
+    """B4: the track id of the currently playing song, read straight from the stored
+    sources (watchdog snapshot current_track, else the daemon report matched by
+    title/artist). Read-only on purpose: it is also called inside the reconcile's
+    write transaction, where build_current_playback_state's cache-fallback commits
+    must not run."""
+    from ..models import AppSetting, PlaybackDevice
+
+    watchdog_raw = db.get(AppSetting, "watchdog_last")
+    if watchdog_raw and watchdog_raw.value:
+        try:
+            track = json.loads(watchdog_raw.value).get("current_track")
+        except Exception:
+            track = None
+        if track:
+            return track
+    device = db.execute(select(PlaybackDevice)).scalars().first()
+    if device is not None and device.last_report_json:
+        try:
+            playback = (json.loads(device.last_report_json) or {}).get("playback") or {}
+        except Exception:
+            playback = {}
+        tid = playback.get("track_id") or playback.get("spotify_track_id")
+        if tid:
+            return tid
+        title = playback.get("title")
+        if title:
+            from .playback.matching import _artist_matches, _norm_text
+
+            event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
+            if event is not None:
+                for s in db.execute(select(Song).where(Song.event_id == event.id)).scalars().all():
+                    if _norm_text(s.title) == _norm_text(title) and _artist_matches(s.artist, playback.get("artist")):
+                        return s.spotify_track_id
+    return None
+
+
+def song_was_played(db: Session, event: Event, song: Song) -> bool:
+    """B4: "played" = PlayHistory entry for the song OR a song_play_counters row with
+    plays + partial_plays > 0 OR the song is currently playing (counts as partial play).
+    Only unplayed songs are hard-deleted on removal; played ones get removed_at."""
+    if song_played(db, song):
+        return True
+    from ..models import SongPlayCounter
+
+    counter = db.get(SongPlayCounter, (event.id, song.spotify_track_id))
+    if counter is not None and (counter.plays + counter.partial_plays) > 0:
+        return True
+    return _current_playing_track_id(db) == song.spotify_track_id
+
+
 def song_display_fields(song: Song, cache: TrackCache | None) -> tuple[str, str, int]:
     """MOD-383: DB-only display fallback for a queue row (never calls Spotify):
     Song values when the stored title is usable, else TrackCache values (duration
@@ -393,7 +444,11 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
         state = budget.get_state(db, event.id, song.added_by_user_id, day_index)
         if state is not None:
             state.budget_remaining_sec += song.duration_ms // 1000
-    db.delete(song)
+    if song_was_played(db, event, song):
+        # B4: played songs stay as removed (ENTFERNT) instead of a hard delete
+        song.removed_at = utcnow_iso()
+    else:
+        db.delete(song)
     renumber_positions(db, event.id)
     # T4: a removal with an override comment is logged as song_remove_override
     audit.log_action(
@@ -405,6 +460,99 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
         comment=override_comment,
     )
     db.commit()
+
+
+async def readd_song(db: Session, spotify_client, event: Event, config: EventConfig, song: Song, admin_token: str, *, user: User | None, override_comment: str | None = None) -> Song:
+    """B4: re-add a removed song (removed_at set) - full validation chain + budget
+    charge like a normal add (ANF-036), then removed_at is cleared and the song
+    moves to the end of the active queue. The old added_by_user is the default
+    choice of the caller (admin dialog); privileged re-add is possible."""
+    from fastapi.concurrency import run_in_threadpool
+
+    track_id = song.spotify_track_id
+
+    def _validate() -> tuple:
+        state = None
+        if user is not None:
+            day_index = _current_day_index(db, event)
+            state = budget.ensure_state(db, event, config, user.id, day_index)
+        ctx = ChainContext(
+            event=event, config=config, state=state,
+            track_duration_ms=song.duration_ms,
+            # B4: the removed row itself does not count as duplicate (removed_at set);
+            # another ACTIVE row with the same track still does
+            duplicate=duplicate_in_playlist(db, event.id, track_id),
+            privileged=user is None,
+        )
+        try:
+            fired = run_chain(db, ctx, overrides=set())
+        except ChainViolation as exc:
+            db.rollback()
+            raise PlaylistError(exc.status, exc.code, exc.message, exc.details)
+        if fired and not override_comment:
+            db.rollback()
+            raise PlaylistError(422, "comment_required", "Bei Grenzwert-Übergehung ist ein Kommentar Pflicht (ANF-034)")
+        return state, fired
+
+    state, fired = await run_in_threadpool(_validate)
+
+    response = await spotify_client.add_items(event.active_playlist_id, [f"spotify:track:{track_id}"], admin_token)
+    snapshot = (response or {}).get("snapshot_id")
+
+    def _persist() -> Song:
+        if snapshot:
+            _store_snapshot(db, event.id, snapshot)
+        _set_sync_pending(db, event.id)  # D-101
+        song.removed_at = None
+        song.added_by_user_id = user.id if user else None
+        song.added_at = utcnow_iso()
+        active_count = db.execute(
+            select(func.count(Song.id)).where(Song.event_id == event.id, Song.removed_at.is_(None))
+        ).scalar_one()
+        song.position_in_playlist = active_count + 1
+        if user is not None and state is not None:
+            state.budget_remaining_sec -= song.duration_ms // 1000
+        action = "song_add_override" if fired else "song_add"
+        audit.log_action(
+            db, action,
+            {
+                "event_id": event.id, "song_id": song.id, "spotify_track_id": track_id,
+                "user_id": user.id if user else None,
+                "added_by_user_id": user.id if user else None,
+                "added_by": display_name_of(user) if user else None,
+                "title": song.title, "artist": song.artist,
+                "readded": True,
+                "overridden_steps": fired,
+            },
+            actor_user_id=user.id if user else None,
+            spotify_snapshot_id=snapshot,
+            comment=override_comment,
+        )
+        renumber_positions(db, event.id)
+        db.commit()
+        return song
+
+    return await run_in_threadpool(_persist)
+
+
+def delete_removed_songs(db: Session, event_id: int) -> int:
+    """B4: permanently delete all removed songs of the event (used by the
+    play-stats clear endpoint) including their play_history and daemon waveform
+    recording rows. Returns the number of deleted song rows."""
+    removed = db.execute(
+        select(Song).where(Song.event_id == event_id, Song.removed_at.isnot(None))
+    ).scalars().all()
+    for song in removed:
+        db.execute(delete(PlayHistory).where(PlayHistory.song_id == song.id))
+        db.execute(
+            delete(TrackWaveformRecording).where(
+                TrackWaveformRecording.event_id == event_id,
+                TrackWaveformRecording.spotify_track_id == song.spotify_track_id,
+            )
+        )
+        db.delete(song)
+    db.flush()
+    return len(removed)
 
 
 async def reorder_song(db: Session, spotify_client, event: Event, song: Song, new_position: int, admin_token: str, actor: User) -> None:
@@ -470,9 +618,11 @@ async def unassign_song(db: Session, event: Event, song: Song, actor: User) -> N
 
 
 def renumber_positions(db: Session, event_id: int) -> None:
-    """Positions are always consecutive 1..N matching the playlist order (no duplicates)."""
+    """Positions are always consecutive 1..N matching the playlist order (no duplicates).
+    B4: removed songs (removed_at set) keep their old position and are skipped - only
+    active songs are renumbered."""
     songs = db.execute(
-        select(Song).where(Song.event_id == event_id).order_by(Song.position_in_playlist, Song.id)
+        select(Song).where(Song.event_id == event_id, Song.removed_at.is_(None)).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
     for i, s in enumerate(songs, start=1):
         s.position_in_playlist = i
@@ -749,6 +899,9 @@ def _reconcile_playlist_sync_txn(db: Session, event: Event, entries: list[tuple[
             added += 1
         else:
             song.position_in_playlist = pos
+            # B4: the song is back in the Spotify playlist -> clear the removed mark
+            if song.removed_at is not None:
+                song.removed_at = None
             # MOD-383: repair rows created before the flush fix (title == track id or
             # empty artist) from the TrackCache within the same sync run
             cache = db.get(TrackCache, tid)
@@ -765,8 +918,14 @@ def _reconcile_playlist_sync_txn(db: Session, event: Event, entries: list[tuple[
                 from ..models import PlayHistory
 
                 db.execute(__import__("sqlalchemy").delete(PlayHistory).where(PlayHistory.song_id == song.id))
-                db.delete(song)
-                removed += 1
+                if song.removed_at is None and song_was_played(db, event, song):
+                    # B4: played song left the Spotify playlist -> keep as ENTFERNT
+                    # (play counters deliberately survive, D-457)
+                    song.removed_at = utcnow_iso()
+                    removed += 1
+                elif song.removed_at is None:
+                    db.delete(song)
+                    removed += 1
     else:
         import logging
 

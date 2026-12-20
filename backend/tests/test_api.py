@@ -955,3 +955,107 @@ def test_b11_status_stream_first_event_is_snapshot(client, seeded):
                 break
     assert event_name == "snapshot"
     assert data is not None and "position_ms" in data and "waveform_live" in data
+
+
+# --- B4: removed songs in queue/admin views + re-add endpoint ---
+
+
+def test_b4_api_queue_lists_removed_at_end_and_admin_flags(client, api_db, seeded, monkeypatch):
+    """B4: public queue carries removed songs at the end (removed=true, position=null),
+    admin playlist carries removed/removed_at; total duration counts active only."""
+    from app.models import Song
+    from app.timeutil import utcnow_iso
+
+    now = datetime.now(timezone.utc)
+    active = Song(event_id=seeded["event"].id, spotify_track_id="a" * 22, title="Aktiv", artist="X",
+                 duration_ms=60000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=1)
+    removed = Song(event_id=seeded["event"].id, spotify_track_id="r" * 22, title="Alt", artist="Y",
+                  duration_ms=30000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2,
+                  removed_at=utcnow_iso())
+    api_db.add_all([active, removed])
+    api_db.commit()
+
+    r = client.get("/api/public/status")
+    assert r.status_code == 200, r.text
+    queue = r.json()["queue"]
+    assert [q["spotify_track_id"] for q in queue] == ["a" * 22, "r" * 22]
+    assert queue[0]["removed"] is False and queue[0]["position"] == 1
+    assert queue[1]["removed"] is True and queue[1]["position"] is None and queue[1]["removed_at"]
+    assert r.json()["total_duration_ms"] == 60000  # removed not counted
+
+    _login(client, "admin", "admin-password-123")
+    r = client.get("/api/admin/playlist")
+    assert r.status_code == 200, r.text
+    rows = {s["spotify_track_id"]: s for s in r.json()["songs"]}
+    assert rows["a" * 22]["removed"] is False
+    assert rows["r" * 22]["removed"] is True and rows["r" * 22]["removed_at"]
+
+
+def test_b4_api_readd_endpoint(client, api_db, seeded, monkeypatch):
+    """B4: POST /api/admin/playlist/songs/{id}/re-add reactivates a removed song with
+    the chosen user (budget charged) - 404 without removed mark is rejected as 409."""
+    from app.models import Song, UserEventState
+    from app.timeutil import utcnow_iso
+    from sqlalchemy import select
+    import app.routes.admin_playlist as ap
+    import app.services.playback as playback
+
+    now = datetime.now(timezone.utc)
+    removed = Song(event_id=seeded["event"].id, spotify_track_id="r" * 22, title="Alt", artist="Y",
+                   duration_ms=120000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=3,
+                   removed_at=utcnow_iso())
+    api_db.add(removed)
+    api_db.commit()
+
+    class FakeSpotify:
+        async def add_items(self, *a, **k):
+            return {"snapshot_id": "snap-readd"}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(ap, "SpotifyClient", lambda: FakeSpotify())
+    monkeypatch.setattr(ap, "get_valid_token", fake_token)
+    monkeypatch.setattr(playback, "get_valid_token", fake_token)
+
+    _login(client, "admin", "admin-password-123")
+    # not removed -> 409
+    r = client.post("/api/admin/playlist/songs/999999/re-add", json={"user_id": seeded["user"].id})
+    assert r.status_code == 404
+    r = client.post(f"/api/admin/playlist/songs/{removed.id}/re-add", json={"user_id": None})
+    assert r.status_code == 201, r.text
+    api_db.expire_all()
+    row = api_db.get(Song, removed.id)
+    assert row.removed_at is None and row.position_in_playlist == 1
+
+    # re-add with a user charges the day-1 budget (10 min - 120 s)
+    removed.removed_at = utcnow_iso()
+    api_db.commit()
+    r = client.post(f"/api/admin/playlist/songs/{removed.id}/re-add", json={"user_id": seeded["user"].id})
+    assert r.status_code == 201, r.text
+    state = api_db.execute(
+        select(UserEventState).where(UserEventState.event_id == seeded["event"].id, UserEventState.user_id == seeded["user"].id)
+    ).scalar_one()
+    assert state.budget_remaining_sec == 10 * 60 - 120
+    api_db.expire_all()
+    assert api_db.get(Song, removed.id).removed_at is None
+
+
+def test_b4_api_clear_play_stats_deletes_removed_rows(client, api_db, seeded):
+    """B4: play-stats clear also permanently deletes removed song rows."""
+    from app.models import Song
+    from app.timeutil import utcnow_iso
+    from sqlalchemy import select
+
+    now = datetime.now(timezone.utc)
+    removed = Song(event_id=seeded["event"].id, spotify_track_id="r" * 22, title="Alt", artist="Y",
+                   duration_ms=1000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=2,
+                   removed_at=utcnow_iso())
+    api_db.add(removed)
+    api_db.commit()
+    _login(client, "admin", "admin-password-123")
+    r = client.post("/api/admin/playlist/play-stats/clear")
+    assert r.status_code == 200, r.text
+    assert r.json()["removed_songs_deleted"] == 1
+    api_db.expire_all()
+    assert api_db.execute(select(Song.id).where(Song.id == removed.id)).first() is None

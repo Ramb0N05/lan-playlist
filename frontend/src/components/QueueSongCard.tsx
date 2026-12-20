@@ -11,7 +11,8 @@ import type { Tonality } from "../lib/tonality";
 import { exportWaveformJson } from "../lib/export";
 
 export interface QueueSongItem {
-  position: number;
+  position: number | null; // B4: null for removed songs (ENTFERNT, no position number)
+  removed?: boolean; // B4: played song removed from the Spotify playlist
   title: string;
   artist: string;
   duration_ms: number;
@@ -37,7 +38,7 @@ export interface QueueSongTestIds {
 // otherwise cancel the 300 ms reset before it fires (stuck bar after a change to an
 // unknown song). The previous position's bar is captured before lastBarRef is
 // overwritten, so the wipe-out works for known AND unknown song changes alike.
-export function useQueueWipe<T extends { position: number; song_id?: number | null; duration_ms: number }>(
+export function useQueueWipe<T extends { position: number | null; song_id?: number | null; duration_ms: number }>(
   items: T[] | undefined,
   currentSongId: number | null | undefined,
   progressMs: number,
@@ -122,15 +123,23 @@ export const QueueSongCard = memo(function QueueSongCard({
   featuresVisible?: boolean; // D-603: false -> feature-group icons hidden (tints stay), default true
 }) {
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
+  const removed = !!item.removed; // B4: ENTFERNT card - grayscale, stamp, no position number
   return (
     <li
       data-testid={testIds.row}
+      data-removed={removed || undefined}
       // B6: every queue row is its own card; E8: no border (aendert D-429), the position
       // span gets a fixed width (room for three-digit positions) so the rest never shifts
       className={`relative flex h-[72px] items-center gap-1 overflow-hidden rounded-lg px-2 py-1 ${
         isCurrent ? "font-semibold text-emerald-300" : ""
-      }`}
+      } ${removed ? "opacity-70 grayscale" : ""}`}
     >
+      {/* B4: diagonal red ENTFERNT stamp over the removed card */}
+      {removed && (
+        <span className="entfernt-stamp" data-testid={`${testIds.row}-removed-stamp`} aria-hidden="true">
+          ENTFERNT
+        </span>
+      )}
       {/* D-453/D-541: waveform (bars + Energy/Tonart/BPM badge row) as a dezent background
           over the whole card, behind all content, via the shared WaveformDisplay helper;
           D-470: in mode "off" nothing waveform-related is rendered at all; D-485:
@@ -180,7 +189,11 @@ export const QueueSongCard = memo(function QueueSongCard({
           D-463: right-aligned so the gap from the position text to the cover equals
           the gap from the cover to the text block */}
       {/* D-604: waveform-text-shadow on the card text lines (they sit above the waveform) */}
-      <span className="waveform-text-shadow relative z-10 w-[35px] shrink-0 self-center text-center text-neutral-400">#{item.position}</span>
+      {/* B4: removed cards show no position number */}
+      {!removed && (
+        <span className="waveform-text-shadow relative z-10 w-[35px] shrink-0 self-center text-center text-neutral-400">#{item.position}</span>
+      )}
+      {removed && <span className="relative z-10 w-[35px] shrink-0" aria-hidden="true" />}
       {item.cover_url && (
         // MOD-398 (D-088): queue covers are 48x48 (h-12 w-12); relative + z-10 above the progress fill
         <img
