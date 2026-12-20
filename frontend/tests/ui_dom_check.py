@@ -3447,8 +3447,8 @@ def main() -> int:
             tab_ids = [b.get_attribute("data-testid") for b in has("admin-tabs").find_elements(By.CSS_SELECTOR, "button")]
             assert tab_ids == [
                 "tab-events", "tab-users", "tab-roles", "tab-playlist", "tab-monitoring",
-                "tab-audit", "tab-logs-backend", "tab-logs-daemon", "tab-stats",
-            ], f"D-441: tab order must be events,users,roles,playlist,monitoring,audit,logs-backend,logs-daemon,stats: {tab_ids}"
+                "tab-audit", "tab-logs-backend", "tab-logs-daemon", "tab-stats", "tab-plugins",
+            ], f"D-441: tab order must be events,users,roles,playlist,monitoring,audit,logs-backend,logs-daemon,stats,plugins: {tab_ids}"
             tabs_cls = has("admin-tabs").get_attribute("class") or ""
             assert "justify-center" in tabs_cls, f"E5: admin tabs must be centered: {tabs_cls!r}"
 

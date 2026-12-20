@@ -85,6 +85,7 @@ PERMISSIONS = [
     "logs.audit.view",  # B5: renamed from audit.view; guards GET /api/admin/audit + POST revert
     "logs.backend.view",  # D-106: replaces audit.view on GET /api/admin/logs/backend
     "logs.daemon.view",  # D-106: replaces audit.view on GET /api/admin/logs/daemon
+    "plugins.manage",  # PLG-ANF-009: admin tab "Plugins" + /api/admin/plugins routes
 ]
 
 ALL_PERMISSIONS = {p: True for p in PERMISSIONS}
