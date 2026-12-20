@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Event, EventConfig, Song, SunriseTime, UserEventState
-from ..timeutil import parse_iso
+from ..timeutil import parse_iso_or_none
 
 
 class ChainViolation(Exception):
@@ -46,7 +46,10 @@ class ChainContext:
 
 def _check_event_window(ctx: ChainContext) -> None:
     now = ctx.now
-    if now < parse_iso(ctx.event.start_ts) or now > parse_iso(ctx.event.end_ts):
+    # B6: blank ISO fields count as unset and never raise (empty string must not 500)
+    start = parse_iso_or_none(ctx.event.start_ts)
+    end = parse_iso_or_none(ctx.event.end_ts)
+    if (start is not None and now < start) or (end is not None and now > end):
         raise ChainViolation("event_window", 403, "event_window", "Zugabe nur innerhalb des Veranstaltungs-Zeitraums möglich (ANF-005)")
 
 
@@ -60,7 +63,10 @@ def _check_add_after_sunrise(ctx: ChainContext, db: Session) -> None:
     ).scalar_one_or_none()
     if row is None:
         return  # no sunrise computed yet -> window rule cannot apply
-    if ctx.now < parse_iso(row.sunrise_ts):
+    sunrise = parse_iso_or_none(row.sunrise_ts)
+    if sunrise is None:
+        return  # B6: blank sunrise counts as unset
+    if ctx.now < sunrise:
         raise ChainViolation(
             "add_after_sunrise", 403, "add_after_sunrise",
             "Zugaben sind erst ab Sonnenaufgang möglich (ANF-016)",
@@ -69,9 +75,11 @@ def _check_add_after_sunrise(ctx: ChainContext, db: Session) -> None:
 
 
 def _check_latest_add_time(ctx: ChainContext) -> None:
-    if ctx.event.latest_add_time is None:
+    # B6: None AND empty/whitespace strings count as unset (previously '' -> 500)
+    latest = parse_iso_or_none(ctx.event.latest_add_time)
+    if latest is None:
         return
-    if ctx.now > parse_iso(ctx.event.latest_add_time):
+    if ctx.now > latest:
         raise ChainViolation(
             "latest_add_time", 403, "latest_add_time",
             "Der späteste Zugabetermin ist überschritten (ANF-002)",

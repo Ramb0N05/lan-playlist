@@ -20,6 +20,13 @@ def parse_iso(ts: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def parse_iso_or_none(ts: str | None) -> datetime | None:
+    """Blank or missing timestamps count as unset (B6: '' must not raise)."""
+    if ts is None or not ts.strip():
+        return None
+    return parse_iso(ts)
+
+
 def to_iso(dt: datetime) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)

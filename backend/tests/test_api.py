@@ -861,3 +861,66 @@ def test_d544_status_record_mode_tree(client, api_db, seeded, monkeypatch):
         assert snap["waveform_record_mode"] is None
     finally:
         device_routes._wf_sessions.clear()
+
+
+# --- B6: empty latest_add_time must not 500 the validation chain ---
+
+
+def test_b6_parse_iso_or_none_treats_blank_as_unset():
+    from app.timeutil import parse_iso, parse_iso_or_none
+
+    assert parse_iso_or_none(None) is None
+    assert parse_iso_or_none("") is None
+    assert parse_iso_or_none("   ") is None
+    assert parse_iso_or_none("2025-01-01T12:00:00+00:00") is not None
+    with pytest.raises(ValueError):
+        parse_iso("")  # strict parser still rejects blank input
+
+
+def test_b6_latest_add_time_blank_string_is_unset(db, event, user):
+    from app.services.validation_chain import ChainContext, _check_latest_add_time
+    from app.models import EventConfig
+
+    config = db.get(EventConfig, event.id)
+    for blank in (None, "", "   "):
+        event.latest_add_time = blank
+        ctx = ChainContext(event=event, config=config, state=None, track_duration_ms=1000, duplicate=False)
+        _check_latest_add_time(ctx)  # must not raise
+
+
+def test_b6_api_user_add_with_empty_latest_add_time(client, api_db, seeded, monkeypatch):
+    """B6 regression: POST /api/me/songs with latest_add_time='' -> 201 (not 500),
+    budget reduced by the track duration, song_add audit entry written."""
+    from app.models import AuditLog, Song, UserEventState
+    from sqlalchemy import select
+    import app.routes.user as up
+    import app.services.playback as playback
+
+    event = seeded["event"]
+    event.latest_add_time = ""  # the reported bug: empty string instead of None
+    api_db.commit()
+
+    class FakeSpotify:
+        async def get_track(self, track_id, token):
+            return {"name": "B6 Song", "artists": [{"name": "Künstler"}], "duration_ms": 180000, "album": {"images": []}}
+
+        async def add_items(self, *a, **k):
+            return {"snapshot_id": "snap-b6"}
+
+    async def fake_token(db, account, client=None):
+        return "tok"
+
+    monkeypatch.setattr(up, "SpotifyClient", lambda: FakeSpotify())
+    monkeypatch.setattr(playback, "get_valid_token", fake_token)  # user.py imports it lazily
+
+    _login(client, "bob", "bob-password-123")
+    r = client.post("/api/me/songs", json={"spotify_track_id": "c" * 22})
+    assert r.status_code == 201, r.text
+
+    state = api_db.execute(
+        select(UserEventState).where(UserEventState.event_id == event.id, UserEventState.user_id == seeded["user"].id)
+    ).scalar_one()
+    assert state.budget_remaining_sec == 10 * 60 - 180  # day-1 budget minus 180 s track
+    entry = api_db.execute(select(AuditLog).where(AuditLog.action == "song_add").order_by(AuditLog.id.desc())).scalars().first()
+    assert entry is not None
+    assert api_db.execute(select(Song.id).where(Song.spotify_track_id == "c" * 22)).first() is not None
