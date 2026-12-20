@@ -87,6 +87,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   testIds,
   onCoverClick,
   waveform,
+  waveformLoading = false,
   waveformTotalBlocks,
   waveformLive = false,
   showWaveform = true,
@@ -109,6 +110,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   testIds: QueueSongTestIds;
   onCoverClick?: (item: QueueSongItem) => void; // D-446: cover opens the song detail dialog (public home only)
   waveform?: ([number, number] | null)[] | null; // D-453/D-504: stereo values per 100 ms block for the background waveform (null -> nothing rendered)
+  waveformLoading?: boolean; // W1: batch still fetching -> pulsing placeholder at the waveform spot
   waveformTotalBlocks?: number; // D-533: total grid ceil(durationMs/100) - fixed bar positions from the left
   waveformLive?: boolean; // D-533: true only for the actively recording current card (rect render path)
   showWaveform?: boolean; // D-470: false in mode "off" - no waveform is rendered at all
@@ -150,6 +152,7 @@ export const QueueSongCard = memo(function QueueSongCard({
           testId={`${testIds.row}-waveform`}
           totalBlocks={waveformTotalBlocks}
           live={waveformLive}
+          loading={waveformLoading}
           tonality={waveformKey}
           bpm={waveformBpm}
           energy={waveformEnergy}

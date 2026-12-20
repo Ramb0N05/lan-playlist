@@ -37,7 +37,8 @@ export function UserView() {
   const waveformMode = status.data?.waveform_source ?? "daemon"; // D-490: backend default is daemon
   // D-506: live position + waveform blocks arrive via SSE in daemon mode (poll stays 5 s)
   useStatusStream(waveformMode === "daemon");
-  const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off");
+  // W1: daemon mode loads waveforms in batches (current song first); loadingIds feeds the per-card placeholder
+  const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off", waveformMode, status.data?.current?.spotify_track_id ?? null);
   // D-565: shared playhead hook (same rAF animation as PublicHome and the dialog)
   const { progressMs } = usePlayhead(status.data?.current ?? null);
   // D-585: same early song-change prewarm as PublicHome (one-shot refetch at the expected
@@ -309,6 +310,8 @@ export function UserView() {
               const isCurrent = !!status.data?.current && status.data.current.song_id !== null && status.data.current.song_id === s.id;
               // D-533: waveform from the memoized per-track map (stable reference between frames)
               const wf = s.spotify_track_id ? wfByTrack.get(s.spotify_track_id) : undefined;
+              // W1: per-card loading placeholder while this track's batch is still fetching
+              const wfLoading = s.spotify_track_id ? waveforms.loadingIds.includes(s.spotify_track_id) : false;
               // D-499: BPM badge (daemon mode) - live value for the current song, else the stored BPM
               const wfBpm =
                 waveformMode === "daemon" && status.data?.current && status.data.current.spotify_track_id === s.spotify_track_id
@@ -350,6 +353,7 @@ export function UserView() {
                   wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}
+                  waveformLoading={wfLoading}
                   waveformTotalBlocks={wf?.totalBlocks}
                   waveformLive={isCurrent && liveTrackId === s.spotify_track_id}
                   waveformBpm={wfBpm}

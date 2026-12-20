@@ -79,7 +79,9 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     staleTime: Infinity,
   }).data;
   const waveformMode = statusData?.waveform_source ?? "daemon"; // D-490 default
-  const waveforms = useWaveforms(song.spotify_track_id ? [song.spotify_track_id] : [], waveformMode !== "off");
+  // W1: daemon mode loads waveforms in batches (current song first); loadingIds feeds the placeholder
+  const waveforms = useWaveforms(song.spotify_track_id ? [song.spotify_track_id] : [], waveformMode !== "off", waveformMode, statusData?.current?.spotify_track_id ?? null);
+  const wfLoading = song.spotify_track_id ? waveforms.loadingIds.includes(song.spotify_track_id) : false;
   const wf = song.spotify_track_id
     ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null, waveforms.data?.flags)
     : null;
@@ -175,13 +177,14 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
               text details), same pipeline as the cards (normalize, raw 100 ms blocks per
               D-504, mode off -> no waveform); for the currently playing song a live
               position marker sits on the wave (no text) */}
-          {waveformMode !== "off" && wf?.values && (
+          {waveformMode !== "off" && (wf?.values || wfLoading) && (
             <div className="relative mb-4 h-16 w-full overflow-hidden rounded" data-testid="song-detail-waveform">
               {/* D-541: bars + badge row via the shared WaveformDisplay helper (same testids) */}
               <WaveformDisplay
-                values={wf.values}
+                values={wf?.values ?? null}
+                loading={wfLoading}
                 testId="song-detail-waveform-bars"
-                totalBlocks={wf.totalBlocks}
+                totalBlocks={wf?.totalBlocks}
                 live={isCurrent && statusData?.current?.waveform_recording_status === "growing"}
                 tonality={key}
                 bpm={bpm}

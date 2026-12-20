@@ -65,6 +65,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   values,
   totalBlocks,
   live = false,
+  loading = false, // W1: batch for this track still fetching -> pulsing placeholder
   testId,
   tonality,
   bpm,
@@ -88,6 +89,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   values: ([number, number] | null)[] | null | undefined;
   totalBlocks?: number; // D-533: total grid size ceil(durationMs/100) - fixed bar positions
   live?: boolean; // D-533: only the actively recording card renders individual rects (bar-in keyframes)
+  loading?: boolean; // W1: data for this track not in cache yet -> pulsing placeholder instead of nothing
   testId: string; // data-testid of the bars element
   tonality: Tonality | null | undefined; // Camelot key badge (null -> no badge)
   bpm: number | null | undefined; // BPM badge (null -> no badge)
@@ -291,8 +293,9 @@ export const WaveformDisplay = memo(function WaveformDisplay({
       : `Coverage ${coverage} % – ${coverageMissing} Blöcke fehlen`;
   const showExport = onExportWaveform != null && exportTestId != null;
   // D-485: no data -> render nothing; B2 exception: while a recording is active (live)
-  // but no confirmed block has arrived yet, a pulsing placeholder strip is rendered
-  if (!hasValues && !showBadges && !showCoverage && !live) return null;
+  // but no confirmed block has arrived yet, a pulsing placeholder strip is rendered;
+  // W1 exception: while the track's batch is still loading, a pulsing placeholder strip
+  if (!hasValues && !showBadges && !showCoverage && !live && !loading) return null;
   return (
     <>
       {hasValues && (
@@ -318,6 +321,15 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           aria-hidden="true"
           data-testid={testId}
           className="waveform-active waveform-recording-placeholder pointer-events-none absolute inset-0 z-0 text-neutral-500"
+        />
+      )}
+      {/* W1: loading placeholder - pulsing strip while this track's waveform batch is
+          still fetching (per card, no global progress bar) */}
+      {loading && !hasValues && !live && (
+        <span
+          aria-hidden="true"
+          data-testid={`${testId}-loading`}
+          className="waveform-loading-placeholder pointer-events-none absolute inset-0 z-0 text-neutral-500"
         />
       )}
       {/* D-583 (A2): feature-group icons in their own overlay svg with a CSS-pixel viewBox

@@ -312,3 +312,10 @@ body {
     opacity: 0.25;
   }
 }
+
+/* W1: loading placeholder - pulsing strip at the waveform spot of a card whose
+   waveform batch is still being fetched (per card, no global progress bar) */
+.waveform-loading-placeholder {
+  background-image: repeating-linear-gradient(to right, currentColor 0 3px, transparent 3px 6px);
+  animation: waveform-recording-pulse 1.2s ease-in-out infinite;
+}
