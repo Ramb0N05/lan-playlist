@@ -31,7 +31,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["app", "app.auth", "app.plugins", "app.routes", "app.services", "app.spotify", "app.scheduler"]
+packages = ["app", "app.auth", "app.plugins", "app.routes", "app.routes.device", "app.services", "app.services.playback", "app.services.waveform_recording", "app.spotify", "app.scheduler", "app.scheduler.jobs"]
 
 [tool.setuptools.dynamic]
 # single source of truth: backend/VERSION (V-01)
