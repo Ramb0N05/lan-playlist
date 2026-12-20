@@ -82,6 +82,17 @@ def _migrate(engine) -> None:
         # D-558: add_mode on event_config (standard|bossfight|bleifuss|vorbeben|nachbeben|good_night|wake_up)
         if "add_mode" not in cfg_cols:
             conn.execute(text("ALTER TABLE event_config ADD COLUMN add_mode TEXT NOT NULL DEFAULT 'standard'"))
+        # volume modes: volume_mode on event_config (everyone|admin|schedule, default admin)
+        if "volume_mode" not in cfg_cols:
+            conn.execute(text("ALTER TABLE event_config ADD COLUMN volume_mode TEXT NOT NULL DEFAULT 'admin'"))
+        # volume modes: per-event volume schedule points (new table, same idempotent pattern as quota_cooldowns)
+        if not conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='event_volume_schedule'")).scalar():
+            conn.execute(text(
+                "CREATE TABLE event_volume_schedule ("
+                "event_id INTEGER NOT NULL REFERENCES events(id), minute_of_day INTEGER NOT NULL, percent INTEGER NOT NULL, "
+                "PRIMARY KEY (event_id, minute_of_day), "
+                "CHECK (minute_of_day BETWEEN 0 AND 1439), CHECK (percent BETWEEN 0 AND 100))"
+            ))
         # block 6: ~300px cover variant on track_cache
         tc_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(track_cache)"))]
         if "cover_url_300" not in tc_cols:
@@ -264,6 +275,18 @@ def _migrate(engine) -> None:
                     perms[new_key] = True
                     changed = True
             if changed:
+                conn.execute(text("UPDATE roles SET permissions=:p WHERE name=:n"), {"p": _json.dumps(perms), "n": rname})
+        # volume modes: one-time idempotent takeover - every role with
+        # monitoring.control=true gets controls.volume=true unless that key is
+        # already set, so existing roles with monitoring rights keep the volume
+        # control (same pattern as B5/E3 above)
+        for rname, rperms in conn.execute(text("SELECT name, permissions FROM roles")).all():
+            try:
+                perms = _json.loads(rperms or "{}")
+            except Exception:
+                continue
+            if isinstance(perms, dict) and perms.get("monitoring.control") and "controls.volume" not in perms:
+                perms["controls.volume"] = True
                 conn.execute(text("UPDATE roles SET permissions=:p WHERE name=:n"), {"p": _json.dumps(perms), "n": rname})
         # seed built-in roles
         from .models import ALL_PERMISSIONS

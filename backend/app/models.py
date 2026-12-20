@@ -75,6 +75,7 @@ PERMISSIONS = [
     "users.gaming.confirm",  # E3: renamed from gaming.confirm
     "monitoring.view",
     "monitoring.control",
+    "controls.volume",  # volume set operations (public slider, admin volume actions, volume channel) - migrated from monitoring.control
     "stats.view",
     "stats.export",  # default off for custom roles; the admin role gets it automatically via ALL_PERMISSIONS
     "device.manage",
@@ -172,6 +173,7 @@ class EventConfig(Base):
     reset_fixed_time: Mapped[str | None] = mapped_column(String, nullable=True)
     auto_shuffle: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # MOD-399 (D-089)
     add_mode: Mapped[str] = mapped_column(String, nullable=False, default="standard")  # D-558: song-add position mode (validated app-side, see schemas.ADD_MODES)
+    volume_mode: Mapped[str] = mapped_column(String, nullable=False, default="admin")  # volume slider mode on the public page (validated app-side, see services.volume.VOLUME_MODES)
 
     __table_args__ = (
         CheckConstraint(
@@ -182,6 +184,23 @@ class EventConfig(Base):
             "sunrise_source IN ('sunrise','fixed','mars','kad_sun','kad_mars')",
             name="ck_event_config_source",
         ),
+    )
+
+
+class EventVolumeSchedule(Base):
+    """Volume schedule of one event: points (minute_of_day 0..1439, percent 0..100),
+    PK (event_id, minute_of_day). The curve is interpolated linearly with wrap-around
+    over midnight (services.volume.resolve_schedule_percent)."""
+
+    __tablename__ = "event_volume_schedule"
+
+    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), primary_key=True)
+    minute_of_day: Mapped[int] = mapped_column(Integer, primary_key=True)
+    percent: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("minute_of_day BETWEEN 0 AND 1439", name="ck_evs_minute"),
+        CheckConstraint("percent BETWEEN 0 AND 100", name="ck_evs_percent"),
     )
 
 
