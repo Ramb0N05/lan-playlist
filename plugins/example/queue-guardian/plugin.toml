@@ -1,0 +1,22 @@
+[plugin]
+id = "queue-guardian"
+name = "Queue Guardian (Example)"
+version = "1.0.0"
+kind = "python"
+targets = ["backend", "frontend"]
+
+[[modules]]
+target = "backend"
+entry = "plugin.py"
+hooks = ["event", "admin.ui"]
+
+[[modules]]
+target = "frontend"
+entry = "dist/bundle.js"
+hooks = ["admin.tab"]
+
+[config_defaults]
+blocked_track_ids = []
+
+[ui]
+flag = ""

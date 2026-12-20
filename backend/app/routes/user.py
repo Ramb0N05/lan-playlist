@@ -142,6 +142,18 @@ async def submit_song(payload: dict, user: User = Depends(require_any_user), db:
         track_id = resolve_track_id(req.spotify_track_id or req.link or "")
     except PlaylistError as exc:
         raise HTTPException(exc.status, {"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+    # PLG-ANF-012: plugin `event` hook on_song_added; a veto rejects the submission (409)
+    from ..plugins.registry import emit_event
+
+    veto = emit_event("on_song_added", {
+        "track_id": track_id,
+        "user_id": user.id,
+        "event_id": event.id,
+        "overrides": sorted(req.overrides or []),
+        "comment": req.override_comment or "",
+    })
+    if veto:
+        raise HTTPException(409, {"error": {"code": "vetoed_by_plugin", "message": veto}})
     from ..services.playback import get_valid_token
 
     admin_token = await get_valid_token(db, "admin") or ""
