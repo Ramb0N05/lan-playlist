@@ -47,3 +47,18 @@ _registry = PluginRegistry()
 
 def get_registry() -> PluginRegistry:
     return _registry
+
+
+def emit_event(name: str, ctx: dict) -> str | None:
+    """PLG-ANF-012: fire an `event` hook (e.g. on_song_added). Each handler gets
+    (name, ctx) and may return {"veto": "..."}; the first veto message wins.
+    Handler errors are logged and never break the core flow."""
+    for fn in _registry.handlers("event"):
+        try:
+            result = fn(name, ctx)
+        except Exception:
+            logger.exception("event hook %s failed", name)
+            continue
+        if isinstance(result, dict) and result.get("veto"):
+            return str(result["veto"])
+    return None
