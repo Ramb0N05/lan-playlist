@@ -514,6 +514,7 @@ PERMISSION_CASES = [
     ("users.lockdown", "PUT", "/api/admin/lockdown", {"enabled": False}),
     ("logs.backend.view", "GET", "/api/admin/logs/backend", None),  # D-106
     ("logs.daemon.view", "GET", "/api/admin/logs/daemon", None),  # D-106
+    ("plugins.manage", "GET", "/api/admin/plugins/", None),  # PLG-ANF-009
 ]
 
 

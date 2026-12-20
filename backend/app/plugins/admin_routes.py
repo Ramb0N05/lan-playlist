@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ..auth.dependencies import require_admin
+from ..auth.dependencies import require_permission
 from ..config import get_settings
 from ..db import get_db
 from ..models import PlaybackDevice, User
@@ -78,7 +78,7 @@ def _error(exc: PluginError) -> HTTPException:
 
 
 @router.get("/")
-def list_plugins(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def list_plugins(db: Session = Depends(get_db), admin: User = Depends(require_permission("plugins.manage"))):  # PLG-ANF-009
     return {"plugins": get_loader().status()}
 
 
@@ -87,7 +87,7 @@ async def upload_plugin(
     file: UploadFile = File(...),
     approve_unsigned: bool = False,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("plugins.manage")),  # PLG-ANF-009
 ):
     data = await file.read()
     storage = get_storage()
@@ -112,7 +112,7 @@ def update_plugin(
     plugin_id: str,
     body: PluginUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("plugins.manage")),  # PLG-ANF-009
 ):
     storage = get_storage()
     try:
@@ -143,7 +143,7 @@ def update_plugin(
 def delete_plugin(
     plugin_id: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("plugins.manage")),  # PLG-ANF-009
 ):
     loader = get_loader()
     result = loader.uninstall(plugin_id)
@@ -157,7 +157,7 @@ async def push_plugin(
     plugin_id: str,
     device_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("plugins.manage")),  # PLG-ANF-009
 ):
     """PLG-ANF-008: push the package zip to the daemon listener (multipart
     POST /plugins/upload) and trigger plugin_control load afterwards."""
@@ -206,7 +206,7 @@ async def push_plugin(
 
 
 @router.get("/ui")
-def plugin_ui_descriptors(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def plugin_ui_descriptors(db: Session = Depends(get_db), admin: User = Depends(require_permission("plugins.manage"))):  # PLG-ANF-009
     """PLG-ANF-009/011: frontend descriptors contributed by plugins - admin tabs,
     feature flags (from [ui]), themes and javascript bundles (DEC-2)."""
     loader = get_loader()
@@ -241,7 +241,7 @@ def plugin_logs(
     plugin_id: str,
     limit: int = 100,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_permission("plugins.manage")),  # PLG-ANF-009
 ):
     from ..services import logstore
 
