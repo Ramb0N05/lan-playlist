@@ -514,10 +514,11 @@ def test_logs_endpoints_partial_keys(client, seeded, api_db):
 def test_permission_matrix_has_24_keys_and_admin_role_unchanged():
     from app.models import ALL_PERMISSIONS, PERMISSIONS
 
-    assert len(PERMISSIONS) == 24  # block 4 added playlist.sync, stats.export added later
+    assert len(PERMISSIONS) == 25  # block 4 added playlist.sync, stats.export added later, controls.volume with the volume modes
     assert "logs.backend.view" in PERMISSIONS and "logs.daemon.view" in PERMISSIONS
     assert "playlist.sync" in PERMISSIONS and ALL_PERMISSIONS["playlist.sync"] is True
     assert "stats.export" in PERMISSIONS and ALL_PERMISSIONS["stats.export"] is True
+    assert "controls.volume" in PERMISSIONS and ALL_PERMISSIONS["controls.volume"] is True
     assert ALL_PERMISSIONS["logs.backend.view"] is True and ALL_PERMISSIONS["logs.daemon.view"] is True
 
 
