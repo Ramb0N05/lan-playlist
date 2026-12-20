@@ -5979,11 +5979,13 @@ def main() -> int:
 
             check("d583-legend-icons-32px-and-waveform-icons-square", c_d583_legend_icons_32px_and_waveform_icons_square)
 
-            def c_d606_legend_hover_highlights_blocks():
-                # D-606: hovering a legend entry (song-detail-feature-legend-{flag}) sets
-                # highlightFeature; all waveform bars whose blocks carry the flag get the
-                # waveform-bar-highlight class (scaleY 1.12 + brightness, 150 ms ease) in
-                # the rendered path; leaving the hover removes it again
+            def c_r4_legend_hover_no_bar_animation():
+                # R4 (decoupled from D-606): hovering a legend entry (song-detail-feature-
+                # legend-{flag}) must NOT drive any bar animation anymore - no bar ever
+                # carries the waveform-bar-highlight class, neither on hover nor after
+                # leaving it; the currently playing song instead gets the standalone
+                # waveform-live container class (waveform-bar-live-in keyframes, always
+                # running to completion - see index.css)
                 from selenium.webdriver.common.action_chains import ActionChains
 
                 flags_t2 = {str(i): ["zaag"] for i in range(100, 160)}
@@ -6001,31 +6003,33 @@ def main() -> int:
                 bars = driver.execute_script(
                     "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar\").length;"
                 )
-                assert bars > 0, "D-606: dialog waveform bars must exist"
+                assert bars > 0, "R4: dialog waveform bars must exist"
                 hl_before = driver.execute_script(
                     "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar-highlight\").length;"
                 )
-                assert hl_before == 0, f"D-606: no highlight without hover: {hl_before}"
+                assert hl_before == 0, f"R4: no highlight without hover: {hl_before}"
                 ActionChains(driver).move_to_element(legend).perform()
                 _settle(0.5)
                 hl_after = driver.execute_script(
                     "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar-highlight\").length;"
                 )
-                assert hl_after > 0, "D-606: hovering the zaag legend highlights its blocks"
-                # only zaag blocks (100..159), not the metal_wall ones (400..459): highlighted
-                # count must be below the total and stable while hovering
-                assert hl_after < bars, f"D-606: only the flagged subset is highlighted: {hl_after}/{bars}"
-                # move away -> highlight resets
+                assert hl_after == 0, f"R4: legend hover must not highlight any bar: {hl_after}/{bars}"
+                # move away -> still no highlight
                 ActionChains(driver).move_to_element(has("song-detail-title")).perform()
                 _settle(0.5)
                 hl_reset = driver.execute_script(
                     "return document.querySelectorAll(\"[data-testid='song-detail-waveform-bars'] .waveform-bar-highlight\").length;"
                 )
-                assert hl_reset == 0, f"D-606: leaving the hover resets the highlight: {hl_reset}"
+                assert hl_reset == 0, f"R4: leaving the hover keeps bars unhighlighted: {hl_reset}"
+                # the standalone live animation keyframes ship in the stylesheet
+                has_live_kf = driver.execute_script(
+                    "for (const ss of document.styleSheets) { try { for (const r of ss.cssRules) { if (r.name === 'waveform-bar-live-in') return true; } } catch (e) {} } return false;"
+                )
+                assert has_live_kf, "R4: waveform-bar-live-in keyframes must exist in the CSS"
                 driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                 set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
 
-            check("d606-legend-hover-highlights-blocks", c_d606_legend_hover_highlights_blocks)
+            check("r4-legend-hover-no-bar-animation", c_r4_legend_hover_no_bar_animation)
 
             def c_d604_waveform_display_details():
                 # D-604: (a) icon never overflows the lowest bar of its group (side =
