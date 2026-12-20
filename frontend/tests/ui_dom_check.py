@@ -514,6 +514,16 @@ def main() -> int:
     if _sp.returncode != 0:
         print(_sp.stderr.strip())
         raise SystemExit("status_poll_unit_check failed")
+    # B7: light-theme contrast guard - every dark bg utility class in src must have a
+    # matching html.light text-color rule in index.css
+    _lt = subprocess.run(
+        ["node", str(Path(__file__).parent / "light_theme_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_lt.stdout.strip())
+    if _lt.returncode != 0:
+        print(_lt.stderr.strip())
+        raise SystemExit("light_theme_unit_check failed")
     # volume schedule helpers unit check (interpolatePercent incl. wrap-around, snapMinute,
     # validatePoints, x/y mapping) via plain Node
     _vs = subprocess.run(
@@ -3527,6 +3537,29 @@ def main() -> int:
             _settle(0.3)
 
         check("plg-anf-013-plugins-admin-builtin", c_plg_anf_013_plugins_admin_builtin_rows_and_config_editor)
+
+        def c_b8_plugin_upload_button_opens_file_dialog():
+            # B8: the file input stays (data-testid) but is visually hidden; a real
+            # button opens the dialog via input.click(); the chosen name shows next to it
+            has("tab-plugins").click()
+            _settle(1.0)
+            has("plugins-admin")
+            inp = has("plugin-upload-input")
+            assert "hidden" in (inp.get_attribute("class") or ""), f"B8: input must be visually hidden: {inp.get_attribute('class')!r}"
+            btn = has("plugin-upload-button")
+            assert btn.text.strip(), "B8: upload button must have a label"
+            # clicking the button must trigger a click on the input
+            driver.execute_script(
+                "window.__b8InputClicked = false;"
+                "arguments[0].addEventListener('click', () => { window.__b8InputClicked = true; });",
+                inp,
+            )
+            btn.click()
+            _settle(0.3)
+            assert driver.execute_script("return window.__b8InputClicked;"), "B8: button click must reach the file input"
+            has("plugin-upload-filename")
+
+        check("b8-plugin-upload-button", c_b8_plugin_upload_button_opens_file_dialog)
 
         # login button hidden on public page while logged in
         driver.get(BACKEND_URL)  # pristine state, full reload required
