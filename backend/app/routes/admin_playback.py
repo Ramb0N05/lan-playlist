@@ -8,14 +8,26 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth.dependencies import require_permission
+from ..auth.dependencies import get_current_user, require_permission, user_has_permission
 from ..db import get_db
 from ..models import PlaybackDevice, User
+from ..schemas import VolumeChannelRequest
 from ..services import audit
 from ..services.playback import daemon_action, get_monitoring_status, hash_token, store_device_token, webapi_action
+from ..services.volume import get_volume_channel, set_volume_channel
 from ..spotify.client import SpotifyClient, SpotifyError
 
 router = APIRouter(prefix="/api/admin", tags=["admin-playback"])
+
+# per-action permission map: volume set actions need controls.volume, every other
+# playback action keeps monitoring.control
+WEBAPI_ACTION_PERMISSIONS = {"volume": "controls.volume"}
+DAEMON_ACTION_PERMISSIONS = {"volume": "controls.volume", "device_volume": "controls.volume"}
+
+
+def _require_action_permission(db: Session, user: User, permission: str) -> None:
+    if not user_has_permission(db, user, permission):
+        raise HTTPException(403, {"error": {"code": "forbidden", "message": "Keine Berechtigung für diese Aktion"}})
 
 
 @router.get("/playback/status")
@@ -24,9 +36,10 @@ async def playback_status(db: Session = Depends(get_db), admin: User = Depends(r
 
 
 @router.post("/playback/webapi/{action}")
-async def webapi_control(action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
+async def webapi_control(action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(get_current_user)):
     if action not in ("play", "pause", "volume", "start_playlist", "next", "shuffle", "repeat"):  # D-103 adds shuffle/repeat
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
+    _require_action_permission(db, admin, WEBAPI_ACTION_PERMISSIONS.get(action, "monitoring.control"))
     try:
         result = await webapi_action(db, action, SpotifyClient(), admin.id, payload.get("args") if payload else None)
     except SpotifyError as exc:
@@ -35,9 +48,10 @@ async def webapi_control(action: str, payload: dict | None = None, db: Session =
 
 
 @router.post("/playback/daemon/{device_id}/{action}")
-async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(require_permission("monitoring.control"))):
+async def daemon_control(device_id: int, action: str, payload: dict | None = None, db: Session = Depends(get_db), admin: User = Depends(get_current_user)):
     if action not in ("play", "pause", "volume", "device_volume", "get_volume", "get_device_volume", "open_playlist", "client_start", "client_restart", "list_devices", "set_device", "next", "set_shuffle", "set_loop", "waveform_record"):  # D-103 adds next/set_shuffle/set_loop; D-516 adds waveform_record
         raise HTTPException(422, {"error": {"code": "unknown_action", "message": f"Unbekannte Aktion: {action}"}})
+    _require_action_permission(db, admin, DAEMON_ACTION_PERMISSIONS.get(action, "monitoring.control"))
     result = await daemon_action(db, device_id, action, admin.id, payload.get("args") if payload else None)
     # MOD-352: keep the stored daemon report in sync with the device state that
     # list_devices/set_device just returned, so the dropdown, the "(Standard)" marker
@@ -83,6 +97,22 @@ async def set_auto_disable_shuffle(payload: dict, db: Session = Depends(get_db),
     )
     db.commit()
     return {"ok": True, "auto_disable_shuffle": enabled}
+
+
+@router.get("/playback/volume-channel")
+def get_volume_channel_route(db: Session = Depends(get_db), admin: User = Depends(require_permission("controls.volume"))):
+    """Global volume channel (webapi|daemon_os|daemon_spotify) used by all volume set operations."""
+    return {"channel": get_volume_channel(db)}
+
+
+@router.put("/playback/volume-channel")
+def put_volume_channel_route(payload: VolumeChannelRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("controls.volume"))):
+    """Persist the global volume channel in app_settings. Audit: config_change."""
+    try:
+        set_volume_channel(db, payload.channel, admin.id)
+    except ValueError as exc:
+        raise HTTPException(422, {"error": {"code": "invalid_channel", "message": str(exc)}})
+    return {"ok": True, "channel": payload.channel}
 
 
 @router.post("/devices", status_code=201)

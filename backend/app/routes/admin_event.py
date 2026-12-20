@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from ..auth.dependencies import require_admin, require_permission
 from ..db import get_db
 from ..models import Event, EventConfig, SpotifyAccount, User
-from ..schemas import AuthorizeRequest, EventConfigUpdateRequest, EventCreateRequest, EventUpdateRequest
+from ..schemas import AuthorizeRequest, EventConfigUpdateRequest, EventCreateRequest, EventUpdateRequest, VolumeScheduleUpdateRequest
 from ..services import audit
 from ..spotify.auth import auth_states, build_authorize_url, parse_redirected_url
 from ..spotify.links import LinkParseError, parse_playlist_id
@@ -104,6 +104,7 @@ async def list_events(db: Session = Depends(get_db), admin: User = Depends(requi
                 "sunrise_source": cfg.sunrise_source,
                 "reset_fixed_time": cfg.reset_fixed_time,  # block 12
                 "add_mode": cfg.add_mode,  # D-558: song-add position mode
+                "volume_mode": cfg.volume_mode,  # volume slider mode on the public page
             } if cfg else None,
         })
     from ..services import reset_time
@@ -299,6 +300,45 @@ async def reset_preview(
     else:
         code = "time_frozen"
     return {"ts": None, "source": source, "error": code}
+
+
+@router.get("/events/{event_id}/volume-schedule")
+def get_volume_schedule(event_id: int, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+    """Volume schedule points of the event, sorted by minute of day."""
+    from ..models import EventVolumeSchedule
+
+    event = db.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Veranstaltung nicht gefunden"}})
+    rows = db.execute(
+        select(EventVolumeSchedule).where(EventVolumeSchedule.event_id == event_id).order_by(EventVolumeSchedule.minute_of_day)
+    ).scalars().all()
+    return {"points": [{"minute": r.minute_of_day, "percent": r.percent} for r in rows]}
+
+
+@router.put("/events/{event_id}/volume-schedule")
+def update_volume_schedule(event_id: int, payload: VolumeScheduleUpdateRequest, db: Session = Depends(get_db), admin: User = Depends(require_permission("events.manage"))):
+    """Atomically replace all schedule points of the event (delete + insert in one
+    write transaction). Audit: config_change with key volume_schedule."""
+    from sqlalchemy import delete as sa_delete
+
+    from ..db import write_txn
+    from ..models import EventVolumeSchedule
+
+    event = db.get(Event, event_id)
+    if event is None:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Veranstaltung nicht gefunden"}})
+    points = [{"minute": p.minute, "percent": p.percent} for p in payload.points]
+
+    def _replace(db_: Session) -> None:
+        db_.execute(sa_delete(EventVolumeSchedule).where(EventVolumeSchedule.event_id == event_id))
+        for p in payload.points:
+            db_.add(EventVolumeSchedule(event_id=event_id, minute_of_day=p.minute, percent=p.percent))
+
+    write_txn(db, _replace)
+    audit.log_action(db, "config_change", {"key": "volume_schedule", "event_id": event_id, "points": points}, actor_user_id=admin.id)
+    db.commit()
+    return {"ok": True, "points": points}
 
 
 @router.post("/events/{event_id}/finish")

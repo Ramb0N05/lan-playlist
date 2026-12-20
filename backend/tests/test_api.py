@@ -504,6 +504,7 @@ PERMISSION_CASES = [
     ("users.gaming.confirm", "POST", "/api/admin/gaming-sessions", {"user_ids": ["{uid}"]}),
     ("monitoring.view", "GET", "/api/admin/playback/status", None),
     ("monitoring.control", "POST", "/api/admin/playback/webapi/pause", {"args": {}}),
+    ("controls.volume", "GET", "/api/admin/playback/volume-channel", None),
     ("logs.audit.view", "GET", "/api/admin/audit", None),  # B5: renamed from audit.view
     ("stats.view", "GET", "/api/admin/stats/live", None),
     ("stats.export", "GET", "/api/admin/events/{eid}/export?format=json", None),  # export gated by its own permission, not stats.view
@@ -519,9 +520,7 @@ PERMISSION_CASES = [
 def test_permission_matrix_403_without_200_with(client, api_db, seeded, monkeypatch):
     from app.models import PERMISSIONS, Role, Song
 
-    # controls.volume is exercised via GET /api/admin/playback/volume-channel once the
-    # volume-mode admin routes land; until then it is excluded from the case set
-    assert set(PERMISSION_CASES[i][0] for i in range(len(PERMISSION_CASES))) == set(PERMISSIONS) - {"controls.volume"}
+    assert set(PERMISSION_CASES[i][0] for i in range(len(PERMISSION_CASES))) == set(PERMISSIONS)
     now = datetime.now(timezone.utc)
     song = Song(event_id=seeded["event"].id, spotify_track_id="c" * 22, title="C", artist="Z",
                 duration_ms=1000, added_by_user_id=None, added_at=to_iso(now), position_in_playlist=1)
