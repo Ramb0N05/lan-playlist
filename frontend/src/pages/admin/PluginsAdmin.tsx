@@ -39,6 +39,7 @@ export function PluginsAdmin() {
   const [configFor, setConfigFor] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState<string | null>(null); // B8: chosen file name next to the upload button
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-plugins"] });
 
   const upload = useMutation({
@@ -91,21 +92,29 @@ export function PluginsAdmin() {
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Plugin hochladen</h2>
         <div className="flex flex-wrap items-center gap-2">
+          {/* B8: the file input is visually hidden; a real button opens the dialog via
+              fileRef, the chosen file name is shown next to it; data-testid stays on the input */}
           <input
             ref={fileRef}
             type="file"
             accept=".zip"
-            className="text-sm"
+            className="hidden"
             data-testid="plugin-upload-input"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              setFileName(f ? f.name : null);
               if (f) {
                 setUploading(true);
                 upload.mutate(f);
               }
             }}
           />
-          {uploading && <span className="text-sm text-neutral-400">lädt…</span>}
+          <Button type="button" variant="primary" testId="plugin-upload-button" onClick={() => fileRef.current?.click()}>
+            Plugin-ZIP auswählen…
+          </Button>
+          <span className="text-sm text-neutral-400" data-testid="plugin-upload-filename">
+            {fileName ?? (uploading ? "lädt…" : "keine Datei ausgewählt")}
+          </span>
         </div>
         {message && <div className="mt-2 text-sm text-emerald-400" data-testid="plugins-message">{message}</div>}
       </Card>
