@@ -189,6 +189,58 @@ def _migrate(engine) -> None:
                 "last_title TEXT, last_artist TEXT, last_position INTEGER, "
                 "PRIMARY KEY (event_id, spotify_track_id))"
             ))
+        # S1: ON DELETE CASCADE on play_history.song_id and play_confirmed_seconds.play_history_id.
+        # Existing DBs get a table rebuild (same pattern as the event_config/users rebuilds below);
+        # the rebuild only runs when the FK definition lacks CASCADE, so it is idempotent and
+        # fresh DBs (create_all already emits CASCADE from the model) are untouched.
+        def _fk_has_cascade(table: str, column: str) -> bool:
+            for row in conn.execute(text(f"PRAGMA foreign_key_list({table})")).all():
+                if row[3] == column:
+                    return str(row[6]).upper() == "CASCADE"
+            return False
+
+        ph_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='play_history'")).scalar()
+        if ph_sql and not _fk_has_cascade("play_history", "song_id"):
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+            conn.execute(text(
+                "CREATE TABLE play_history_new ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "event_id INTEGER NOT NULL REFERENCES events(id), "
+                "song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE, "
+                "spotify_track_id TEXT NOT NULL, started_at TEXT NOT NULL, observed_via TEXT NOT NULL, "
+                "rating TEXT, "
+                "CONSTRAINT ck_play_history_via CHECK (observed_via IN ('web_api','daemon')))"
+            ))
+            conn.execute(text(
+                "INSERT INTO play_history_new (id, event_id, song_id, spotify_track_id, started_at, observed_via, rating) "
+                "SELECT id, event_id, song_id, spotify_track_id, started_at, observed_via, rating FROM play_history"
+            ))
+            conn.execute(text("DROP TABLE play_history"))
+            conn.execute(text("ALTER TABLE play_history_new RENAME TO play_history"))
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+        pcs_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='play_confirmed_seconds'")).scalar()
+        if pcs_sql and not _fk_has_cascade("play_confirmed_seconds", "play_history_id"):
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+            conn.execute(text(
+                "CREATE TABLE play_confirmed_seconds_new ("
+                "play_history_id INTEGER NOT NULL REFERENCES play_history(id) ON DELETE CASCADE, "
+                "second INTEGER NOT NULL, "
+                "PRIMARY KEY (play_history_id, second))"
+            ))
+            conn.execute(text(
+                "INSERT INTO play_confirmed_seconds_new (play_history_id, second) "
+                "SELECT play_history_id, second FROM play_confirmed_seconds"
+            ))
+            conn.execute(text("DROP TABLE play_confirmed_seconds"))
+            conn.execute(text("ALTER TABLE play_confirmed_seconds_new RENAME TO play_confirmed_seconds"))
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+        # S1: orphaned rows (possible in DBs written before the CASCADE rebuild) are logged,
+        # never crash the migration
+        fk_violations = conn.execute(text("PRAGMA foreign_key_check")).all()
+        if fk_violations:
+            import logging
+
+            logging.getLogger("lan-playlist").warning("S1: PRAGMA foreign_key_check reported %d violation(s) after migration: %s", len(fk_violations), fk_violations[:10])
         # block 12: reset modes replace the old sunrise sources; SQLite enforces CHECK
         # constraints on insert, so the constrained tables are rebuilt with data copy
         cfg_sql = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='event_config'")).scalar()

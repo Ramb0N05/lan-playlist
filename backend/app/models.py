@@ -279,7 +279,8 @@ class PlayHistory(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     event_id: Mapped[int] = mapped_column(Integer, ForeignKey("events.id"), nullable=False)
-    song_id: Mapped[int] = mapped_column(Integer, ForeignKey("songs.id"), nullable=False)
+    # S1: ON DELETE CASCADE - deleting a Song row cleans its play_history rows
+    song_id: Mapped[int] = mapped_column(Integer, ForeignKey("songs.id", ondelete="CASCADE"), nullable=False)
     spotify_track_id: Mapped[str] = mapped_column(String, nullable=False)
     started_at: Mapped[str] = mapped_column(String, nullable=False)
     observed_via: Mapped[str] = mapped_column(String, nullable=False)
@@ -315,7 +316,8 @@ class PlayConfirmedSecond(Base):
 
     __tablename__ = "play_confirmed_seconds"
 
-    play_history_id: Mapped[int] = mapped_column(Integer, ForeignKey("play_history.id"), primary_key=True)
+    # S1: ON DELETE CASCADE - deleting a PlayHistory row cleans its confirmed seconds
+    play_history_id: Mapped[int] = mapped_column(Integer, ForeignKey("play_history.id", ondelete="CASCADE"), primary_key=True)
     second: Mapped[int] = mapped_column(Integer, primary_key=True)
 
 
