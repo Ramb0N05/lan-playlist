@@ -1,0 +1,21 @@
+[plugin]
+id = "feature-detector-reverse-bass"
+name = "Reverse Bass Feature Detector"
+version = "1.0.0"
+kind = "python"
+targets = ["daemon"]
+
+[[modules]]
+target = "daemon"
+entry = "plugin.py"
+hooks = ["analysis.detector"]
+
+[config_defaults]
+REVERSE_BASS_BDIFF_MIN = 0.20
+REVERSE_BASS_X0_MAX = 0.0
+REVERSE_BASS_XDISP_MIN = 0.03
+REVERSE_BASS_ZDISP_MIN = 0.25
+REVERSE_BASS_SHARE_MIN = 0.05
+REVERSE_BASS_BPM_MIN = 140.0
+REVERSE_BASS_BPM_MAX = 170.0
+REVERSE_BASS_PULSE_MIN = 0.30

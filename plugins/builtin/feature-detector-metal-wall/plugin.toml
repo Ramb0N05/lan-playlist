@@ -1,0 +1,18 @@
+[plugin]
+id = "feature-detector-metal-wall"
+name = "Metal Wall Feature Detector"
+version = "1.0.0"
+kind = "python"
+targets = ["daemon"]
+
+[[modules]]
+target = "daemon"
+entry = "plugin.py"
+hooks = ["analysis.detector"]
+
+[config_defaults]
+WALL_ENERGY_SHARE_MIN = 0.05
+WALL_FLATNESS_MIN = 0.32
+WALL_PULSE_MIN = 0.25
+WALL_AM_FAST_MIN = 0.05
+WALL_PEAK_MIN = 2.0
