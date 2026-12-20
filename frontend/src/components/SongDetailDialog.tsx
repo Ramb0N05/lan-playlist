@@ -22,7 +22,7 @@ import { copyText } from "../lib/clipboard";
 import { cardCoverage } from "../lib/coverage";
 import { exportWaveformJson } from "../lib/export";
 import { formatDateTime } from "../lib/datetime";
-import { FEATURE_COLORS, FEATURE_FLAG_PRIORITY } from "../lib/featureFlags";
+import { catalogPriority, catalogColor } from "../lib/featureCatalog"; // PLG-ANF-011: dynamic catalog
 import type { Tonality } from "../lib/tonality";
 
 export interface SongDetail {
@@ -123,15 +123,15 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
       : null;
   // D-565: percent comes from the shared usePlayhead hook (playheadPercent, clamped 0..100)
   const playheadPct = isCurrent && song.duration_ms > 0 ? playheadPercentValue : null;
-  // D-578: distinct feature flags present in the song's flag data, ordered by
-  // FEATURE_FLAG_PRIORITY; null flag data or no flags -> no legend
+  // D-578: distinct feature flags present in the song's flag data, ordered by the
+  // runtime catalog priority (PLG-ANF-011); null flag data or no flags -> no legend
   const legendFlags = useMemo(() => {
     if (!wf?.flags) return [];
     const present = new Set<string>();
     for (const v of Object.values(wf.flags)) {
       if (Array.isArray(v)) for (const f of v) present.add(f);
     }
-    return FEATURE_FLAG_PRIORITY.filter((f) => present.has(f));
+    return catalogPriority().filter((f) => present.has(f));
   }, [wf?.flags]);
   // D-475 (aendert D-465): exactly one space between date and time (no comma) via the
   // shared helper, one bullet per timestamp
@@ -213,7 +213,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
           )}
           {/* D-578: centered horizontal legend of the song's feature flags directly under
               the waveform container - one entry "{icon} {flag name}" per distinct flag
-              (FEATURE_FLAG_PRIORITY order), icon SVG plus the name in the feature color;
+              (catalog priority order), icon SVG plus the name in the feature color;
               no flags / no flag data -> no legend */}
           {waveformMode !== "off" && wf?.values && legendFlags.length > 0 && (
             <div className="mb-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1" data-testid="song-detail-feature-legend">
@@ -221,7 +221,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 <span
                   key={flag}
                   className="flex items-center gap-1 text-xs font-semibold"
-                  style={{ color: FEATURE_COLORS[flag] }}
+                  style={{ color: catalogColor(flag) }}
                   data-testid={`song-detail-feature-legend-${flag}`}
                   // D-606: hover highlights the flag's blocks in the waveform above
                   onMouseEnter={() => setHighlightFeature(flag)}

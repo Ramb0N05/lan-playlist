@@ -469,6 +469,16 @@ def main() -> int:
     if _ff.returncode != 0:
         print(_ff.stderr.strip())
         raise SystemExit("feature_flags_unit_check failed")
+    # PLG-ANF-011 (MOD-F2): feature catalog unit check (core defaults, server merge,
+    # plugin flag priority/icon, catalog-aware group logic)
+    _fc = subprocess.run(
+        ["node", str(Path(__file__).parent / "feature_catalog_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_fc.stdout.strip())
+    if _fc.returncode != 0:
+        print(_fc.stderr.strip())
+        raise SystemExit("feature_catalog_unit_check failed")
     # D-575: coverage percent unit check (expected raster ceil(duration_ms/100), non-null
     # present count, 0..100 with 100 only at full coverage) via plain Node
     _cov = subprocess.run(
