@@ -25,7 +25,9 @@ a = Analysis(
     ["daemon/main.py"],
     pathex=["."],
     binaries=_binaries,
-    datas=[("VERSION", ".")] + _datas,
+    # PLG-ANF-013: ship the builtin detector plugins read-only; _load_builtin_detectors
+    # resolves them at parents[2]/plugins/builtin inside the onefile exe
+    datas=[("VERSION", "."), ("../plugins/builtin", "plugins/builtin")] + _datas,
     hiddenimports=_hidden,
     hookspath=[],
     runtime_hooks=[],
