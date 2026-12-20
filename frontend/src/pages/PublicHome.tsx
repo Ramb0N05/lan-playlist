@@ -99,10 +99,11 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   useEffect(() => {
     if (s?.volume_percent != null) setVolumeOverride(null);
   }, [s?.volume_percent]);
+  // B5: fallback 50 (backend sends 50 only as fallback; null still means "unknown" -> 50)
   const sliderValue =
     volumeMode === "schedule"
-      ? (s?.volume_schedule_percent ?? s?.volume_percent ?? 0)
-      : (volumeOverride ?? s?.volume_percent ?? 0);
+      ? (s?.volume_schedule_percent ?? s?.volume_percent ?? 50)
+      : (volumeOverride ?? s?.volume_percent ?? 50);
   const setVolume = useMutation({
     mutationFn: (percent: number) => api.post("/api/public/playback/volume", { percent }),
     onSuccess: (_data, percent) => {

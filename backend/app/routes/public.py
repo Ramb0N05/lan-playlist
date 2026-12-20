@@ -85,6 +85,7 @@ async def public_status(db: Session = Depends(get_db)):
     watchdog = json.loads(watchdog_raw.value) if watchdog_raw else {}
     # merged playback state (daemon primary, watchdog fallback); DB-only, never calls the Spotify API
     from ..services.playback import backfill_audio_features, backfill_cover_300, backfill_cover_urls, build_current_playback_state
+    from ..services.volume import current_volume_percent
 
     playback_state = build_current_playback_state(db)
     from ..routes import device as _device_routes  # D-521: last_latency_ms for current.latency_ms
@@ -252,7 +253,9 @@ async def public_status(db: Session = Depends(get_db)):
         "playlist_url": f"https://open.spotify.com/playlist/{playlist_id}",
         "default_role": default_role_name,
         "current_track_id": playback_state["track_id"] if current else watchdog.get("current_track"),
-        "volume_percent": watchdog.get("volume_percent"),
+        # B5: volume_percent follows the configured volume channel (webapi/daemon_os/
+        # daemon_spotify), read on demand with a 5 s cache; 50 only as fallback
+        "volume_percent": await current_volume_percent(db, watchdog),
         "volume_mode": volume_mode,
         "volume_schedule_percent": volume_schedule_percent,
         "active_device_name": watchdog.get("active_device_name"),

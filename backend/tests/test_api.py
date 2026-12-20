@@ -1059,3 +1059,44 @@ def test_b4_api_clear_play_stats_deletes_removed_rows(client, api_db, seeded):
     assert r.json()["removed_songs_deleted"] == 1
     api_db.expire_all()
     assert api_db.execute(select(Song.id).where(Song.id == removed.id)).first() is None
+
+
+# --- B5: /api/public/status volume_percent follows the configured volume channel ---
+
+
+def test_b5_api_status_volume_percent_follows_channel(client, api_db, seeded, monkeypatch):
+    """B5: with channel daemon_os the status carries the daemon's get_device_volume
+    value (5 s cache); webapi channel carries the watchdog value; fallback 50."""
+    from app.models import AppSetting, PlaybackDevice
+    from app.services import volume
+    from app.services.playback import hash_token
+
+    volume._reset_volume_read_cache()
+    api_db.add(AppSetting(key="volume_channel", value="daemon_os"))
+    api_db.add(PlaybackDevice(name="pc", device_token_hash=hash_token("tok"), last_seen=to_iso(datetime.now(timezone.utc)),
+                              spotify_process_status="running", last_report_json=None, restart_on_exit=1,
+                              listener_address="127.0.0.1:9753", created_at=to_iso(datetime.now(timezone.utc))))
+    api_db.commit()
+    calls = []
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        calls.append(action)
+        return {"ok": True, "state": {"percent": 37}}
+
+    monkeypatch.setattr(volume, "daemon_action", fake_daemon_action)
+    r = client.get("/api/public/status")
+    assert r.status_code == 200, r.text
+    assert r.json()["volume_percent"] == 37
+    assert calls == ["get_device_volume"]
+    # within the 5 s cache: no second daemon call
+    r = client.get("/api/public/status")
+    assert r.json()["volume_percent"] == 37
+    assert calls == ["get_device_volume"]
+    volume._reset_volume_read_cache()
+
+    # webapi channel -> watchdog value, fallback 50 without one
+    api_db.execute(AppSetting.__table__.delete().where(AppSetting.key == "volume_channel"))
+    api_db.commit()
+    r = client.get("/api/public/status")
+    assert r.status_code == 200
+    assert r.json()["volume_percent"] == 50

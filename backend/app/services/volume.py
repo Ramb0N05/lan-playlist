@@ -5,6 +5,7 @@ with wrap-around over midnight, minute resolution)."""
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -72,6 +73,53 @@ def _first_fresh_device(db: Session) -> PlaybackDevice | None:
         except Exception:
             continue
     return None
+
+
+# B5: in-memory cache of the daemon-side volume read (5 s) so /api/public/status does
+# not query the daemon on every poll
+VOLUME_CACHE_TTL_SEC = 5.0
+VOLUME_FALLBACK_PERCENT = 50
+_volume_read_cache: dict = {"ts": 0.0, "value": None}
+
+
+def _reset_volume_read_cache() -> None:
+    """Test hook: clear the in-memory volume read cache."""
+    _volume_read_cache["ts"] = 0.0
+    _volume_read_cache["value"] = None
+
+
+async def current_volume_percent(db: Session, watchdog: dict) -> int:
+    """B5: volume_percent follows the configured volume channel (webapi | daemon_os |
+    daemon_spotify): webapi -> the Web API volume of the active device (watchdog value);
+    daemon_os -> daemon command get_device_volume (default sink); daemon_spotify ->
+    get_volume (Spotify sink input). Daemon reads happen on demand with a 5 s
+    in-memory cache; 50 only as fallback when the channel cannot be determined
+    (no fresh device / daemon error)."""
+    channel = get_volume_channel(db)
+    if channel == "webapi":
+        value = watchdog.get("volume_percent")
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else VOLUME_FALLBACK_PERCENT
+    now = time.time()
+    cached = _volume_read_cache["value"]
+    if cached is not None and now - _volume_read_cache["ts"] < VOLUME_CACHE_TTL_SEC:
+        return int(cached)
+    value = None
+    device = _first_fresh_device(db)
+    if device is not None:
+        action = "get_volume" if channel == "daemon_spotify" else "get_device_volume"
+        try:
+            result = await daemon_action(db, device.id, action, None)
+            state = result.get("state") or {}
+            pct = state.get("percent")
+            if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+                value = int(pct)
+        except Exception:
+            value = None
+    if value is None:
+        value = VOLUME_FALLBACK_PERCENT
+    _volume_read_cache["ts"] = now
+    _volume_read_cache["value"] = value
+    return value
 
 
 async def apply_volume(db: Session, percent: int, actor_id: int | None, source: str, spotify_client=None) -> dict:
