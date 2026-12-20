@@ -331,3 +331,61 @@ def test_api_push_unknown_device(client, api_db):
     _login(client)
     r = client.post("/api/admin/plugins/demo-plugin/push/999")
     assert r.status_code == 404
+
+
+def test_api_features_merges_core_and_plugin(tmp_path, monkeypatch):
+    # PLG-ANF-011: GET /api/features is public and merges core defaults + plugin [ui]
+    from app.plugins import admin_routes as ar
+
+    monkeypatch.setenv("PLUGINS_DIR", str(tmp_path / "plugins"))
+    get_settings.cache_clear()
+    ar.reset_loader()
+    try:
+        storage = ar.get_storage()
+        zp = tmp_path / "demo-plugin-1.0.0.zip"
+        nl = chr(10)
+        manifest = nl.join([
+            "[plugin]",
+            'id = "demo-plugin"',
+            'name = "Demo"',
+            'version = "1.0.0"',
+            'kind = "python"',
+            'targets = ["backend", "frontend"]',
+            "",
+            "[[modules]]",
+            'target = "backend"',
+            'entry = "plugin.py"',
+            'hooks = ["router"]',
+            "",
+            "[ui]",
+            'flag = "zaag"',
+            'color = "#ff0000"',
+            'priority = 5',
+        ]) + nl
+        zp.write_bytes(make_zip_bytes(manifest=manifest))
+        storage.install_zip(zp)
+        from app.main import create_app
+        from app.db import get_db as _gdb
+
+        app = create_app()
+        c = TestClient(app)
+        r = c.get("/api/features")
+        assert r.status_code == 200
+        flags = {f["flag"]: f for f in r.json()["features"]}
+        assert set(flags) >= {"zaag", "triplet_kick", "reverse_bass", "metal_wall"}
+        assert flags["zaag"]["color"] == "#ff0000"  # plugin overrides core
+        assert flags["zaag"]["plugin"] == "demo-plugin"
+        assert flags["triplet_kick"]["color"] == "#a855f7"  # core untouched
+    finally:
+        ar.reset_loader()
+        get_settings.cache_clear()
+
+
+def test_api_features_sanitizes_icon_svg(tmp_path, monkeypatch):
+    from app.plugins import admin_routes as ar
+    from app.plugins.public_routes import sanitize_svg
+
+    dirty = '<svg onload="alert(1)"><script>alert(2)</script><a href="javascript:x()">y</a></svg>'
+    clean = sanitize_svg(dirty)
+    assert "script" not in clean and "onload" not in clean and "javascript:" not in clean
+    assert "<svg" in clean

@@ -219,6 +219,18 @@ def plugin_ui_descriptors(db: Session = Depends(get_db), admin: User = Depends(r
                 tabs.append(data["tab"])
         except Exception:
             logger.exception("admin.ui descriptor failed")
+    # attach the static bundle URL to tabs that declare a bundle (MOD-F1, DEC-2)
+    bundle_urls = {}
+    for pkg in loader.status():
+        spec = loader.loaded.get(pkg["id"], {}).get("spec")
+        if spec is None:
+            continue
+        for mod in spec.modules:
+            if mod.target == "frontend" and mod.entry.endswith(".js"):
+                bundle_urls[mod.entry] = f"/plugins-static/{pkg['id']}/{mod.entry}"
+    for tab in tabs:
+        if tab.get("bundle") in bundle_urls:
+            tab["url"] = bundle_urls[tab["bundle"]]
     features = []
     themes = []
     bundles = []
@@ -232,7 +244,7 @@ def plugin_ui_descriptors(db: Session = Depends(get_db), admin: User = Depends(r
         if spec is not None:
             for mod in spec.modules:
                 if mod.target == "frontend" and mod.entry.endswith(".js"):
-                    bundles.append({"plugin": pkg["id"], "bundle": mod.entry})
+                    bundles.append({"plugin": pkg["id"], "bundle": mod.entry, "url": f"/plugins-static/{pkg['id']}/{mod.entry}"})
     return {"tabs": tabs, "features": features, "themes": themes, "bundles": bundles}
 
 
