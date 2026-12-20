@@ -6181,13 +6181,15 @@ def main() -> int:
             check("d584-coverage-missing-hover-and-export-button", c_d584_coverage_missing_hover_and_export_button)
 
             def c_d579_coverage_counts_stored_wave_not_frontier():
-                # D-579: the coverage circle shows stored/expected blocks of the
-                # EFFECTIVELY STORED wave, never the play frontier waveform_blocks_collected.
-                # Scenario: t1 has 1990/2000 blocks STORED (from earlier plays, row growing,
-                # plays=1 -> mode full_revalidation); the current play delivered only
-                # frontier 130. The card and the dialog must show 99 (1990/2000), NOT 6
-                # (130/2000 frontier), and pulse (full_revalidation). After the play ends
-                # (track change -> row finalized partial) the card still shows 99 - no drop.
+                # D-579 aendert B2: outside an active recording the coverage circle shows
+                # stored/expected blocks of the EFFECTIVELY STORED wave, never the play
+                # frontier; B2: WHILE a recording is active (status growing) the coverage
+                # follows the play frontier waveform_blocks_collected / totalBlocks instead.
+                # Scenario: t1 has 1990/2000 blocks STORED (row growing, plays=1 -> mode
+                # full_revalidation); the current play delivered only frontier 130. While the
+                # recording is active the card and dialog show 6 (130/2000 frontier) and
+                # pulse; after the play ends (track change -> row finalized partial) the
+                # card shows 99 (1990/2000 stored) - no drop.
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(1990)}, "growing", 200000, bpm=120.0, plays=1, pending=0)
                 _force_t1_session()  # session mode from the row: plays=1 -> full_revalidation
                 # non-flat samples (p90-p10 > NOISE_DYN_RANGE) so the play is NOT discarded as
@@ -6217,15 +6219,16 @@ def main() -> int:
                     frontier = httpx.get(f"{daemon_url}/api/public/status", timeout=5).json()["current"]["waveform_blocks_collected"]
                     assert frontier == 130, f"D-579: play frontier stays 130 (waveform floor semantics unchanged): {frontier}"
                     cov1 = has("queue-item-1-waveform-coverage")
-                    assert cov1.text.strip() == "99", f"D-579: 1990/2000 stored blocks -> 99 on the card (not frontier 130 -> 6): {cov1.text!r}"
+                    # B2: recording active (growing) -> frontier-based 130/2000 = 6, not the stored 99
+                    assert cov1.text.strip() == "6", f"B2/D-579: while recording active, card shows frontier 130/2000 -> 6 (not stored 99): {cov1.text!r}"
                     assert "coverage-pulse" in (cov1.get_attribute("class") or ""), "D-579: pulsing in full_revalidation"
-                    assert "bg-emerald-600" not in (cov1.get_attribute("class") or ""), "D-579: 99% -> not emerald"
-                    # dialog of the current song shows the same stored-based 99
+                    assert "bg-emerald-600" not in (cov1.get_attribute("class") or ""), "D-579: 6% -> not emerald"
+                    # dialog of the current song shows the same frontier-based 6 while recording
                     has("cover-1").click()
                     has("song-detail-dialog")
                     _settle(0.8)
                     covd = has("song-detail-waveform-coverage")
-                    assert covd.text.strip() == "99", f"D-579: dialog shows 99 (stored), not the frontier: {covd.text!r}"
+                    assert covd.text.strip() == "6", f"B2/D-579: dialog shows frontier-based 6 while recording, not stored 99: {covd.text!r}"
                     assert "coverage-pulse" in (covd.get_attribute("class") or ""), "D-579: dialog pulses in full_revalidation"
                     driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
                     _settle(0.5)
