@@ -3006,21 +3006,46 @@ def test_d570_waveforms_endpoint_serves_flags_map(db, event, song, monkeypatch):
 # --- D-612 (P6): WAVEFORM_ACK_MODE lazy (default) | dominant | replay ---
 
 
-def test_d612_lazy_default_acks_one_beat_later(db, event, song, device, monkeypatch):
-    # lazy (default): the first beat with samples gets NO ack yet (the merge runs with
-    # this request); the second beat carries waveform_ack = max index of the FIRST batch
+def test_d612_lazy_default_acks_committed_batch_in_same_beat(db, event, song, device, monkeypatch):
+    # R3: lazy (default) acks a batch in the SAME beat once its merge committed - no
+    # follow-up beat needed (previously the last blocks of a play hung unacked at song
+    # end); the watermark still never skips a failed earlier batch
     _daemon_mode_ack(monkeypatch, "lazy")
     device_routes._wf_sessions.clear()
     device_routes._wf_ack_pending.clear()
     res1 = device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]], [1, [0.6, 0.6]]]), db=db, x_device_token="tok")
     db.commit()
-    assert "waveform_ack" not in res1  # not acked in the same beat (lazy)
+    assert res1["waveform_ack"] == 1  # R3: committed in this beat -> acked immediately
     res2 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}, samples=[[2, [0.7, 0.7]]]), db=db, x_device_token="tok")
     db.commit()
-    assert res2["waveform_ack"] == 1  # previous batch acked after its merge committed
+    assert res2["waveform_ack"] == 2  # monotonic watermark over both committed batches
     res3 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 6000}), db=db, x_device_token="tok")
-    assert res3["waveform_ack"] == 2  # the second batch acked one beat later
+    assert res3["waveform_ack"] == 2  # no new batch -> previous ack stands
     assert "waveform_replay" not in res3
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+
+
+def test_r3_lazy_acks_last_play_beat_without_followup_and_finalizes_partial(db, event, song, device, monkeypatch):
+    # R3: the LAST beat of a play carries samples and no follow-up beat comes while
+    # playing - lazy mode must ack that batch in the same response (no hang), and the
+    # stop beat finalizes the row partial; the next play's record request then carries
+    # the missing raster indices (partial_refetch gap refetch until complete)
+    _daemon_mode_ack(monkeypatch, "lazy")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    duration = song.duration_ms  # 10000 ms -> 100 blocks
+    samples = [[i, [0.3 + (i % 10) * 0.05, 0.3 + (i % 10) * 0.05]] for i in range(50)]  # only the first half recorded (real dynamic range, not noise)
+    res1 = device_routes.heartbeat(_beat(PLAYING, samples=samples), db=db, x_device_token="tok")
+    db.commit()
+    assert res1["waveform_ack"] == 49  # R3: acked in the same beat, no follow-up needed
+    # song ends: next beat reports not playing -> finalize partial
+    res2 = device_routes.heartbeat(_beat({**PLAYING, "playing": False, "position_ms": 10000}), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, song.spotify_track_id)
+    assert row.status == "partial"
+    assert wr.recording_mode(row) in ("full_revalidation", "partial_refetch")  # gaps refetched on a later play
+    assert wr.missing_blocks(db, event.id, song.spotify_track_id) == list(range(50, 100))
     device_routes._wf_sessions.clear()
     device_routes._wf_ack_pending.clear()
 
@@ -3099,9 +3124,9 @@ def test_d612_invalid_ack_mode_falls_back_to_lazy_with_warning(db, event, song, 
     with caplog.at_level(_logging.WARNING):
         res1 = device_routes.heartbeat(_beat(PLAYING, samples=[[0, [0.5, 0.5]]]), db=db, x_device_token="tok")
     assert any("WAVEFORM_ACK_MODE" in r.getMessage() and "bogus" in r.getMessage() for r in caplog.records)
-    assert "waveform_ack" not in res1  # invalid -> lazy: no same-beat ack
+    assert res1["waveform_ack"] == 0  # invalid -> lazy: committed batch acked in the same beat (R3)
     res2 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 5000}), db=db, x_device_token="tok")
-    assert res2["waveform_ack"] == 0  # lazy behavior: acked one beat later
+    assert res2["waveform_ack"] == 0  # no new batch -> previous ack stands
     device_routes._wf_sessions.clear()
     device_routes._wf_ack_pending.clear()
 
@@ -3121,11 +3146,17 @@ def test_b3_song_changed_fetches_immediate_daemon_state(db, event, song, device,
 
     async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
         calls.append((device_id, action))
-        return {"ok": True, "state": {"playback": {"playing": True, "title": "Neues Lied", "artist": "Andere", "position_ms": 100}, "audio_devices": []}}
+        # R1: the daemon listener's get_state response is FLAT - {"ok": True, "state":
+        # {playing, title, artist, position_ms, ...}} with NO nested "playback" key
+        return {"ok": True, "state": {"playing": True, "title": "Neues Lied", "artist": "Andere", "position_ms": 100, "duration_ms": 10000, "shuffle": False, "loop": None}}
 
+    import app.db as app_db
     import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
 
     monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    # the immediate call runs on its own short session - bind it to the test engine
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
 
     new_beat = {**PLAYING, "title": "Neues Lied", "artist": "Andere", "position_ms": 120}
     device_routes.heartbeat(_beat(new_beat), db=db, x_device_token="tok")
@@ -3151,8 +3182,11 @@ def test_b3_no_song_change_no_immediate_fetch(db, event, song, device, monkeypat
         calls.append(action)
         return {"ok": True, "state": {}}
 
+    import app.db as app_db
     import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
 
     monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
     device_routes.heartbeat(_beat({**PLAYING, "position_ms": 4000}), db=db, x_device_token="tok")
     assert calls == []  # same song -> no immediate get_state
