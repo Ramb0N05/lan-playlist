@@ -198,3 +198,21 @@ def test_inactive_unit_means_no_stop(harness):
 def test_install_sh_syntax():
     r = subprocess.run(["bash", "-n", str(INSTALL_SH)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_b10_unit_template_killmode_mixed(harness):
+    """B10: the unit template sets KillMode=mixed (only the main process gets
+    SIGTERM, the Spotify child survives a daemon stop) and install.sh's sed does
+    not rewrite it away - the installed unit keeps KillMode=mixed."""
+    unit_src = (REPO / "daemon" / "lan-playlist-daemon.service").read_text()
+    service = unit_src.split("[Service]", 1)[1]
+    assert re.search(r"^KillMode=mixed$", service, re.M), service
+    assert re.search(r"^TimeoutStopSec=15$", service, re.M), service
+    # install.sh must not touch KillMode
+    install = INSTALL_SH.read_text()
+    assert "KillMode" not in install
+    # end-to-end through the installer: the generated unit retains KillMode=mixed
+    r = run_install(harness, "inactive")
+    assert r.returncode == 0, r.stderr
+    installed = (harness["system_dir"] / "lan-playlist-daemon.service").read_text()
+    assert re.search(r"^KillMode=mixed$", installed, re.M), installed
