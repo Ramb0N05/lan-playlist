@@ -538,20 +538,29 @@ def public_stats_charts(db: Session = Depends(get_db)):
     entries: dict[str, dict] = {}
     for s in songs:
         title, _, _ = song_display_fields(s, caches.get(s.spotify_track_id))
-        entries[s.spotify_track_id] = {"title": title, "position": s.position_in_playlist, "plays": 0, "partial": 0}
+        # R6/B4: removed songs carry removed=true and position=null - only active
+        # songs are numbered, so positions never appear twice
+        entries[s.spotify_track_id] = {
+            "title": title,
+            "position": s.position_in_playlist if s.removed_at is None else None,
+            "removed": s.removed_at is not None,
+            "plays": 0,
+            "partial": 0,
+        }
     for tid, c in counters.items():
         entry = entries.get(tid)
         if entry is None:
-            # track no longer in the queue: last known values from the counter
-            entry = {"title": c.last_title or tid, "position": c.last_position or 0, "plays": 0, "partial": 0}
+            # track no longer in the queue: last known title, no position, removed
+            entry = {"title": c.last_title or tid, "position": None, "removed": True, "plays": 0, "partial": 0}
             entries[tid] = entry
         entry["plays"] = c.plays
         entry["partial"] = c.partial_plays
 
     def _chart_rows(value_key: str) -> list[dict]:
-        # sorted by count descending then playlist position ascending (no cap)
-        ordered = sorted(entries.values(), key=lambda e: (-e[value_key], e["position"]))
-        return [{"title": e["title"], "plays": e[value_key], "position": e["position"]} for e in ordered]
+        # sorted by count descending then playlist position ascending (removed entries
+        # without position sort last; no cap)
+        ordered = sorted(entries.values(), key=lambda e: (-e[value_key], e["position"] is None, e["position"] or 0))
+        return [{"title": e["title"], "plays": e[value_key], "position": e["position"], "removed": e["removed"]} for e in ordered]
 
     return {
         "per_user": [{"name": n, "songs": c, "minutes": minutes.get(n, 0)} for n, c in per_user.most_common()],

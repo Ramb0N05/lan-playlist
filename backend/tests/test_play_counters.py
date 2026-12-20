@@ -198,17 +198,41 @@ def test_charts_list_counters_and_removed_songs(db, event):
     db.commit()
     charts = public_stats_charts(db)
     plays = {p["title"]: p for p in charts["plays_per_song"]}
-    assert plays["Erster"]["plays"] == 1 and plays["Erster"]["position"] == 1
-    # removed song still listed with counter stand + last known title/position
-    assert plays["Zweiter"]["plays"] == 1 and plays["Zweiter"]["position"] == 2
+    assert plays["Erster"]["plays"] == 1 and plays["Erster"]["position"] == 1 and plays["Erster"]["removed"] is False
+    # R6: a track no longer in the queue is still listed with its counter stand, but
+    # removed=true and position=null (no duplicate position numbers)
+    assert plays["Zweiter"]["plays"] == 1 and plays["Zweiter"]["position"] is None and plays["Zweiter"]["removed"] is True
     # a queue song without any play is listed with 0
     _song(db, event, "tF", 2, duration_ms=5_000, title="Dritter")
     db.commit()
     charts = public_stats_charts(db)
     plays = {p["title"]: p for p in charts["plays_per_song"]}
     assert plays["Dritter"]["plays"] == 0
-    # sorting unchanged: plays desc, then position asc
+    # sorting unchanged: plays desc, then position asc, removed (no position) last among equals
     assert [p["title"] for p in charts["plays_per_song"]] == ["Erster", "Zweiter", "Dritter"]
+    # R6: partial plays carry the same removed/position shape
+    partials = {p["title"]: p for p in charts["partial_plays_per_song"]}
+    assert partials["Zweiter"]["position"] is None and partials["Zweiter"]["removed"] is True
+
+
+def test_r6_charts_removed_queue_song_has_null_position_and_no_duplicate_positions(db, event):
+    """R6: a song still in the queue but marked removed (removed_at set) appears in both
+    charts with removed=true and position=null; only active songs keep their numbers."""
+    s1 = _song(db, event, "tG", 1, duration_ms=10_000, title="Aktiv")
+    s2 = _song(db, event, "tH", 2, duration_ms=10_000, title="Entfernt")
+    s2.removed_at = to_iso(datetime.now(timezone.utc))  # played + left the Spotify playlist
+    db.commit()
+    for tid in ("tG", "tH"):
+        record_play_observation(db, event.id, tid, observed_via="daemon")
+        record_daemon_play_seconds(db, event.id, tid, 0, 10_000)
+    db.commit()
+    charts = public_stats_charts(db)
+    for key in ("plays_per_song", "partial_plays_per_song"):
+        rows = {p["title"]: p for p in charts[key]}
+        assert rows["Aktiv"]["position"] == 1 and rows["Aktiv"]["removed"] is False
+        assert rows["Entfernt"]["position"] is None and rows["Entfernt"]["removed"] is True
+        positions = [p["position"] for p in charts[key] if p["position"] is not None]
+        assert len(positions) == len(set(positions))  # never duplicated
 
 
 # --- play-info endpoint (DB-only) ---
