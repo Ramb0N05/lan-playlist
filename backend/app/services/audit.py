@@ -22,6 +22,7 @@ from ..timeutil import utcnow_iso
 # ANF-130: all action types
 ACTIONS = {
     "song_add", "song_remove", "song_add_override", "song_remove_override",
+    "song_hard_delete",  # S1: admin permanently deleted a removed (ENTFERNT) song
     "reorder", "song_assign", "song_unassign", "budget_correction",
     "bonus_grant", "gaming_session_confirmed", "config_change",
     "event_status_change", "login", "login_failed", "login_disabled_change",

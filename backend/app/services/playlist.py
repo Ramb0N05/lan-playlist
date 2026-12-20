@@ -398,18 +398,19 @@ def _current_playing_track_id(db: Session) -> str | None:
     return None
 
 
-def song_was_played(db: Session, event: Event, song: Song) -> bool:
-    """B4: "played" = PlayHistory entry for the song OR a song_play_counters row with
-    plays + partial_plays > 0 OR the song is currently playing (counts as partial play).
-    Only unplayed songs are hard-deleted on removal; played ones get removed_at."""
+def should_hard_delete(db: Session, event: Event, song: Song) -> bool:
+    """S1: a removed song is hard-deleted only when it has NO PlayHistory row AND no
+    partial plays (counter missing or partial_plays == 0) AND is not the currently
+    playing track (currently playing counts as a partial play). Every other removed
+    song only gets removed_at (ENTFERNT) and keeps its play_history/play_confirmed_seconds."""
     if song_played(db, song):
-        return True
+        return False
     from ..models import SongPlayCounter
 
     counter = db.get(SongPlayCounter, (event.id, song.spotify_track_id))
-    if counter is not None and (counter.plays + counter.partial_plays) > 0:
-        return True
-    return _current_playing_track_id(db) == song.spotify_track_id
+    if counter is not None and counter.partial_plays > 0:
+        return False
+    return _current_playing_track_id(db) != song.spotify_track_id
 
 
 def song_display_fields(song: Song, cache: TrackCache | None) -> tuple[str, str, int]:
@@ -444,11 +445,13 @@ async def remove_song_async(db: Session, spotify_client, event: Event, song: Son
         state = budget.get_state(db, event.id, song.added_by_user_id, day_index)
         if state is not None:
             state.budget_remaining_sec += song.duration_ms // 1000
-    if song_was_played(db, event, song):
-        # B4: played songs stay as removed (ENTFERNT) instead of a hard delete
-        song.removed_at = utcnow_iso()
-    else:
+    if should_hard_delete(db, event, song):
+        # S1: no play history, no partial plays, not currently playing -> hard delete
+        # (ON DELETE CASCADE cleans play_history/play_confirmed_seconds)
         db.delete(song)
+    else:
+        # played songs stay as removed (ENTFERNT) with their play history intact
+        song.removed_at = utcnow_iso()
     renumber_positions(db, event.id)
     # T4: a removal with an override comment is logged as song_remove_override
     audit.log_action(
@@ -535,6 +538,21 @@ async def readd_song(db: Session, spotify_client, event: Event, config: EventCon
     return await run_in_threadpool(_persist)
 
 
+def hard_delete_song(db: Session, event_id: int, song: Song) -> None:
+    """S1: permanently delete one song row together with its play_history (the
+    dependent play_confirmed_seconds rows go via ON DELETE CASCADE) and its
+    daemon waveform recording. Used by the admin hard-delete endpoint and by
+    delete_removed_songs."""
+    db.execute(delete(PlayHistory).where(PlayHistory.song_id == song.id))
+    db.execute(
+        delete(TrackWaveformRecording).where(
+            TrackWaveformRecording.event_id == event_id,
+            TrackWaveformRecording.spotify_track_id == song.spotify_track_id,
+        )
+    )
+    db.delete(song)
+
+
 def delete_removed_songs(db: Session, event_id: int) -> int:
     """B4: permanently delete all removed songs of the event (used by the
     play-stats clear endpoint) including their play_history and daemon waveform
@@ -543,14 +561,7 @@ def delete_removed_songs(db: Session, event_id: int) -> int:
         select(Song).where(Song.event_id == event_id, Song.removed_at.isnot(None))
     ).scalars().all()
     for song in removed:
-        db.execute(delete(PlayHistory).where(PlayHistory.song_id == song.id))
-        db.execute(
-            delete(TrackWaveformRecording).where(
-                TrackWaveformRecording.event_id == event_id,
-                TrackWaveformRecording.spotify_track_id == song.spotify_track_id,
-            )
-        )
-        db.delete(song)
+        hard_delete_song(db, event_id, song)
     db.flush()
     return len(removed)
 
@@ -914,18 +925,18 @@ def _reconcile_playlist_sync_txn(db: Session, event: Event, entries: list[tuple[
     # (empty/failed parse must not wipe the app state)
     if spotify_order:
         for tid, song in existing.items():
-            if tid not in spotify_order:
-                from ..models import PlayHistory
-
-                db.execute(__import__("sqlalchemy").delete(PlayHistory).where(PlayHistory.song_id == song.id))
-                if song.removed_at is None and song_was_played(db, event, song):
-                    # B4: played song left the Spotify playlist -> keep as ENTFERNT
-                    # (play counters deliberately survive, D-457)
-                    song.removed_at = utcnow_iso()
-                    removed += 1
-                elif song.removed_at is None:
+            if tid not in spotify_order and song.removed_at is None:
+                if should_hard_delete(db, event, song):
+                    # S1: hard delete; ON DELETE CASCADE cleans play_history and
+                    # play_confirmed_seconds - no explicit PlayHistory delete (that
+                    # was the FK-IntegrityError source)
                     db.delete(song)
-                    removed += 1
+                else:
+                    # played song left the Spotify playlist -> keep as ENTFERNT with
+                    # its play_history/play_confirmed_seconds rows (play counters
+                    # deliberately survive, D-457)
+                    song.removed_at = utcnow_iso()
+                removed += 1
     else:
         import logging
 

@@ -225,6 +225,31 @@ async def admin_remove_song(song_id: int, db: Session = Depends(get_db), actor: 
     return {"ok": True}
 
 
+@router.delete("/songs/{song_id}/hard")
+async def admin_hard_delete_song(song_id: int, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
+    """S1: permanently delete a removed (ENTFERNT) song - its play_history (with the
+    play_confirmed_seconds rows via ON DELETE CASCADE) and its daemon waveform
+    recording are deleted with it. Active songs (removed_at NULL) are rejected."""
+    from ..services import audit
+    from ..services.playlist import hard_delete_song
+
+    event = _active_event(db)
+    song = db.get(Song, song_id)
+    if event is None or song is None or song.event_id != event.id:
+        raise HTTPException(404, {"error": {"code": "not_found", "message": "Song nicht gefunden"}})
+    if song.removed_at is None:
+        raise HTTPException(409, {"error": {"code": "not_removed", "message": "Song ist nicht als entfernt markiert"}})
+    hard_delete_song(db, event.id, song)
+    audit.log_action(
+        db, "song_hard_delete",
+        {"event_id": event.id, "song_id": song.id, "spotify_track_id": song.spotify_track_id,
+         "title": song.title, "artist": song.artist},
+        actor_user_id=actor.id,
+    )
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/songs/{song_id}/re-add", status_code=201)
 async def readd_song_route(song_id: int, payload: ReAddRequest, db: Session = Depends(get_db), actor: User = Depends(require_permission("playlist.edit"))):
     """B4: re-add a removed song - body {user_id | null (privileged), override_comment?}.
