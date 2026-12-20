@@ -40,6 +40,11 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
     songs = db.execute(
         select(Song).where(Song.event_id == event.id, Song.added_by_user_id == user.id).order_by(Song.position_in_playlist)
     ).scalars().all()
+    # R5/B4: own removed songs are listed too (active first by position, removed appended
+    # at the end ordered by removed_at) - same shape as the public queue
+    active_songs = [s for s in songs if s.removed_at is None]
+    removed_songs = sorted((s for s in songs if s.removed_at is not None), key=lambda s: s.removed_at or "")
+    songs = [*active_songs, *removed_songs]
     from ..services.playlist import song_played
 
     # block 2: covers from the TrackCache (same pattern as the admin playlist view)
@@ -63,7 +68,9 @@ def my_overview(user: User = Depends(require_any_user), db: Session = Depends(ge
                 "title": s.title,
                 "artist": s.artist,
                 "duration_ms": s.duration_ms,
-                "position": s.position_in_playlist,
+                "position": s.position_in_playlist if s.removed_at is None else None,  # R5/B4: removed -> no position
+                "removed": s.removed_at is not None,  # R5/B4
+                "removed_at": s.removed_at,  # R5/B4
                 "removable": not song_played(db, s),
                 "cover_url": caches[s.spotify_track_id].cover_url if s.spotify_track_id in caches else None,
                 "cover_url_300": caches[s.spotify_track_id].cover_url_300 if s.spotify_track_id in caches else None,  # D-458

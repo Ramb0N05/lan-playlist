@@ -397,6 +397,28 @@ def test_public_queue_and_admin_playlist_carry_added_at(client, api_db, seeded):
     assert rows[song.id]["added_at"] == added
 
 
+def test_me_overview_lists_removed_own_songs_with_flag_and_null_position(client, api_db, seeded):
+    """R5/B4: /api/me/overview lists the user's own removed songs too - removed=true,
+    position=null, appended after the active songs (same shape as the public queue)."""
+    from app.models import Song
+
+    now = datetime.now(timezone.utc)
+    active = Song(event_id=seeded["event"].id, spotify_track_id="a" * 22, title="Aktiv", artist="Z",
+                  duration_ms=1000, added_by_user_id=seeded["user"].id, added_at=to_iso(now), position_in_playlist=1)
+    removed = Song(event_id=seeded["event"].id, spotify_track_id="r" * 22, title="Weg", artist="Z",
+                   duration_ms=2000, added_by_user_id=seeded["user"].id, added_at=to_iso(now - timedelta(minutes=5)),
+                   position_in_playlist=2, removed_at=to_iso(now - timedelta(minutes=1)))
+    api_db.add_all([active, removed])
+    api_db.commit()
+    _login(client, "bob", "bob-password-123")
+    r = client.get("/api/me/overview")
+    assert r.status_code == 200
+    songs = r.json()["songs"]
+    assert [s["title"] for s in songs] == ["Aktiv", "Weg"]  # active first, removed appended
+    assert songs[0]["removed"] is False and songs[0]["position"] == 1
+    assert songs[1]["removed"] is True and songs[1]["position"] is None and songs[1]["removed_at"] is not None
+
+
 def test_role_badges_carry_display_name_not_internal_name(client, api_db, seeded):
     """B3: queue/admin rows expose added_by_role_display_name (Role.display_name) next to
     the internal added_by_role; the internal name stays for comparisons."""
