@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings>=2.16",
     "skyfield>=1.55",  # block 12: sun/Mars rises + KAD modes (replaces the former external sunrise API)
     "cryptography>=43",  # PLG-ANF-007: ed25519 detached signature verification of plugin packages
+    "python-multipart>=0.0.20",  # PLG-ANF-009: multipart upload POST /api/admin/plugins needs it at route build time
 ]
 
 [project.optional-dependencies]
