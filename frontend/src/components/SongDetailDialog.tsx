@@ -77,18 +77,19 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     staleTime: Infinity,
   }).data;
   const waveformMode = statusData?.waveform_source ?? "daemon"; // D-490 default
-  // R2: the dialog shares the cards' waveform cache (same ["waveforms", ...batch] keys via
-  // useWaveformCacheSlice) - no own batch fetch while the track is already cached; only on
-  // a cache miss (e.g. a page that loads no waveforms) it falls back to its own single-id
-  // batch, so the track is never fetched twice under different queryKeys
-  const cacheSlice = useWaveformCacheSlice(song.spotify_track_id ?? null);
+  // R2: in daemon mode the dialog shares the cards' waveform cache (same
+  // ["waveforms", ...batch] keys via useWaveformCacheSlice) - no own batch fetch while the
+  // track is already cached; only on a cache miss (e.g. a page that loads no waveforms) it
+  // falls back to its own single-id batch, so the track is never fetched twice under
+  // different queryKeys. Api mode keeps its own single all-ids request (small payloads).
+  const cacheSlice = useWaveformCacheSlice(waveformMode === "daemon" ? (song.spotify_track_id ?? null) : null);
   const ownWaveforms = useWaveforms(
     song.spotify_track_id ? [song.spotify_track_id] : [],
-    waveformMode !== "off" && !cacheSlice.found,
+    waveformMode !== "off" && (waveformMode !== "daemon" || !cacheSlice.found),
     waveformMode,
     statusData?.current?.spotify_track_id ?? null,
   );
-  const waveforms = cacheSlice.found
+  const waveforms = waveformMode === "daemon" && cacheSlice.found
     ? { data: cacheSlice.data, loadingIds: cacheSlice.loading && song.spotify_track_id ? [song.spotify_track_id] : [] }
     : ownWaveforms;
   const wfLoading = song.spotify_track_id ? waveforms.loadingIds.includes(song.spotify_track_id) : false;

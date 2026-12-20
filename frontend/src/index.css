@@ -312,6 +312,13 @@ body {
   opacity: 1;
 }
 
+/* R5: a removed card grays its whole content EXCEPT the ENTFERNT stamp - a filter on the
+   li would gray the stamp too (a parent's filter cannot be undone by a child), so the
+   grayscale applies per child element and skips the stamp */
+li[data-removed="true"] > :not(.entfernt-stamp) {
+  filter: grayscale(1);
+}
+
 /* B2: recording placeholder - pulsing empty block strip shown while a recording is
    active (live) but no confirmed waveform block has arrived yet */
 .waveform-recording-placeholder {

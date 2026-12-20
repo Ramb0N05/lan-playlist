@@ -127,17 +127,23 @@ export const QueueSongCard = memo(function QueueSongCard({
   const qProgress = isCurrent && item.duration_ms > 0 ? Math.min(100, (progressMs / item.duration_ms) * 100) : 0;
   const removed = !!item.removed; // B4: ENTFERNT card - grayscale, stamp, no position number
   return (
-    <li data-testid={testIds.row} data-removed={removed || undefined} className="relative">
-      {/* B6: every queue row is its own card; E8: no border (aendert D-429), the position
-          span gets a fixed width (room for three-digit positions) so the rest never shifts.
-          R5: grayscale/opacity sit on this inner wrapper, NOT on the li - the ENTFERNT stamp
-          below is a sibling of the wrapper, so it keeps its full red color (a parent's
-          filter cannot be undone by a child) */}
-      <div
-        className={`flex h-[72px] items-center gap-1 overflow-hidden rounded-lg px-2 py-1 ${
-          isCurrent ? "font-semibold text-emerald-300" : ""
-        } ${removed ? "opacity-70 grayscale" : ""}`}
-      >
+    <li
+      data-testid={testIds.row}
+      data-removed={removed || undefined}
+      // B6: every queue row is its own card; E8: no border (aendert D-429), the position
+      // span gets a fixed width (room for three-digit positions) so the rest never shifts.
+      // R5: opacity sits on the li as before; the grayscale moved to a CSS rule on all
+      // children EXCEPT the .entfernt-stamp (index.css), so the stamp keeps its full red
+      className={`relative flex h-[72px] items-center gap-1 overflow-hidden rounded-lg px-2 py-1 ${
+        isCurrent ? "font-semibold text-emerald-300" : ""
+      } ${removed ? "opacity-70" : ""}`}
+    >
+      {/* B4: diagonal red ENTFERNT stamp over the removed card */}
+      {removed && (
+        <span className="entfernt-stamp" data-testid={`${testIds.row}-removed-stamp`} aria-hidden="true">
+          ENTFERNT
+        </span>
+      )}
       {/* D-453/D-541: waveform (bars + Energy/Tonart/BPM badge row) as a dezent background
           over the whole card, behind all content, via the shared WaveformDisplay helper;
           D-470: in mode "off" nothing waveform-related is rendered at all; D-485:
@@ -229,14 +235,6 @@ export const QueueSongCard = memo(function QueueSongCard({
         </div>
       </span>
       {actions && <span className="relative z-10 shrink-0">{actions}</span>}
-      </div>
-      {/* B4/R5: diagonal red ENTFERNT stamp over the removed card - rendered outside the
-          grayscale content wrapper so the stamp itself is never grayed out */}
-      {removed && (
-        <span className="entfernt-stamp" data-testid={`${testIds.row}-removed-stamp`} aria-hidden="true">
-          ENTFERNT
-        </span>
-      )}
     </li>
   );
 });
