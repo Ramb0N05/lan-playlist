@@ -25,6 +25,7 @@ from .db import get_db, get_session_factory, init_db
 from .models import Event, User
 from .routes import CORE_ROUTERS  # MOD-B5: router registry
 from .plugins import admin_routes as admin_plugins
+from .plugins import public_routes as plugins_public
 from .scheduler import jobs
 from .services import reset_time  # noqa: F401  (reset-time modes, used by the scheduler)
 from .timeutil import utcnow_iso
@@ -203,6 +204,7 @@ def create_app() -> FastAPI:
     for r in CORE_ROUTERS:  # MOD-B5: core routers from the registry
         app.include_router(r)
     app.include_router(admin_plugins.router)
+    app.include_router(plugins_public.router)
 
     from .spotify.auth import auth_states
 

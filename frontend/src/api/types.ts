@@ -219,3 +219,32 @@ export interface LogEntry {
   boot_id?: string;
   device_id?: number;
 }
+
+// PLG-ANF-011 (MOD-F1/F2/F4): plugin-contributed UI descriptors
+export interface FeatureCatalogEntry {
+  flag: string;
+  color?: string;
+  icon?: string; // sanitized SVG string (server-side)
+  priority?: number;
+  plugin?: string;
+}
+
+export interface FeaturesResponse {
+  features: FeatureCatalogEntry[];
+  themes: { plugin: string; name: string | null; tokens?: Record<string, string> }[];
+}
+
+export interface PluginTabDescriptor {
+  key: string;
+  label: string;
+  permission?: string;
+  bundle?: string; // JS bundle path inside the plugin package
+  url?: string; // static URL the bundle is served from
+}
+
+export interface PluginUiResponse {
+  tabs: PluginTabDescriptor[];
+  features: FeatureCatalogEntry[];
+  themes: { plugin: string; name: string | null }[];
+  bundles: { plugin: string; bundle: string; url?: string }[];
+}
