@@ -13,6 +13,7 @@ import { AuditAdmin } from "./pages/admin/AuditAdmin";
 import { LogsAdmin } from "./pages/admin/LogsAdmin";
 import { StatsAdmin } from "./pages/admin/StatsAdmin";
 import { RolesAdmin } from "./pages/admin/RolesAdmin";
+import { PluginsAdmin } from "./pages/admin/PluginsAdmin"; // PLG-ANF-009
 import { Button, Input } from "./components/ui";
 import { Dialog } from "./components/Dialog";
 import { applyTheme } from "./lib/theme";
@@ -101,6 +102,7 @@ export default function App() {
     ["logs-backend", "Backend-Log", "logs.backend.view"],  // D-106
     ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
     ["stats", "Statistik", "stats.view"],
+    ["plugins", "Plugins", "plugins.manage"],  // PLG-ANF-009
   ];
   const tabs = allTabs.filter(([, , perm]) => hasPerm(perm));
   // fall back to the first permitted tab when the stored tab is not permitted
@@ -209,6 +211,7 @@ export default function App() {
           {activeTab === "logs-backend" && <LogsAdmin source="backend" />}
           {activeTab === "logs-daemon" && <LogsAdmin source="daemon" />}
           {activeTab === "stats" && <StatsAdmin />}
+          {activeTab === "plugins" && <PluginsAdmin />}
         </div>
       )}
     </div>
