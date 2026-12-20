@@ -2790,9 +2790,12 @@ def test_d570_majority_flags_strict_majority():
     assert wr.majority_flags([["zaag"]]) == ["zaag"]
     assert wr.majority_flags([["zaag"], []]) == []  # 1/2 is not > 1/2
     assert wr.majority_flags([["zaag"], ["zaag"], []]) == ["zaag"]  # 2/3 > 1/2
-    assert wr.majority_flags([["zaag"], ["triplet_kick"], ["zaag", "triplet_kick"]]) == ["zaag", "triplet_kick"]  # 2/3 each
+    # PLG-ANF-013: union of the voted flags, sorted - plugin flags like "microwave" count too
+    assert wr.majority_flags([["zaag"], ["triplet_kick"], ["zaag", "triplet_kick"]]) == ["triplet_kick", "zaag"]  # 2/3 each
     assert wr.majority_flags([["zaag"], ["triplet_kick"]]) == []  # 1/2 each
     assert wr.majority_flags([]) == []
+    assert wr.majority_flags([["microwave"], ["microwave"], []]) == ["microwave"]
+    assert wr.majority_flags([["microwave"], ["zaag"]]) == []
 
 
 def test_d570_revalidation_merges_flags_with_majority(db, event, song, monkeypatch):

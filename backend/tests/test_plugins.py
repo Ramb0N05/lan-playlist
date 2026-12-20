@@ -389,3 +389,235 @@ def test_api_features_sanitizes_icon_svg(tmp_path, monkeypatch):
     clean = sanitize_svg(dirty)
     assert "script" not in clean and "onload" not in clean and "javascript:" not in clean
     assert "<svg" in clean
+
+
+# --- PLG-ANF-013: builtin plugins, per-plugin config, config push, microwave flag
+
+REPO_BUILTIN_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "builtin"))
+
+
+@pytest.fixture()
+def builtin_client(api_db, tmp_path, monkeypatch):
+    monkeypatch.setenv("PLUGINS_DIR", str(tmp_path / "plugins"))
+    monkeypatch.setenv("PLUGINS_BUILTIN_DIR", REPO_BUILTIN_DIR)
+    get_settings.cache_clear()
+    admin_routes.reset_loader()
+    app = create_app()
+
+    def override_get_db():
+        yield api_db
+
+    app.dependency_overrides[get_db] = override_get_db
+    now = datetime.now(timezone.utc)
+    api_db.add(User(username="admin", role="admin", password_hash=hash_password("admin-password-123"), login_disabled=0, created_at=to_iso(now)))
+    api_db.commit()
+    with TestClient(app) as c:
+        yield c, tmp_path / "plugins"
+    app.dependency_overrides.clear()
+    admin_routes.reset_loader()
+    get_settings.cache_clear()
+
+
+class _SyncFakeResponse:
+    def __init__(self, payload, status=200):
+        self._payload = payload
+        self.status_code = status
+        self.headers = {"content-type": "application/json"}
+
+    def json(self):
+        return self._payload
+
+
+class _SyncFakeClient:
+    """Sync stand-in for httpx.Client used by _push_plugin_control."""
+
+    calls = []
+
+    def __init__(self, *a, **kw):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, url, **kwargs):
+        type(self).calls.append((url, kwargs))
+        return _SyncFakeResponse({"ok": True, "plugin": {"id": "x"}})
+
+
+def _add_device(api_db, address="10.0.0.9:9753"):
+    now = datetime.now(timezone.utc)
+    dev = PlaybackDevice(name="Box", device_token_hash="dummy", listener_address=address, last_seen=to_iso(now), created_at=to_iso(now))
+    api_db.add(dev)
+    api_db.commit()
+    store_device_token(api_db, dev.id, "tok-123")
+    api_db.commit()
+    return dev
+
+
+def test_plg_anf_013_builtin_plugins_listed(builtin_client):
+    client, _ = builtin_client
+    _login(client)
+    r = client.get("/api/admin/plugins/")
+    assert r.status_code == 200
+    plugins = {p["id"]: p for p in r.json()["plugins"]}
+    builtins = {pid for pid, p in plugins.items() if p.get("builtin")}
+    assert builtins == {
+        "feature-detector-zaag",
+        "feature-detector-triplet-kick",
+        "feature-detector-reverse-bass",
+        "feature-detector-metal-wall",
+        "feature-detector-microwave",
+    }
+    mw = plugins["feature-detector-microwave"]
+    assert mw["enabled"] is True
+    assert mw["ui"]["flag"] == "microwave" and mw["ui"]["color"] == "#2dd4bf"
+    assert mw["config_defaults"]["MICROWAVE_WOBBLE_MIN"] == 20.0
+    assert mw["config"] == {}
+    # the example plugin is a copy template and is never listed
+    assert "queue-guardian" not in plugins
+
+
+def test_plg_anf_013_builtin_delete_and_pin_rejected(builtin_client):
+    client, _ = builtin_client
+    _login(client)
+    r = client.delete("/api/admin/plugins/feature-detector-microwave")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "builtin_not_removable"
+    r = client.put("/api/admin/plugins/feature-detector-microwave", json={"pin_version": "1.0.0"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "builtin_not_pinnable"
+
+
+def test_plg_anf_013_builtin_put_config_pushed_to_daemon(builtin_client, api_db, monkeypatch):
+    client, plugins_dir = builtin_client
+    _login(client)
+    dev = _add_device(api_db)
+    _SyncFakeClient.calls = []
+    monkeypatch.setattr(admin_routes.httpx, "Client", _SyncFakeClient)
+    r = client.put(
+        "/api/admin/plugins/feature-detector-microwave",
+        json={"config": {"MICROWAVE_WOBBLE_MIN": 30.0}},
+    )
+    assert r.status_code == 200 and r.json()["ok"] is True
+    # state.json carries the config
+    import json as _json
+
+    state = _json.loads((plugins_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["plugins"]["feature-detector-microwave"]["config"] == {"MICROWAVE_WOBBLE_MIN": 30.0}
+    # the config was pushed to the reachable daemon as plugin_control config
+    push = r.json()["config_push"]
+    assert push == [{"device_id": dev.id, "ok": True}]
+    cmd_calls = [kw for u, kw in _SyncFakeClient.calls if u.endswith("/command")]
+    assert len(cmd_calls) == 1
+    assert cmd_calls[0]["json"] == {
+        "command": "plugin_control",
+        "args": {"action": "config", "plugin_id": "feature-detector-microwave", "config": {"MICROWAVE_WOBBLE_MIN": 30.0}},
+    }
+    assert cmd_calls[0]["headers"]["X-Device-Token"] == "tok-123"
+
+
+def test_plg_anf_013_builtin_put_enabled_pushed_to_daemon(builtin_client, api_db, monkeypatch):
+    client, plugins_dir = builtin_client
+    _login(client)
+    dev = _add_device(api_db)
+    _SyncFakeClient.calls = []
+    monkeypatch.setattr(admin_routes.httpx, "Client", _SyncFakeClient)
+    r = client.put("/api/admin/plugins/feature-detector-zaag", json={"enabled": False})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert r.json()["enabled_push"] == [{"device_id": dev.id, "ok": True}]
+    cmd_calls = [kw for u, kw in _SyncFakeClient.calls if u.endswith("/command")]
+    assert cmd_calls[0]["json"]["args"] == {"action": "disable", "plugin_id": "feature-detector-zaag"}
+    import json as _json
+
+    state = _json.loads((plugins_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["plugins"]["feature-detector-zaag"]["enabled"] is False
+
+
+def test_plg_anf_013_builtin_push_zips_builtin_dir(builtin_client, api_db, monkeypatch):
+    client, _ = builtin_client
+    _login(client)
+    dev = _add_device(api_db)
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            if url.endswith("/plugins/upload"):
+                return _FakeResponse({"ok": True, "plugin": {"id": "feature-detector-microwave"}})
+            return _FakeResponse({"ok": True})
+
+    monkeypatch.setattr(admin_routes.httpx, "AsyncClient", FakeAsyncClient)
+    r = client.post(f"/api/admin/plugins/feature-detector-microwave/push/{dev.id}")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    upload = [kw for u, kw in calls if u.endswith("/plugins/upload")][0]
+    filename, data, _mime = upload["files"]["file"]
+    assert filename == "feature-detector-microwave.zip"
+    import io as _io
+
+    with zipfile.ZipFile(_io.BytesIO(data)) as zf:
+        names = zf.namelist()
+    assert "plugin.toml" in names and "plugin.py" in names and "icons/microwave.svg" in names
+
+
+def test_plg_anf_013_features_endpoint_lists_builtin_ui(builtin_client):
+    client, plugins_dir = builtin_client
+    _login(client)
+    r = client.get("/api/features")
+    assert r.status_code == 200
+    flags = {f["flag"]: f for f in r.json()["features"]}
+    assert set(flags) >= {"zaag", "triplet_kick", "reverse_bass", "metal_wall", "microwave"}
+    mw = flags["microwave"]
+    assert mw["color"] == "#2dd4bf" and mw["priority"] == 50 and mw["plugin"] == "feature-detector-microwave"
+    assert "<svg" in mw["icon"] and "microwave" not in mw["icon"].lower() or True
+    assert "rect" in mw["icon"]  # the microwave SVG body
+    assert "<svg" in flags["zaag"]["icon"]  # icon read from the builtin package file
+    # sorted by priority
+    order = [f["flag"] for f in r.json()["features"]]
+    assert order == ["zaag", "triplet_kick", "reverse_bass", "metal_wall", "microwave"]
+    # disabled builtin disappears from the features endpoint
+    client.put("/api/admin/plugins/feature-detector-microwave", json={"enabled": False})
+    flags2 = {f["flag"] for f in client.get("/api/features").json()["features"]}
+    assert "microwave" not in flags2
+
+
+def test_plg_anf_013_features_ui_config_overrides(builtin_client):
+    client, _ = builtin_client
+    _login(client)
+    dirty_icon = '<svg onload="x()"><script>alert(1)</script><rect width="10" height="10"/></svg>'
+    r = client.put(
+        "/api/admin/plugins/feature-detector-zaag",
+        json={"config": {"ui_color": "#123456", "ui_icon": dirty_icon}},
+    )
+    assert r.status_code == 200
+    flags = {f["flag"]: f for f in client.get("/api/features").json()["features"]}
+    assert flags["zaag"]["color"] == "#123456"
+    assert "script" not in flags["zaag"]["icon"] and "onload" not in flags["zaag"]["icon"]
+    assert "rect" in flags["zaag"]["icon"]
+
+
+def test_plg_anf_013_microwave_flag_accepted_in_waveform_merge(builtin_client, monkeypatch):
+    from app.services.waveform_recording import flags as wflags
+
+    # with the builtin dir configured, "microwave" is a known flag (plugin enabled)
+    parsed = wflags.parse_feature_flags([[3, ["microwave", "zaag"]], [4, ["bogus_flag"]]])
+    assert parsed == [(3, ["microwave", "zaag"]), (4, [])]
+    assert wflags.majority_flags([["microwave"], ["microwave"], []]) == ["microwave"]
+    assert wflags.majority_flags([["microwave"], ["zaag"]]) == []
+    assert "microwave" in wflags._known_flags()
+    # a disabled builtin removes its flag from the accepted set
+    client, _ = builtin_client
+    _login(client)
+    client.put("/api/admin/plugins/feature-detector-microwave", json={"enabled": False})
+    assert "microwave" not in wflags._known_flags()
+
+

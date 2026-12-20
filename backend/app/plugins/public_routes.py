@@ -10,6 +10,7 @@ javascript: URLs.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
 
 from .admin_routes import get_storage
+
+logger = logging.getLogger("lan-playlist.plugins")
 
 router = APIRouter(tags=["plugins-public"])
 
@@ -42,9 +45,28 @@ def sanitize_svg(svg: str) -> str:
     return out
 
 
+def known_feature_flags() -> set:
+    """PLG-ANF-013: every flag name the backend accepts from daemon heartbeats - the
+    core fallback flags (old daemons, PLG-ANF-010) plus the [ui].flag of every enabled
+    plugin (installed + builtin), same source as GET /api/features."""
+    flags = {f["flag"] for f in CORE_FEATURES}
+    try:
+        for pkg in get_storage().list_packages():
+            if not pkg.get("enabled", True):
+                continue
+            ui = pkg.get("ui") or {}
+            if ui.get("flag"):
+                flags.add(str(ui["flag"]))
+    except Exception:
+        logger.exception("known_feature_flags: plugin listing failed, core flags only")
+    return flags
+
+
 @router.get("/api/features")
 def get_features():
-    """Merged feature catalog + theme plugins; public read-only (PLG-ANF-011)."""
+    """Merged feature catalog + theme plugins; public read-only (PLG-ANF-011/013).
+    Builtin + installed plugins contribute their [ui] metadata; the per-plugin config
+    keys ui_color / ui_icon override the manifest color/icon."""
     storage = get_storage()
     features = {f["flag"]: dict(f) for f in CORE_FEATURES}
     themes = []
@@ -66,6 +88,12 @@ def get_features():
                 except (OSError, ValueError):
                     pass
             entry["plugin"] = pkg["id"]
+            # PLG-ANF-013: per-plugin config overrides of the UI metadata
+            cfg = pkg.get("config") or {}
+            if isinstance(cfg.get("ui_color"), str) and cfg["ui_color"]:
+                entry["color"] = cfg["ui_color"]
+            if isinstance(cfg.get("ui_icon"), str) and cfg["ui_icon"]:
+                entry["icon"] = sanitize_svg(cfg["ui_icon"])
         if pkg.get("kind") == "theme":
             theme = {"plugin": pkg["id"], "name": pkg.get("name")}
             tokens_path = Path(pkg["path"]) / "theme" / "tokens.json" if pkg.get("path") else None

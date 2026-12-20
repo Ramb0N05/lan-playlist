@@ -44,6 +44,19 @@ from .blocks import _now  # cross-ref (split fix)
 FEATURE_FLAGS = ("zaag", "triplet_kick", "reverse_bass", "metal_wall")
 
 
+def _known_flags() -> set:
+    """PLG-ANF-013: accepted flag names - the FEATURE_FLAGS fallback (old daemons,
+    PLG-ANF-010) plus the [ui].flag of every enabled plugin (installed + builtin),
+    the same merged source as GET /api/features. Lazy import to avoid import cycles."""
+    try:
+        from ...plugins.public_routes import known_feature_flags
+
+        return known_feature_flags()
+    except Exception:
+        logging.getLogger(__name__).exception("_known_flags: plugin source unavailable, core fallback only")
+        return set(FEATURE_FLAGS)
+
+
 def _load_flags(row: TrackWaveformRecording) -> dict[int, list[str]] | None:
     """D-570: parse row.feature_flags -> {block_idx: [flags]}. Returns None when the column
     is NULL - the altrow marker: the row has NO flag data (written by a daemon before this
@@ -64,7 +77,8 @@ def _load_flags(row: TrackWaveformRecording) -> dict[int, list[str]] | None:
         except (TypeError, ValueError):
             continue
         if isinstance(v, (list, tuple)):
-            out[idx] = sorted({str(f) for f in v if str(f) in FEATURE_FLAGS})
+            known = _known_flags()
+            out[idx] = sorted({str(f) for f in v if str(f) in known})
         else:
             out[idx] = []
     return out
@@ -76,20 +90,24 @@ def _save_flags(row: TrackWaveformRecording, flags: dict[int, list[str]], now: d
 
 
 def majority_flags(measurements: list[list[str]]) -> list[str]:
-    """D-570: strict-majority merge of one block's flag measurements - a flag counts for
-    the block when it was set in MORE than half of all measurements (per flag independent);
-    a single measurement yields exactly its own flags."""
+    """D-570 + PLG-ANF-013: strict-majority merge of one block's flag measurements - a
+    flag counts for the block when it was set in MORE than half of all measurements (per
+    flag independent); a single measurement yields exactly its own flags. The flag set is
+    the UNION of all flags present in the measurements (FEATURE_FLAGS stays as the
+    fallback export for old daemons), so plugin flags like "microwave" merge too."""
     if not measurements:
         return []
     half = len(measurements) / 2.0
-    return [f for f in FEATURE_FLAGS if sum(1 for m in measurements if f in m) > half]
+    union = {f for m in measurements for f in m}
+    return sorted(f for f in union if sum(1 for m in measurements if f in m) > half)
 
 
 def _merge_flag_measurement(row: TrackWaveformRecording, hist: dict, idx: int, flags: list[str], now: datetime) -> list[str]:
     """D-570: append one flag measurement of a block to the history (D-535 pattern,
     parallel to the block values) and return the strict-majority merged flag set."""
     vals = hist["flags"].setdefault(str(int(idx)), [])
-    vals.append(sorted({str(f) for f in flags if str(f) in FEATURE_FLAGS}))
+    known = _known_flags()
+    vals.append(sorted({str(f) for f in flags if str(f) in known}))
     merged = majority_flags(vals)
     _save_history(row, hist, now)
     return merged
@@ -107,7 +125,8 @@ def parse_feature_flags(flags) -> list[tuple[int, list[str]]]:
         except (TypeError, ValueError):
             continue
         vals = entry[1] if isinstance(entry[1], (list, tuple)) else [entry[1]]
-        fl = sorted({str(f) for f in vals if str(f) in FEATURE_FLAGS})
+        known = _known_flags()
+        fl = sorted({str(f) for f in vals if str(f) in known})
         out.append((idx, fl))
     return out
 

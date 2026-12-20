@@ -23,6 +23,8 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
     "python-multipart>=0.0.20"
 COPY backend/app ./app
 COPY backend/VERSION ./VERSION
+# PLG-ANF-013: builtin plugins (feature detectors) ship read-only inside the image
+COPY plugins/builtin /app/plugins-builtin
 COPY --from=frontend-build /frontend/dist ./frontend/dist
 RUN mkdir -p /app/data
 ENV DATABASE_URL="sqlite:////app/data/app.db" \

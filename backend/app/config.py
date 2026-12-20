@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # PLG-ANF-002 (VOL-1): plugin volume directory inside the container, mounted as the
     # named volume lan-playlist-plugins in docker-compose.yml
     plugins_dir: str = "/app/plugins"
+    # PLG-ANF-013: read-only builtin plugins shipped inside the image (feature
+    # detectors), listed on the admin plugins page next to the installed ones
+    plugins_builtin_dir: str = "/app/plugins-builtin"
     # PLG-ANF-007: optional ed25519 public key (hex) to verify plugin package
     # signatures at upload; empty = admin upload is the trust anchor (LAN-only)
     plugins_signing_pubkey: str = ""

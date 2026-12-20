@@ -21,10 +21,11 @@ logger = logging.getLogger("lan-playlist.plugins")
 
 
 class PluginStorage:
-    def __init__(self, root: Path, signing_pubkey: str | None = None, allow_unsigned: bool = True):
+    def __init__(self, root: Path, signing_pubkey: str | None = None, allow_unsigned: bool = True, builtin_dir: Path | None = None):
         self.root = Path(root)
         self.signing_pubkey = signing_pubkey or None
         self.allow_unsigned = bool(allow_unsigned)
+        self.builtin_dir = Path(builtin_dir) if builtin_dir else None
         self._state_path = self.root / "state.json"
 
     @property
@@ -124,10 +125,57 @@ class PluginStorage:
         logger.info("plugin installed: %s %s -> %s", spec.id, spec.version, target_dir)
         return spec, signed
 
+    def builtin_dir_for(self, plugin_id: str) -> Path | None:
+        """PLG-ANF-013: package dir of a builtin plugin (read-only, shipped in the image)."""
+        if self.builtin_dir is None or not self.builtin_dir.is_dir():
+            return None
+        for pkg_dir in sorted(self.builtin_dir.iterdir()):
+            if pkg_dir.is_dir() and (pkg_dir / MANIFEST_NAME).is_file():
+                try:
+                    spec = parse_manifest((pkg_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+                except PluginError:
+                    continue
+                if spec.id == plugin_id:
+                    return pkg_dir
+        return None
+
+    def is_builtin(self, plugin_id: str) -> bool:
+        return self.builtin_dir_for(plugin_id) is not None
+
     def list_packages(self) -> list:
-        """All installed packages merged with state.json, for listing/UI."""
+        """All installed packages merged with state.json, for listing/UI. PLG-ANF-013:
+        builtin plugins from the read-only builtin dir are merged in as well (marked
+        builtin: true); state.json entries for builtin ids apply regardless."""
         state = self.load_state()["plugins"]
         entries = {}
+        if self.builtin_dir is not None and self.builtin_dir.is_dir():
+            for pkg_dir in sorted(self.builtin_dir.iterdir()):
+                if not pkg_dir.is_dir():
+                    continue
+                manifest_path = pkg_dir / MANIFEST_NAME
+                if not manifest_path.is_file():
+                    continue
+                try:
+                    spec = parse_manifest(manifest_path.read_text(encoding="utf-8"))
+                except PluginError:
+                    continue
+                st = state.get(spec.id, {})
+                entries[spec.id] = {
+                    "id": spec.id,
+                    "name": spec.name,
+                    "version": spec.version,
+                    "kind": spec.kind,
+                    "targets": spec.targets,
+                    "restart_required": spec.restart_required,
+                    "signed": False,
+                    "enabled": st.get("enabled", True),
+                    "pin_version": None,
+                    "config": st.get("config", {}),
+                    "config_defaults": spec.config_defaults,
+                    "ui": spec.ui,
+                    "path": str(pkg_dir),
+                    "builtin": True,
+                }
         if self.installed_dir.is_dir():
             for pkg_dir in sorted(self.installed_dir.iterdir()):
                 if not pkg_dir.is_dir():
@@ -154,6 +202,7 @@ class PluginStorage:
                     "config_defaults": spec.config_defaults,
                     "ui": spec.ui,
                     "path": str(pkg_dir),
+                    "builtin": entries.get(spec.id, {}).get("builtin", False),
                 }
         for pid, st in state.items():
             if pid not in entries:
@@ -162,6 +211,7 @@ class PluginStorage:
                     "restart_required": False, "signed": False,
                     "enabled": st.get("enabled", False), "pin_version": st.get("pin_version"),
                     "config": st.get("config", {}), "config_defaults": {}, "ui": {}, "path": None,
+                    "builtin": False,
                 }
         return [entries[k] for k in sorted(entries)]
 
