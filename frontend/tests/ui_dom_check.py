@@ -3498,10 +3498,9 @@ def main() -> int:
             deadline = time.time() + 6
             while time.time() < deadline and len(admin_writes()) == n0:
                 _settle(0.25)
-            writes = [w for w in admin_writes()[n0:] if "feature-detector-microwave" in str(w.get("url", ""))]
+            writes = [w for w in admin_writes()[n0:] if "/api/admin/plugins/feature-detector-microwave" in w]
             assert writes, f"PLG-ANF-013: config save PUT not seen: {admin_writes()[n0:]}"
-            body = writes[-1].get("body") or writes[-1].get("json") or ""
-            assert "MICROWAVE_WOBBLE_MIN" in str(body) and "25.0" in str(body), f"PUT body carries the edited config: {body}"
+            assert "MICROWAVE_WOBBLE_MIN" in writes[-1] and "25.0" in writes[-1], f"PUT carries the edited config: {writes[-1][:300]}"
             has("plugin-config-toggle-feature-detector-microwave").click()  # close editor
             _settle(0.3)
 
