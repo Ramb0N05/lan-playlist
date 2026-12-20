@@ -504,6 +504,16 @@ def main() -> int:
     if _wn.returncode != 0:
         print(_wn.stderr.strip())
         raise SystemExit("waveform_normalize_unit_check failed")
+    # W1: waveform batch queue unit check (batch size 3, max 3 parallel FIFO, current
+    # song first, error resilience) via plain Node
+    _wb = subprocess.run(
+        ["node", str(Path(__file__).parent / "waveform_batch_queue_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_wb.stdout.strip())
+    if _wb.returncode != 0:
+        print(_wb.stderr.strip())
+        raise SystemExit("waveform_batch_queue_unit_check failed")
     # B3: adaptive status-poll interval unit check (1 s while recording without SSE,
     # 1 s in the last 3 s of the current song, else 5 s) via plain Node
     _sp = subprocess.run(
