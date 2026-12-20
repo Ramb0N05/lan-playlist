@@ -29,9 +29,20 @@ export function VolumeScheduleEditor({ eventId }: { eventId: number }) {
     queryFn: () => api.get(`/api/admin/events/${eventId}/volume-schedule`),
   });
   const [points, setPoints] = useState<SchedulePoint[]>([]);
+  const pointsRef = useRef<SchedulePoint[]>([]);
   useEffect(() => {
-    if (query.data) setPoints(sortPoints(query.data.points));
+    if (query.data) {
+      const sorted = sortPoints(query.data.points);
+      pointsRef.current = sorted;
+      setPoints(sorted);
+    }
   }, [query.data]);
+
+  const commitPoints = (next: SchedulePoint[]) => {
+    pointsRef.current = next;
+    setPoints(next);
+    scheduleSave(next);
+  };
 
   const save = useMutation({
     mutationFn: (pts: SchedulePoint[]) =>
@@ -62,11 +73,6 @@ export function VolumeScheduleEditor({ eventId }: { eventId: number }) {
     };
   };
 
-  const updatePoint = (minute: number, next: SchedulePoint[]) => {
-    setPoints(next);
-    scheduleSave(next);
-  };
-
   const handlePointerDown = (e: React.PointerEvent, minute: number) => {
     e.stopPropagation();
     dragRef.current = minute;
@@ -81,7 +87,7 @@ export function VolumeScheduleEditor({ eventId }: { eventId: number }) {
     const m = snapMinute(x, WIDTH);
     const p = clampPercent(yToPercent(y, HEIGHT));
     const from = dragRef.current;
-    updatePoint(from, points.map((pt) => (pt.minute === from ? { minute: m, percent: p } : pt)));
+    commitPoints(pointsRef.current.map((pt) => (pt.minute === from ? { minute: m, percent: p } : pt)));
     dragRef.current = m;
   };
 
@@ -96,10 +102,11 @@ export function VolumeScheduleEditor({ eventId }: { eventId: number }) {
     }
     const { x, y } = toViewBox(e);
     let minute = snapMinute(x, WIDTH);
-    if (points.length >= MINUTES_PER_DAY) return;
-    if (points.some((pt) => pt.minute === minute)) {
+    const current = pointsRef.current;
+    if (current.length >= MINUTES_PER_DAY) return;
+    if (current.some((pt) => pt.minute === minute)) {
       // conflict: next free minute (wrap-around)
-      const used = new Set(points.map((pt) => pt.minute));
+      const used = new Set(current.map((pt) => pt.minute));
       let candidate = minute;
       for (let i = 0; i < MINUTES_PER_DAY; i++) {
         candidate = (minute + i) % MINUTES_PER_DAY;
@@ -108,15 +115,14 @@ export function VolumeScheduleEditor({ eventId }: { eventId: number }) {
       if (used.has(candidate)) return;
       minute = candidate;
     }
-    const next = sortPoints([...points, { minute, percent: clampPercent(yToPercent(y, HEIGHT)) }]);
+    const next = sortPoints([...current, { minute, percent: clampPercent(yToPercent(y, HEIGHT)) }]);
     if (!validatePoints(next)) return;
-    updatePoint(minute, next);
+    commitPoints(next);
   };
 
   const handlePointDoubleClick = (e: React.MouseEvent, minute: number) => {
     e.stopPropagation();
-    const next = points.filter((pt) => pt.minute !== minute);
-    updatePoint(minute, next);
+    commitPoints(pointsRef.current.filter((pt) => pt.minute !== minute));
   };
 
   // curve polyline incl. the wrap-around segment (last point -> first point of the next day)
