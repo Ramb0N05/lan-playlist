@@ -77,7 +77,11 @@ export function VolumeScheduleEditor({ eventId }: { eventId: number }) {
     e.stopPropagation();
     dragRef.current = minute;
     draggedRef.current = false;
-    (e.target as Element).setPointerCapture?.(e.pointerId);
+    try {
+      (e.target as Element).setPointerCapture?.(e.pointerId);
+    } catch {
+      // synthetic events have no active pointer - drag still works via svg-level pointermove
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
