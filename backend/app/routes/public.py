@@ -348,15 +348,25 @@ async def public_status_stream(db: Session = Depends(get_db)):
     (position_ms, is_playing, observed_at, waveform_live, blocks_collected as the
     play frontier, waveform_bpm); afterwards a "position" event per heartbeat beat
     and a "blocks" event with new waveform samples as delta; a ping comment line at
-    least every SSE_PING_SEC seconds."""
+    least every SSE_PING_SEC seconds.
+
+    B11: the DB session is NOT held for the stream lifetime (that exhausted the
+    connection pool) - it is closed right after the snapshot, so the pooled
+    connection is released before the stream loop; the stream itself runs purely
+    on the live hub and needs no DB session."""
+    from fastapi.concurrency import run_in_threadpool
+
     from ..services import live as live_hub
 
     loop = asyncio.get_running_loop()
     q = live_hub.subscribe(loop)
 
+    snapshot = await run_in_threadpool(_live_snapshot, db)
+    db.close()  # B11: release the pooled connection before streaming (no DB in the loop)
+
     async def gen():
         try:
-            yield live_hub.format_event("snapshot", _live_snapshot(db))
+            yield live_hub.format_event("snapshot", snapshot)
             while True:
                 try:
                     item = await asyncio.wait_for(q.get(), timeout=live_hub.SSE_PING_SEC)

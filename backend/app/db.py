@@ -24,9 +24,15 @@ def _make_engine() -> "sessionmaker":
     global _engine, _SessionLocal
     settings = get_settings()
     connect_args = {"check_same_thread": False}
+    pool_kwargs: dict = {}
     if settings.database_url.startswith("sqlite"):
         connect_args["timeout"] = 30
-    _engine = create_engine(settings.database_url, connect_args=connect_args, future=True)
+        if ":memory:" not in settings.database_url:
+            # B11: explicit pool sizing - the default QueuePool (size 5 + overflow 10)
+            # was exhausted when the SSE stream held a session for its whole lifetime;
+            # in-memory SQLite uses SingletonThreadPool, which rejects pool kwargs
+            pool_kwargs = dict(pool_size=10, max_overflow=20, pool_timeout=10, pool_pre_ping=True, pool_recycle=1800)
+    _engine = create_engine(settings.database_url, connect_args=connect_args, future=True, **pool_kwargs)
 
     @event.listens_for(_engine, "connect")
     def _set_sqlite_wal(dbapi_connection, _connection_record):

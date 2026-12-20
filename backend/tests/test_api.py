@@ -924,3 +924,34 @@ def test_b6_api_user_add_with_empty_latest_add_time(client, api_db, seeded, monk
     entry = api_db.execute(select(AuditLog).where(AuditLog.action == "song_add").order_by(AuditLog.id.desc())).scalars().first()
     assert entry is not None
     assert api_db.execute(select(Song.id).where(Song.spotify_track_id == "c" * 22)).first() is not None
+
+
+# --- B11: connection pool sizing + SSE stream without a held DB session ---
+
+
+def test_b11_engine_pool_explicitly_sized():
+    """B11: the file-backed engine uses an explicitly sized pool (B11 pool exhaustion
+    was QueuePool size 5 + overflow 10 while the SSE stream held a session)."""
+    from app.db import get_engine
+
+    pool = get_engine().pool
+    assert pool.size() == 10
+    assert pool._max_overflow == 20
+
+
+def test_b11_status_stream_first_event_is_snapshot(client, seeded):
+    """B11: the SSE stream answers with a snapshot as first event and runs without a
+    request-scoped DB session (snapshot taken in a short-lived session)."""
+    with client.stream("GET", "/api/public/status/stream") as r:
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/event-stream")
+        event_name = None
+        data = None
+        for line in r.iter_lines():
+            if line.startswith("event: "):
+                event_name = line[len("event: "):]
+            elif line.startswith("data: "):
+                data = _json.loads(line[len("data: "):])
+                break
+    assert event_name == "snapshot"
+    assert data is not None and "position_ms" in data and "waveform_live" in data

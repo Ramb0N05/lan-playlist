@@ -691,10 +691,20 @@ async def sync_playlist_from_spotify(db: Session, spotify_client, event: Event, 
 
 
 def _reconcile_playlist_sync(db: Session, event: Event, entries: list[tuple[str, dict]], raw_items: int, raw_total, first_raw: dict | None = None) -> dict:
+    """B11: run the reconcile in one bounded BEGIN IMMEDIATE write transaction
+    (db.write_txn, D-567) so a sync never occupies pool sessions beyond its short
+    write phase."""
+    from ..db import write_txn
+
+    return write_txn(db, lambda s: _reconcile_playlist_sync_txn(s, event, entries, raw_items, raw_total, first_raw))
+
+
+def _reconcile_playlist_sync_txn(db: Session, event: Event, entries: list[tuple[str, dict]], raw_items: int, raw_total, first_raw: dict | None = None) -> dict:
     """D-529 phase 2: the complete DB reconcile of one playlist sync in a single
     short write transaction (synchronous - the caller must not await while it
     runs). TrackCache upserts, Song adds/updates, deletions with PlayHistory cleanup,
-    renumber_positions, the playlist_sync audit entry and the final commit."""
+    renumber_positions and the playlist_sync audit entry; the commit happens in
+    the surrounding write_txn (B11)."""
     spotify_order: list[str] = []
     for tid, track in entries:
         spotify_order.append(tid)
@@ -777,7 +787,6 @@ def _reconcile_playlist_sync(db: Session, event: Event, entries: list[tuple[str,
         {"playlist_sync": {"event_id": event.id, "added_unassigned": added, "removed": removed, "total": len(spotify_order), "raw_total": raw_total, "raw_items": raw_items}},
         actor_user_id=None,
     )
-    db.commit()
     return {"synced": True, "added": added, "removed": removed, "total": len(spotify_order)}
 
 
