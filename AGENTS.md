@@ -36,3 +36,11 @@ C-03: Agent CI polling protocol (adaptive, no blind waits). Every job records `s
 
 ## Secrets (X-01)
 X-01: No secrets in the repo; `.env` is gitignored, `.env.example` holds placeholders only (NFR-011).
+
+## Plugins (PLG)
+Plugin system requirements live in `spec/new.md` under the PLG-ANF-001..PLG-ANF-011 ID series; the conventions below are binding for all plugin code.
+
+- PLG-C-01 (manifest schema): every plugin package is a zip with a mandatory `plugin.toml` manifest. `[plugin]` keys: `id` (unique, kebab-case), `name`, `version` (semver), `kind` (`python`|`javascript`|`config`|`theme`), `targets` (subset of `backend`|`daemon`|`frontend`), optional `signature` (`ed25519:<hex>`), `restart_required` (default false). Plus `[[modules]]` (target, entry, hooks), `[config_defaults]`, `[ui]` (flag, color, icon, priority). JavaScript plugins are frontend bundles only (DEC-2): backend and daemon receive only python, config and theme plugins.
+- PLG-C-02 (signature policy): optional detached ed25519 signature in `signature.asc` over the SHA-256 of the zip content without `signature.asc`. If `signing_pubkey` is configured, only signed packages load unless `allow_unsigned = true` AND an admin approves in the admin tab; without a configured key the admin upload is the trust anchor (LAN-only). Pinning via `pin_version` in `state.json`; downgrades only with documented justification (analog V-04).
+- PLG-C-03 (hook list): backend hooks `router`, `middleware`, `scheduler.job`, `event`, `service.override`, `db.migrate`, `admin.ui`; daemon hooks `listener.command`, `heartbeat.field` (byte-limited, max 16 KB per field), `analysis.detector`, `capture.stage`, `config.keys`; frontend hooks via the `admin.ui` descriptor plus JS bundle: `admin.tab`, `route`, `feature.flag`, `theme`, `component.override`. Analysis endpoints are an internal Python API inside the daemon process only, never an HTTP bridge on the listener (DEC-3).
+- PLG-C-04 (S-02 suspended for the plugin-system run): during the phased plugin-system implementation (PHS-0..PHS-7), S-02 is suspended: changes land on `plugin-system/phs-<n>-*` branches, one push per phase, one PR per phase against `main`, merged only after green CI. Direct-to-main commits resume after the run. Commit messages name the PLG-ANF-ID they implement.
