@@ -1,14 +1,20 @@
-// D-453: batched waveform fetch - one request for all track ids of the visible cards,
-// long staleTime (waveforms are effectively immutable per track).
-// D-470: in mode "off" no waveform fetch happens at all.
+// D-453: batched waveform fetch - long staleTime (waveforms are effectively immutable
+// per track). D-470: in mode "off" no waveform fetch happens at all.
+// W1: in daemon mode the endpoint's raw 100 ms [l, r] blocks are several MB for many
+// queue songs in one response, so the ids load in batches of WAVEFORM_BATCH_SIZE with
+// at most WAVEFORM_MAX_PARALLEL requests in flight (current song first), one query per
+// batch under the shared ["waveforms", ...batchIds] cache prefix. Api mode (300 small
+// buckets per track) still loads all ids in one request.
 // D-484: daemon-mode values are [l, r] stereo pairs on a 100 ms grid (api mode keeps
 // its 300 plain 0..255 buckets). D-504: the raw 100 ms blocks are always displayed
 // as-is - no 500 ms merge, no short-song gate (D-485/D-491/D-496 display merge removed).
-import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { Tonality } from "../lib/tonality";
 import type { PublicStatus } from "../api/types";
 import { normalizeWaveValues, type RawWaveValue, type WavePair } from "../lib/waveformNormalize";
+import { computeBatchEnablement, planWaveformBatches, WAVEFORM_MAX_PARALLEL } from "../lib/waveformBatchQueue";
 
 export { normalizeWaveValues };
 export type { RawWaveValue, WavePair };
@@ -20,18 +26,96 @@ export const WAVEFORM_BLOCK_MS = 100;
 // D-493: while the current song records, waveform queries are refreshed at most this often
 export const WAVEFORM_GROW_REFETCH_MIN_MS = 5_000;
 
-export function useWaveforms(ids: (string | null | undefined)[], enabled = true) {
-  const unique = Array.from(new Set(ids.filter((x): x is string => !!x))).sort();
-  return useQuery<{ waveforms: Record<string, RawWaveValue[]>; bpms: Record<string, number | null>; keys: Record<string, Tonality | null>; completes: Record<string, boolean>; energies: Record<string, number | null>; flags: Record<string, Record<string, string[]> | null> }>({
+export interface WaveformBatchData {
+  waveforms: Record<string, RawWaveValue[]>;
+  bpms: Record<string, number | null>; // D-499
+  keys: Record<string, Tonality | null>; // D-515
+  completes: Record<string, boolean>; // D-536 (daemon mode only)
+  energies: Record<string, number | null>; // D-549 (daemon mode only)
+  flags: Record<string, Record<string, string[]> | null>; // D-572 (daemon mode only)
+}
+
+const EMPTY_BATCH_DATA: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, energies: {}, flags: {} };
+
+async function fetchWaveformBatch(batch: string[]): Promise<WaveformBatchData> {
+  const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null>; complete?: Record<string, boolean>; energies?: Record<string, number | null>; flags?: Record<string, Record<string, string[]> | null> }>(`/api/public/waveforms?ids=${batch.map(encodeURIComponent).join(",")}`);
+  // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode); D-536: completes map (daemon mode only); D-549: energies map (daemon mode only); D-572: flags map (per-block feature flags per track, null = no flag data, daemon mode only)
+  return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {}, completes: res.complete ?? {}, energies: res.energies ?? {}, flags: res.flags ?? {} };
+}
+
+function mergeBatchData(into: WaveformBatchData, part: WaveformBatchData): void {
+  Object.assign(into.waveforms, part.waveforms);
+  Object.assign(into.bpms, part.bpms);
+  Object.assign(into.keys, part.keys);
+  Object.assign(into.completes, part.completes);
+  Object.assign(into.energies, part.energies);
+  Object.assign(into.flags, part.flags);
+}
+
+export interface UseWaveformsResult {
+  data: WaveformBatchData | undefined;
+  // W1: ids whose batch is still being fetched (per-card loading placeholder);
+  // a failed batch is NOT listed here (its cards show "keine Waveform" instead)
+  loadingIds: string[];
+}
+
+export function useWaveforms(
+  ids: (string | null | undefined)[],
+  enabled = true,
+  mode: "off" | "api" | "daemon" = "daemon",
+  currentId?: string | null,
+): UseWaveformsResult {
+  const queryClient = useQueryClient();
+  // api mode keeps the single sorted all-ids request (unchanged D-453 key)
+  const unique = useMemo(() => Array.from(new Set(ids.filter((x): x is string => !!x))).sort(), [ids.join("\u0001")]);
+  const apiEnabled = enabled && mode === "api" && unique.length > 0;
+  const single = useQuery<WaveformBatchData>({
     queryKey: ["waveforms", ...unique],
-    queryFn: async () => {
-      const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null>; complete?: Record<string, boolean>; energies?: Record<string, number | null>; flags?: Record<string, Record<string, string[]> | null> }>(`/api/public/waveforms?ids=${unique.map(encodeURIComponent).join(",")}`);
-      // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode); D-536: completes map (daemon mode only); D-549: energies map (daemon mode only); D-572: flags map (per-block feature flags per track, null = no flag data, daemon mode only)
-      return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {}, completes: res.complete ?? {}, energies: res.energies ?? {}, flags: res.flags ?? {} };
-    },
+    queryFn: () => fetchWaveformBatch(unique),
     staleTime: WAVEFORM_STALE_TIME_MS,
-    enabled: enabled && unique.length > 0,
+    enabled: apiEnabled,
   });
+  // W1 daemon mode: batches of WAVEFORM_BATCH_SIZE, current song first, max
+  // WAVEFORM_MAX_PARALLEL in flight (FIFO via computeBatchEnablement over the cache)
+  const idsKey = ids.join("\u0001");
+  const batches = useMemo(
+    () => (mode === "daemon" ? planWaveformBatches(ids, currentId) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- idsKey stands in for the ids array identity
+    [mode, idsKey, currentId],
+  );
+  const daemonEnabled = enabled && mode === "daemon";
+  const enablement = computeBatchEnablement(
+    batches.map((batch) => {
+      const state = queryClient.getQueryState<WaveformBatchData>(["waveforms", ...batch]);
+      const fresh = !!state && state.status === "success" && !state.isInvalidated && Date.now() - state.dataUpdatedAt < WAVEFORM_STALE_TIME_MS;
+      return { fresh };
+    }),
+    WAVEFORM_MAX_PARALLEL,
+  );
+  const batchQueries = useQueries({
+    queries: batches.map((batch, i) => ({
+      queryKey: ["waveforms", ...batch],
+      queryFn: () => fetchWaveformBatch(batch),
+      staleTime: WAVEFORM_STALE_TIME_MS,
+      enabled: daemonEnabled && enablement[i],
+    })),
+  });
+  const data = useMemo<WaveformBatchData | undefined>(() => {
+    if (mode !== "daemon") return single.data;
+    const merged: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, energies: {}, flags: {} };
+    for (const q of batchQueries) if (q.data) mergeBatchData(merged, q.data);
+    return merged;
+  }, [mode, single.data, batchQueries]);
+  const loadingIds = useMemo(() => {
+    if (mode !== "daemon") return single.isPending && apiEnabled ? unique : [];
+    const out: string[] = [];
+    batches.forEach((batch, i) => {
+      const q = batchQueries[i];
+      if (daemonEnabled && q && q.isPending) out.push(...batch);
+    });
+    return out;
+  }, [mode, single.isPending, apiEnabled, unique, batches, batchQueries, daemonEnabled]);
+  return { data, loadingIds };
 }
 
 // B1: live recording values use the SAME max normalization as stored waves
