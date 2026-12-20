@@ -17,7 +17,10 @@ interface PluginEntry {
   pin_version: string | null;
   loaded?: boolean;
   restart_required?: boolean;
+  builtin?: boolean; // PLG-ANF-013: shipped read-only in the image, not removable/pinnable
   config?: Record<string, unknown>;
+  config_defaults?: Record<string, unknown>;
+  ui?: { flag?: string; color?: string; icon?: string; priority?: number };
 }
 
 interface DeviceItem {
@@ -33,6 +36,8 @@ export function PluginsAdmin() {
   const [message, setMessage] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [logFor, setLogFor] = useState<string | null>(null);
+  const [configFor, setConfigFor] = useState<string | null>(null);
+  const [configDraft, setConfigDraft] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["admin-plugins"] });
 
@@ -52,7 +57,11 @@ export function PluginsAdmin() {
 
   const update = useMutation({
     mutationFn: ({ id, body }: { id: string; body: unknown }) => api.put(`/api/admin/plugins/${id}`, body),
-    onSuccess: () => refresh(),
+    onSuccess: (data: any) => {
+      const pushed = (data?.config_push ?? data?.enabled_push ?? []).filter((p: any) => p?.ok).length;
+      if (data?.config_push) setMessage(pushed > 0 ? `Konfiguration gespeichert und an ${pushed} Daemon gesendet` : "Konfiguration gespeichert");
+      refresh();
+    },
     onError: (e: any) => setMessage(e.message),
   });
 
@@ -105,11 +114,18 @@ export function PluginsAdmin() {
         <h2 className="mb-2 text-lg font-semibold">Installierte Plugins</h2>
         {list.length === 0 && <div className="text-sm text-neutral-400" data-testid="plugins-empty">Keine Plugins installiert.</div>}
         <div className="space-y-3">
-          {list.map((p) => (
+          {list.map((p) => {
+            const hasConfig = Object.keys(p.config_defaults ?? {}).length > 0 || Object.keys(p.config ?? {}).length > 0;
+            return (
             <div key={p.id} className="rounded border border-neutral-800 p-3" data-testid={`plugin-row-${p.id}`}>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold" data-testid={`plugin-name-${p.id}`}>{p.name}</span>
                 <span className="text-sm text-neutral-400">{p.version ?? "—"} · {p.kind ?? "—"}</span>
+                {p.builtin && (
+                  <span className="rounded bg-teal-900/60 px-1.5 py-0.5 text-xs text-teal-300" data-testid={`plugin-builtin-${p.id}`}>
+                    eingebaut
+                  </span>
+                )}
                 <span className={`text-xs ${p.enabled ? "text-emerald-400" : "text-neutral-500"}`} data-testid={`plugin-enabled-${p.id}`}>
                   {p.enabled ? "aktiv" : "deaktiviert"}
                 </span>
@@ -126,29 +142,75 @@ export function PluginsAdmin() {
                 >
                   {p.enabled ? "Deaktivieren" : "Aktivieren"}
                 </Button>
-                <Input
-                  placeholder="Version pinnen (z. B. 1.0.0)"
-                  defaultValue={p.pin_version ?? ""}
-                  className="w-44"
-                  data-testid={`plugin-pin-${p.id}`}
-                />
-                <Button
-                  variant="ghost"
-                  testId={`plugin-pin-set-${p.id}`}
-                  onClick={() => {
-                    const v = (document.querySelector(`[data-testid="plugin-pin-${p.id}"]`) as HTMLInputElement)?.value ?? "";
-                    update.mutate({ id: p.id, body: { pin_version: v || null } });
-                  }}
-                >
-                  Pin setzen
-                </Button>
+                {!p.builtin && (
+                  <>
+                    <Input
+                      placeholder="Version pinnen (z. B. 1.0.0)"
+                      defaultValue={p.pin_version ?? ""}
+                      className="w-44"
+                      data-testid={`plugin-pin-${p.id}`}
+                    />
+                    <Button
+                      variant="ghost"
+                      testId={`plugin-pin-set-${p.id}`}
+                      onClick={() => {
+                        const v = (document.querySelector(`[data-testid="plugin-pin-${p.id}"]`) as HTMLInputElement)?.value ?? "";
+                        update.mutate({ id: p.id, body: { pin_version: v || null } });
+                      }}
+                    >
+                      Pin setzen
+                    </Button>
+                  </>
+                )}
+                {hasConfig && (
+                  <Button
+                    variant="ghost"
+                    testId={`plugin-config-toggle-${p.id}`}
+                    onClick={() => {
+                      const next = configFor === p.id ? null : p.id;
+                      setConfigFor(next);
+                      if (next) {
+                        const current = p.config && Object.keys(p.config).length > 0 ? p.config : p.config_defaults ?? {};
+                        setConfigDraft(JSON.stringify(current, null, 2));
+                      }
+                    }}
+                  >
+                    {configFor === p.id ? "Konfiguration schließen" : "Konfiguration bearbeiten"}
+                  </Button>
+                )}
                 <Button variant="ghost" testId={`plugin-logs-${p.id}`} onClick={() => setLogFor(logFor === p.id ? null : p.id)}>
                   Log
                 </Button>
-                <Button variant="dangerSoft" testId={`plugin-delete-${p.id}`} onClick={() => remove.mutate(p.id)}>
-                  Löschen
-                </Button>
+                {!p.builtin && (
+                  <Button variant="dangerSoft" testId={`plugin-delete-${p.id}`} onClick={() => remove.mutate(p.id)}>
+                    Löschen
+                  </Button>
+                )}
               </div>
+              {hasConfig && configFor === p.id && (
+                <div className="mt-2 space-y-2" data-testid={`plugin-config-editor-${p.id}`}>
+                  <textarea
+                    className="h-40 w-full rounded border border-neutral-700 bg-neutral-900 p-2 font-mono text-xs text-neutral-200"
+                    data-testid={`plugin-config-text-${p.id}`}
+                    value={configDraft}
+                    onChange={(e) => setConfigDraft(e.target.value)}
+                  />
+                  <Button
+                    variant="primary"
+                    testId={`plugin-config-save-${p.id}`}
+                    onClick={() => {
+                      try {
+                        const parsed = JSON.parse(configDraft || "{}");
+                        update.mutate({ id: p.id, body: { config: parsed } });
+                      } catch {
+                        setMessage("Ungültiges JSON");
+                      }
+                    }}
+                  >
+                    Konfiguration speichern
+                  </Button>
+                </div>
+              )}
               {(devices.data?.devices ?? []).length > 0 && (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <span className="text-sm text-neutral-400">An Daemon pushen:</span>
@@ -166,7 +228,8 @@ export function PluginsAdmin() {
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       </Card>
 

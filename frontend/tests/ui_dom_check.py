@@ -400,6 +400,10 @@ def start_backend(port: int = 8123, db_name: str = "ui-test.db", extra_env: dict
     env["WATCHDOG_INTERVAL_SEC"] = "3600"
     env["WATCHDOG_IMMEDIATE_TRIGGER"] = "0"
     env["DATABASE_URL"] = f"sqlite:///{SHOTS.parent / db_name}"
+    # PLG-ANF-013: the backend under test sees the repo's builtin plugins (feature
+    # detectors with [ui] metadata + SVG icons), like the container sees /app/plugins-builtin
+    env.setdefault("PLUGINS_DIR", str(SHOTS.parent / "ui-plugins"))
+    env.setdefault("PLUGINS_BUILTIN_DIR", str(REPO / "plugins" / "builtin"))
     if extra_env:
         env.update(extra_env)
     base = f"http://127.0.0.1:{port}"
@@ -3454,6 +3458,55 @@ def main() -> int:
 
         check("admin-roles", c_roles)
 
+        def c_plg_anf_013_plugins_admin_builtin_rows_and_config_editor():
+            # PLG-ANF-013: the plugins tab lists the five builtin detector plugins with
+            # badge "eingebaut"; builtin rows have no delete/pin buttons but do have
+            # enable/disable + push; the config editor opens with the config_defaults
+            # and saves via PUT {config}
+            has("tab-plugins").click()
+            _settle(1.0)
+            has("plugins-admin")
+            rows = driver.find_elements(By.CSS_SELECTOR, "[data-testid^='plugin-row-']")
+            ids = {r.get_attribute("data-testid").removeprefix("plugin-row-") for r in rows}
+            assert {
+                "feature-detector-zaag", "feature-detector-triplet-kick",
+                "feature-detector-reverse-bass", "feature-detector-metal-wall",
+                "feature-detector-microwave",
+            } <= ids, f"PLG-ANF-013: builtin detector rows missing: {ids}"
+            assert not any("queue-guardian" in i for i in ids), "example plugin must not be listed"
+            for pid in ("feature-detector-zaag", "feature-detector-microwave"):
+                row = has(f"plugin-row-{pid}")
+                badge = row.find_element(By.CSS_SELECTOR, f"[data-testid='plugin-builtin-{pid}']")
+                assert badge.text == "eingebaut", f"PLG-ANF-013: builtin badge text: {badge.text!r}"
+                assert not row.find_elements(By.CSS_SELECTOR, f"[data-testid='plugin-delete-{pid}']"), "builtin row must have no delete button"
+                assert not row.find_elements(By.CSS_SELECTOR, f"[data-testid='plugin-pin-{pid}']"), "builtin row must have no pin input"
+                assert row.find_elements(By.CSS_SELECTOR, f"[data-testid='plugin-toggle-{pid}']"), "builtin row keeps enable/disable"
+            # config editor: opens prefilled with config_defaults, saves via PUT
+            has("plugin-config-toggle-feature-detector-microwave").click()
+            _settle(0.4)
+            ta = has("plugin-config-text-feature-detector-microwave")
+            draft = ta.get_attribute("value") or ""
+            assert "MICROWAVE_WOBBLE_MIN" in draft, f"config editor prefilled with config_defaults: {draft[:120]}"
+            new_val = draft.replace("20.0", "25.0")
+            driver.execute_script(
+                "const el = arguments[0]; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+                "setter.call(el, arguments[1]); el.dispatchEvent(new Event('input', { bubbles: true }));",
+                ta, new_val,
+            )
+            n0 = len(admin_writes())
+            has("plugin-config-save-feature-detector-microwave").click()
+            deadline = time.time() + 6
+            while time.time() < deadline and len(admin_writes()) == n0:
+                _settle(0.25)
+            writes = [w for w in admin_writes()[n0:] if "feature-detector-microwave" in str(w.get("url", ""))]
+            assert writes, f"PLG-ANF-013: config save PUT not seen: {admin_writes()[n0:]}"
+            body = writes[-1].get("body") or writes[-1].get("json") or ""
+            assert "MICROWAVE_WOBBLE_MIN" in str(body) and "25.0" in str(body), f"PUT body carries the edited config: {body}"
+            has("plugin-config-toggle-feature-detector-microwave").click()  # close editor
+            _settle(0.3)
+
+        check("plg-anf-013-plugins-admin-builtin", c_plg_anf_013_plugins_admin_builtin_rows_and_config_editor)
+
         # login button hidden on public page while logged in
         driver.get(BACKEND_URL)  # pristine state, full reload required
         has("logout-button")  # wait for logout-button instead of fixed sleep
@@ -5789,6 +5842,30 @@ def main() -> int:
                 set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
 
             check("d578-feature-legend-under-waveform", c_d578_feature_legend_under_waveform)
+
+            def c_plg_anf_013_feature_icon_plugin_svg():
+                # PLG-ANF-013: the legend icon of a plugin flag is the plugin-provided
+                # SVG (server-delivered, e.g. the microwave icon), not a builtin fallback
+                flags_mw = {str(i): ["microwave"] for i in range(100, 150)}
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags=flags_mw)
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='cover-2']"):
+                    _settle(0.25)
+                has("cover-2").click()
+                legend_el = has("song-detail-feature-legend")
+                entry = legend_el.find_element(By.CSS_SELECTOR, "[data-testid='song-detail-feature-legend-microwave']")
+                svg_html = entry.get_attribute("innerHTML")
+                assert "<svg" in svg_html, f"PLG-ANF-013: microwave legend entry renders an svg: {svg_html[:200]}"
+                assert "rect" in svg_html, "PLG-ANF-013: microwave plugin svg (with rect body) wins over any fallback"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                _settle(0.5)
+                set_recording(daemon_db, "t2", {i: 0.8 if i % 7 == 0 else 0.2 for i in range(1800)}, "complete", 180000, flags={})
+
+            check("plg-anf-013-feature-icon-plugin-svg", c_plg_anf_013_feature_icon_plugin_svg)
 
             def c_d583_legend_icons_32px_and_waveform_icons_square():
                 # D-583: (a) the legend icons in the song detail dialog are at least 32x32 px

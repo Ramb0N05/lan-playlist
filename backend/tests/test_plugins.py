@@ -621,3 +621,25 @@ def test_plg_anf_013_microwave_flag_accepted_in_waveform_merge(builtin_client, m
     assert "microwave" not in wflags._known_flags()
 
 
+
+
+def test_plg_anf_013_example_plugin_not_listed_or_loaded(tmp_path, monkeypatch):
+    """PLG-ANF-013/AP-7: plugins/example/queue-guardian is a copy template - it never
+    appears in list_packages() and is never loaded unless explicitly copied/uploaded."""
+    monkeypatch.setenv("PLUGINS_DIR", str(tmp_path / "plugins"))
+    monkeypatch.setenv("PLUGINS_BUILTIN_DIR", REPO_BUILTIN_DIR)
+    get_settings.cache_clear()
+    admin_routes.reset_loader()
+    try:
+        storage = admin_routes.get_storage()
+        packages = storage.list_packages()
+        assert "queue-guardian" not in {p["id"] for p in packages}
+        loader = admin_routes.get_loader()
+        loader.scan()
+        assert "queue-guardian" not in loader.loaded
+        assert "queue-guardian" not in admin_routes.get_registry()._hooks.get("event", []) and all(
+            pid != "queue-guardian" for hook in admin_routes.get_registry()._hooks.values() for pid, _ in hook
+        )
+    finally:
+        admin_routes.reset_loader()
+        get_settings.cache_clear()
