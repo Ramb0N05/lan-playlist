@@ -207,12 +207,25 @@ body {
     filter 150ms ease;
 }
 
-/* D-606: legend hover highlight - all bars whose blocks carry the hovered flag scale up
-   slightly (origin at the card midline via .waveform-bar-top/.waveform-bar-bottom) and brighten;
-   150 ms ease via the .waveform-bar transition, in both render paths (rects and path segments) */
-.waveform-bar-highlight {
-  transform: scaleY(1.12);
-  filter: brightness(1.4);
+/* R4: the currently playing song's bars (.waveform-live container) run a standalone
+   keyframe animation - animation-play-state is explicitly running, so it always plays
+   completely to the end and is never paused; on a song change the live flag flips and
+   the class is removed, so the old animation ends cleanly instead of freezing */
+@keyframes waveform-bar-live-in {
+  from {
+    transform: scaleY(0);
+    filter: brightness(1.6);
+  }
+  to {
+    transform: scaleY(1);
+    filter: brightness(1);
+  }
+}
+
+.waveform-live .waveform-bar-top,
+.waveform-live .waveform-bar-bottom {
+  animation: waveform-bar-live-in 400ms ease-out;
+  animation-play-state: running;
 }
 
 /* D-485: newly appearing bars grow visibly from height 0 to their target (~300 ms
@@ -283,17 +296,20 @@ body {
   position: absolute;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%) rotate(-18deg);
+  transform: translate(-50%, -50%) rotate(13deg);
   z-index: 20;
   padding: 0 8px;
-  border: 2px solid rgb(220 38 38);
+  border: 3px solid rgb(220 38 38);
   border-radius: 4px;
   color: rgb(248 113 113);
   font-weight: 700;
-  font-size: 0.8rem;
+  font-size: 1rem;
   letter-spacing: 0.12em;
   pointer-events: none;
   white-space: nowrap;
+  /* R5: the stamp itself is never dimmed - only the card around it is grayscale */
+  filter: none;
+  opacity: 1;
 }
 
 /* B2: recording placeholder - pulsing empty block strip shown while a recording is

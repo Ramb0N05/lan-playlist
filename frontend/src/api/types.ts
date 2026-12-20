@@ -97,7 +97,7 @@ export interface MeOverview {
   gaming_done: boolean;
   bonus_claimed: boolean;
   next_reset_ts: string | null;
-  songs: { id: number; title: string; artist: string; duration_ms: number; position: number; removable: boolean; cover_url: string | null; cover_url_300?: string | null; cover_url_large?: string | null; added_at: string | null; spotify_track_id: string; added_by?: string | null; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }[]; // E6: added_at for the queue-style cards; D-453: waveform key; D-458: detail-dialog fields
+  songs: { id: number; title: string; artist: string; duration_ms: number; position: number | null; removed?: boolean; removed_at?: string | null; removable: boolean; cover_url: string | null; cover_url_300?: string | null; cover_url_large?: string | null; added_at: string | null; spotify_track_id: string; added_by?: string | null; added_by_role?: string | null; added_by_role_display_name?: string | null; default_role?: string | null }[]; // E6: added_at for the queue-style cards; D-453: waveform key; D-458: detail-dialog fields; R5/B4: removed songs listed at the end with position null
 }
 
 export interface Me {
