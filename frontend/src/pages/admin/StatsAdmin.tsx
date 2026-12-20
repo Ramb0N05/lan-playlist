@@ -6,6 +6,7 @@ import { usePollingQuery } from "../../hooks/polling";
 import { api } from "../../api/client";
 import type { ApiCallsDay, LiveStats, Me } from "../../api/types";
 import { Card, formatDuration, formatSec } from "../../components/ui";
+import { SongPlaysCharts, type StatsChartData } from "../../components/StatsCharts";
 import { Bar, BarChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 // D-460: fixed row order of the quota families in the hourly counter card
@@ -25,6 +26,9 @@ const FAMILY_COLORS: Record<string, string> = {
 export function StatsAdmin() {
   const stats = usePollingQuery<LiveStats>(["live-stats"], "/api/admin/stats/live");
   const s = stats.data;
+  // R6: the admin stats page shows the same plays/partial-plays song charts as the public
+  // page (same data source, same removed rendering: ENTFERNT label, no position, gray bars)
+  const charts = usePollingQuery<StatsChartData>(["public-charts"], "/api/public/stats/charts");
   // stats.export gates the export card: observe the shared ["me"] query owned by
   // App.tsx (never fetch from here); without the permission the card is not in the DOM
   const me = useQuery<Me>({ queryKey: ["me"], queryFn: () => api.get<Me>("/api/auth/me"), enabled: false, retry: false, staleTime: Infinity }).data;
@@ -176,6 +180,10 @@ export function StatsAdmin() {
             </BarChart>
           </ResponsiveContainer>
         </div>
+      </Card>
+      {/* R6: plays + partial-plays per song, identical to the public stats charts */}
+      <Card>
+        <SongPlaysCharts data={charts.data} prefix="chart-admin" />
       </Card>
       {canExport && (
         <Card>
