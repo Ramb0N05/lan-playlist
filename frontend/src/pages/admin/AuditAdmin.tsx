@@ -45,6 +45,7 @@ function payloadText(action: string, p: Record<string, any>): string {
     }
     case "song_remove":
     case "song_remove_override":
+    case "song_hard_delete":
       return `Titel: ${p.title ?? "–"} · Interpret: ${p.artist ?? "–"}`;
     case "reorder":
       return `Position von ${p.from ?? "–"} nach ${p.to ?? "–"}`;

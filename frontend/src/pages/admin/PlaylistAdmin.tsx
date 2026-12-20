@@ -106,6 +106,17 @@ export function PlaylistAdmin() {
     // B4: the old user is preselected (via added_by_user_id), privileged otherwise
     setReaddUser(s.added_by_user_id != null ? String(s.added_by_user_id) : "privileged");
   };
+  // S1: hard-delete a removed (ENTFERNT) song permanently (with play history) -
+  // forced confirm dialog first, like the play-stats clear
+  const [hardTarget, setHardTarget] = useState<AdminSong | null>(null);
+  const hardDelete = useMutation({
+    mutationFn: (id: number) => api.del(`/api/admin/playlist/songs/${id}/hard`),
+    onSuccess: () => {
+      refresh();
+      setHardTarget(null);
+    },
+    onError: (e: any) => setMessage(e.message),
+  });
   const reorder = useMutation({
     mutationFn: (body: { song_id: number; new_position: number }) => api.put("/api/admin/playlist/reorder", body),
     onSuccess: refresh,
@@ -545,10 +556,28 @@ export function PlaylistAdmin() {
                 <Button testId={`readd-${s.id}`} onClick={() => openReadd(s)} disabled={readd.isPending}>
                   Erneut hinzufügen
                 </Button>
+                {/* S1: hard delete - only for removed rows, forced confirm dialog first */}
+                <Button variant="danger" testId={`hard-delete-${s.id}`} onClick={() => setHardTarget(s)} disabled={hardDelete.isPending}>
+                  Endgültig löschen
+                </Button>
               </li>
             ))}
           </ul>
         </Card>
+      )}
+
+      {/* S1: hard-delete confirm dialog over the shared helper before the DELETE */}
+      {hardTarget && (
+        <ConfirmDialog
+          dialogKey="hard-delete-song"
+          message={`Song „${hardTarget.title}“ endgültig löschen? Der Song samt Wiedergabe-Verlauf wird dauerhaft entfernt und kann nicht wiederhergestellt werden.`}
+          confirmLabel="Endgültig löschen"
+          onConfirm={() => {
+            setHardTarget(null);
+            hardDelete.mutate(hardTarget.id);
+          }}
+          onCancel={() => setHardTarget(null)}
+        />
       )}
 
       {/* B4: re-add dialog - user select (old user preselected) + privileged option */}
