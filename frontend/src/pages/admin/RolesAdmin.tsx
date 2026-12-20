@@ -26,7 +26,7 @@ const PERMISSION_GROUPS: [string, string[]][] = [
   ["Playlist", ["playlist.edit", "playlist.reorder", "playlist.shuffle", "playlist.sync", "playlist.view"]],
   ["Nutzer", ["users.budget.correct", "users.edit", "users.gaming.confirm", "users.lock", "users.lockdown", "users.manage", "users.view"]],
   ["Veranstaltung", ["events.manage", "events.view"]],
-  ["Monitoring", ["monitoring.control", "monitoring.view"]],
+  ["Monitoring", ["controls.volume", "monitoring.control", "monitoring.view"]],
   ["Logs", ["logs.audit.view", "logs.backend.view", "logs.daemon.view"]],  // D-106 + B5
   ["System", ["device.manage", "roles.manage", "spotify.auth", "stats.export", "stats.view"]],
 ];

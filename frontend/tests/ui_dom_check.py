@@ -984,7 +984,7 @@ def main() -> int:
         driver.execute_cdp_cmd(
             "Page.addScriptToEvaluateOnNewDocument",
             {"source": """
-              window.__statusCalls = 0; window.__monCalls = 0; window.__wfCalls = 0; window.__posts = []; window.__queueStateOverride = undefined;
+              window.__statusCalls = 0; window.__monCalls = 0; window.__wfCalls = 0; window.__posts = []; window.__adminWrites = []; window.__queueStateOverride = undefined;
               window.__blobs = {}; window.__downloads = []; window.__revoked = [];
               window.__searchCalls = []; window.__searchOverride = undefined;  // MOD-381: search request counting + canned results
               window.__playsOverride = undefined; window.__playlistOverride = undefined;  // B6/B3: response overrides
@@ -996,6 +996,7 @@ def main() -> int:
                 if (u.includes('/api/admin/playback/status')) window.__monCalls++;
                 if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : ''));
                 if (u.includes('/api/public/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : ''));
+                if (u.includes('/api/admin/') && a[1] && a[1].method && a[1].method !== 'GET') window.__adminWrites.push(u + ' ' + (a[1].body ? String(a[1].body) : ''));
                 if (u.includes('/api/search')) window.__searchCalls.push(u);
                 const res = await of(...a);
                 if (window.__searchOverride !== undefined && u.includes('/api/search')) {
@@ -2640,6 +2641,9 @@ def main() -> int:
         def posts() -> list:
             return driver.execute_script("return window.__posts") or []
 
+        def admin_writes() -> list:
+            return driver.execute_script("return window.__adminWrites") or []
+
         def c_volume_channel_persists():
             # still on the monitoring tab, logged in as admin
             assert has("volume-channel")
@@ -2809,24 +2813,24 @@ def main() -> int:
             assert vm.get_attribute("value") == "admin", "default volume mode is admin"
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-editor']"), "editor hidden outside schedule mode"
             # switch to schedule -> config PUT + editor appears
-            n0 = len(posts())
+            n0 = len(admin_writes())
             select_volume_mode("schedule")
             _settle(1.0)
-            p = [x for x in posts()[n0:] if "/api/admin/events/1/config" in x]
+            p = [x for x in admin_writes()[n0:] if "/api/admin/events/1/config" in x]
             assert any('"volume_mode":"schedule"' in x for x in p), f"volume mode change must PUT the config: {p}"
             assert has("volume-schedule-editor"), "editor must appear in schedule mode"
             # click on the empty area at 25% width -> minute 360
             svg_click_at(0.25, 0.5)
             assert has("volume-schedule-point-360"), "click must add a point at the snapped minute 360"
             _settle(0.8)  # debounced save (500 ms)
-            p = [x for x in posts()[n0:] if "/volume-schedule" in x]
+            p = [x for x in admin_writes()[n0:] if "/volume-schedule" in x]
             assert any('"minute":360' in x for x in p), f"PUT volume-schedule must carry the new point: {p}"
             # drag the point to 50% width -> minute 720, 25% height -> percent 75
             svg_drag_point("volume-schedule-point-360", 0.5, 0.25)
             assert has("volume-schedule-point-720"), "drag must move the point to minute 720"
             assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-point-360']"), "old point must be gone after the drag"
             _settle(0.8)
-            p = [x for x in posts()[n0:] if "/volume-schedule" in x]
+            p = [x for x in admin_writes()[n0:] if "/volume-schedule" in x]
             assert any('"minute":720' in x and '"percent":75' in x for x in p), f"dragged point must be persisted: {p}"
             # double click deletes the point
             svg_double_click_point("volume-schedule-point-720")
