@@ -2810,8 +2810,10 @@ def main() -> int:
             opts = vm.find_elements(By.TAG_NAME, "option")
             assert [o.text for o in opts] == ["jeder", "nur Admin (Standard)", "automatisch nach Zeitplan"], f"volume-mode labels: {[o.text for o in opts]}"
             assert [o.get_attribute("value") for o in opts] == ["everyone", "admin", "schedule"]
-            assert vm.get_attribute("value") == "admin", "default volume mode is admin"
-            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-editor']"), "editor hidden outside schedule mode"
+            # (the default "admin" on a fresh load is asserted in c_event_form; here the
+            # form may carry a value prefilled from an earlier mode change in this run)
+            if vm.get_attribute("value") != "schedule":
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-editor']"), "editor hidden outside schedule mode"
             # switch to schedule -> config PUT + editor appears
             n0 = len(admin_writes())
             select_volume_mode("schedule")
