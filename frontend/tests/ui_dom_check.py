@@ -3487,7 +3487,8 @@ def main() -> int:
             ta = has("plugin-config-text-feature-detector-microwave")
             draft = ta.get_attribute("value") or ""
             assert "MICROWAVE_WOBBLE_MIN" in draft, f"config editor prefilled with config_defaults: {draft[:120]}"
-            new_val = draft.replace("20.0", "25.0")
+            new_val = draft.replace('"MICROWAVE_WOBBLE_MIN": 20', '"MICROWAVE_WOBBLE_MIN": 25')
+            assert new_val != draft, f"config draft must contain the wobble default: {draft[:200]}"
             driver.execute_script(
                 "const el = arguments[0]; const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
                 "setter.call(el, arguments[1]); el.dispatchEvent(new Event('input', { bubbles: true }));",
@@ -3500,7 +3501,7 @@ def main() -> int:
                 _settle(0.25)
             writes = [w for w in admin_writes()[n0:] if "/api/admin/plugins/feature-detector-microwave" in w]
             assert writes, f"PLG-ANF-013: config save PUT not seen: {admin_writes()[n0:]}"
-            assert "MICROWAVE_WOBBLE_MIN" in writes[-1] and "25.0" in writes[-1], f"PUT carries the edited config: {writes[-1][:300]}"
+            assert "MICROWAVE_WOBBLE_MIN" in writes[-1] and '"MICROWAVE_WOBBLE_MIN":25' in writes[-1].replace(" ", ""), f"PUT carries the edited config: {writes[-1][:300]}"
             has("plugin-config-toggle-feature-detector-microwave").click()  # close editor
             _settle(0.3)
 
