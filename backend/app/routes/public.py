@@ -6,15 +6,19 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..auth.dependencies import get_current_user, user_has_permission
 from ..config import get_settings
 from ..db import get_db
-from ..models import AppSetting, Event, Role, Song, TrackCache, User, display_name_of
+from ..models import AppSetting, Event, EventVolumeSchedule, Role, Song, TrackCache, User, display_name_of
+from ..schemas import PublicVolumeRequest
 from ..services import budget, stats
+from ..services.volume import apply_volume, compute_event_minute, get_event_volume_mode, resolve_schedule_percent
+from ..spotify.client import SpotifyClient, SpotifyError
 from ..spotify.links import LinkParseError, parse_playlist_id
 
 router = APIRouter(prefix="/api/public", tags=["public"])
@@ -58,7 +62,7 @@ async def public_status(db: Session = Depends(get_db)):
         from ..version import get_version
 
         # D-462: day_index 0 without an active event (drives the logo motif rotation)
-        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version(), "waveform_source": get_settings().waveform_source, "waveform_capture_available": None, "waveform_recording_needed": None}  # D-470/D-472/D-492
+        return {"event": None, "current": None, "queue": [], "total_duration_ms": 0, "next_reset_ts": None, "playlist_url": None, "day_index": 0, "server_version": get_version(), "waveform_source": get_settings().waveform_source, "waveform_capture_available": None, "waveform_recording_needed": None, "volume_mode": None, "volume_schedule_percent": None}  # D-470/D-472/D-492
     songs = db.execute(
         select(Song).where(Song.event_id == event.id).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
@@ -215,6 +219,15 @@ async def public_status(db: Session = Depends(get_db)):
         else:
             recording_needed = waveform_recording.needs_recording(db, event.id, current["spotify_track_id"])
 
+    # volume mode of the active event + the currently interpolated schedule value
+    volume_mode = get_event_volume_mode(db, event)
+    volume_schedule_percent = None
+    if volume_mode == "schedule":
+        points = [
+            (row.minute_of_day, row.percent)
+            for row in db.execute(select(EventVolumeSchedule).where(EventVolumeSchedule.event_id == event.id)).scalars().all()
+        ]
+        volume_schedule_percent = resolve_schedule_percent(points, compute_event_minute(event, datetime.now(timezone.utc)))
     next_reset = budget.next_sunrise_ts(db, event.id)
     # D-462: current event day index (1-based, like the budget day) for the logo rotation
     applied_row = db.get(AppSetting, f"sunrise_applied_{event.id}")
@@ -234,6 +247,8 @@ async def public_status(db: Session = Depends(get_db)):
         "default_role": default_role_name,
         "current_track_id": playback_state["track_id"] if current else watchdog.get("current_track"),
         "volume_percent": watchdog.get("volume_percent"),
+        "volume_mode": volume_mode,
+        "volume_schedule_percent": volume_schedule_percent,
         "active_device_name": watchdog.get("active_device_name"),
         "foreign_context": bool(watchdog.get("foreign_context")),
         "sunrise_source": cfg.sunrise_source if cfg else "sunrise",  # block 12: reset mode key kept
@@ -244,6 +259,34 @@ async def public_status(db: Session = Depends(get_db)):
         "waveform_capture_available": _waveform_capture_available(db) if get_settings().waveform_source == "daemon" else None,
         "waveform_recording_needed": recording_needed,  # D-492
     }
+
+
+def _optional_user(request: Request, db: Session = Depends(get_db)) -> User | None:
+    """Session user when logged in, None otherwise (never 401 - the public volume
+    endpoint allows anonymous access depending on the event's volume mode)."""
+    try:
+        return get_current_user(request, db)
+    except HTTPException:
+        return None
+
+
+@router.post("/playback/volume")
+async def public_set_volume(payload: PublicVolumeRequest, request: Request, db: Session = Depends(get_db)):
+    """Set the volume from the public page. Mode everyone: anyone; mode admin: only
+    logged-in users with controls.volume; mode schedule: read-only (403)."""
+    event = _active_event(db)
+    if event is None:
+        raise HTTPException(409, {"error": {"code": "no_event", "message": "Kein aktives Event"}})
+    user = _optional_user(request, db)
+    mode = get_event_volume_mode(db, event)
+    if mode == "schedule":
+        raise HTTPException(403, {"error": {"code": "volume_mode_schedule", "message": "Lautstärke wird automatisch nach Zeitplan gesetzt"}})
+    if mode == "admin" and not (user is not None and user_has_permission(db, user, "controls.volume")):
+        raise HTTPException(403, {"error": {"code": "volume_mode_restricted", "message": "Nur Admins dürfen die Lautstärke ändern"}})
+    try:
+        return await apply_volume(db, payload.percent, user.id if user else None, "public", SpotifyClient())
+    except SpotifyError as exc:
+        raise HTTPException(502, {"error": {"code": exc.code, "message": str(exc)}})
 
 
 def _live_snapshot(db: Session) -> dict:
