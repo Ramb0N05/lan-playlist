@@ -467,6 +467,16 @@ def finish_elapsed_events(db: Session, now: datetime | None = None) -> list[int]
     return finished
 
 
+async def apply_scheduled_volume(db: Session, spotify_client=None, now: datetime | None = None) -> dict | None:
+    """Volume schedule job: applies the interpolated schedule value of the active
+    event when its volume mode is "schedule" and the value changed since the last
+    application (logic lives in services.volume; the job runs every second so
+    minute-resolution curve points take effect within 1 s)."""
+    from ..services import volume as volume_svc
+
+    return await volume_svc.apply_scheduled_volume(db, spotify_client, now)
+
+
 def _fresh_daemon_playback(db: Session, now: datetime) -> dict | None:
     """D-101/D-103: the daemon's playback dict from the stored report, but only
     when a title is present and the report is still fresh (same threshold as the

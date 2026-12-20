@@ -91,6 +91,19 @@ async def _run_resets() -> None:
         db.close()
 
 
+async def _run_volume_schedule() -> None:
+    from .spotify.client import SpotifyClient
+
+    factory = get_session_factory()
+    db = factory()
+    try:
+        await jobs.apply_scheduled_volume(db, SpotifyClient())
+    except Exception:
+        logger.exception("volume schedule job failed")
+    finally:
+        db.close()
+
+
 def _run_event_window() -> None:
     # D-567: this job is a plain sync function - the AsyncIOScheduler runs it in its
     # threadpool executor, so its DB work never blocks the event loop
@@ -165,8 +178,11 @@ async def lifespan(app: FastAPI):
     scheduler.add_job(_run_event_window, "interval", minutes=1, id="event_window", replace_existing=True, coalesce=True, max_instances=2, misfire_grace_time=30)
     scheduler.add_job(_run_resets, "interval", minutes=1, id="sunrise_reset", replace_existing=True, coalesce=True, max_instances=2, misfire_grace_time=30)
     scheduler.add_job(_run_watchdog, "interval", seconds=watchdog_sec, id="watchdog", replace_existing=True, coalesce=True, max_instances=3, misfire_grace_time=watchdog_sec)
+    # volume_schedule runs every second: minute-resolution schedule points are resolved
+    # in the second grid, changes take effect at most 1 s after the curve time
+    scheduler.add_job(_run_volume_schedule, "interval", seconds=1, id="volume_schedule", replace_existing=True, coalesce=True, max_instances=3, misfire_grace_time=1)
     scheduler.start()
-    logger.info("Scheduler started (sunrise, watchdog, event window)")
+    logger.info("Scheduler started (sunrise, watchdog, event window, volume_schedule)")
     yield
     scheduler.shutdown(wait=False)
 
