@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from pathlib import Path
 
 from .config import DaemonConfig
 from .version import get_version
@@ -72,13 +73,28 @@ async def run() -> None:
     from .capture import WaveformCapture
     from .latency_probe import LatencyProbe
 
+    # PLG-ANF-005/006: plugin host initialized before listener/heartbeat; scan loads
+    # every package under plugins_dir (manual loading, DEC-1) unless disabled
+    from .plugin_host import PluginHost
+
+    plugin_host = None
+    if getattr(config, "plugins_enabled", True):
+        plugin_host = PluginHost(
+            getattr(config, "plugins_dir", None) or str(Path.home() / ".config" / "lan-playlist-daemon" / "plugins"),
+            enabled=True,
+            allow_unsigned=getattr(config, "allow_unsigned", True),
+            signing_pubkey=getattr(config, "signing_pubkey", None),
+        )
+        loaded = plugin_host.scan()
+        logger.info("plugin host: %d plugin(s) loaded from %s", len(loaded), plugin_host.plugins_dir)
+
     capture = WaveformCapture(control)
     # D-610 (P4): real loopback latency measurement, method from the config
     # (waveform_latency_mode, default active); measured values are cached in
     # latency_state.json and used at the song end (tail drain) and - with
     # waveform_auto_latency - as the effective output latency (D-611)
     latency_probe = LatencyProbe(mode=config.waveform_latency_mode)
-    app = create_listener(config, control, devices, capture=capture)  # D-516: capture reachable for the waveform_record command
+    app = create_listener(config, control, devices, capture=capture, plugin_host=plugin_host)  # D-516 + PLG-ANF-008
     server_config = uvicorn.Config(app, host="0.0.0.0", port=config.listener_port, log_level="warning")
     server = uvicorn.Server(server_config)
 
@@ -95,7 +111,7 @@ async def run() -> None:
         await asyncio.gather(
             server.serve(),
             supervision_loop(),
-            heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer, capture=capture, latency_probe=latency_probe),
+            heartbeat_loop(config, control, devices, lambda: supervisor.supervise_tick(config), log_buffer=log_buffer, capture=capture, latency_probe=latency_probe, plugin_host=plugin_host),
         )
     finally:
         await close_http_client()  # D-516: close the persistent heartbeat client on shutdown
