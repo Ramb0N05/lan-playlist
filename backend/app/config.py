@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     # "lazy" with a warning log (validated per request, not at startup).
     waveform_ack_mode: str = "lazy"
 
+    # PLG-ANF-002 (VOL-1): plugin volume directory inside the container, mounted as the
+    # named volume lan-playlist-plugins in docker-compose.yml
+    plugins_dir: str = "/app/plugins"
+    # PLG-ANF-007: optional ed25519 public key (hex) to verify plugin package
+    # signatures at upload; empty = admin upload is the trust anchor (LAN-only)
+    plugins_signing_pubkey: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

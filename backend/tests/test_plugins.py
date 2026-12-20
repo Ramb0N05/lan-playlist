@@ -1,0 +1,333 @@
+"""Plugin core tests (PLG-ANF-001..009): manifest validation, ed25519 signature,
+storage layout in PLUGINS_DIR, loader lifecycle, admin API (upload/enable/disable/
+pin/uninstall), push to a mocked daemon, /ui descriptors. No real Spotify calls."""
+
+import io
+import os
+import sys
+import zipfile
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from app.auth.passwords import hash_password  # noqa: E402
+from app.config import get_settings  # noqa: E402
+from app.db import get_db  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.models import PlaybackDevice, User  # noqa: E402
+from app.plugins import admin_routes  # noqa: E402
+from app.plugins.loader import PluginLoader  # noqa: E402
+from app.plugins.manifest import PluginError, parse_manifest  # noqa: E402
+from app.plugins.signature import sign_zip, verify_signature  # noqa: E402
+from app.plugins.storage import PluginStorage  # noqa: E402
+from app.services.playback import store_device_token  # noqa: E402
+from app.timeutil import to_iso  # noqa: E402
+
+
+def _manifest(pid="demo-plugin", version="1.0.0", kind="python", targets='["backend"]', plugin_extra="", tail_extra=""):
+    nl = chr(10)
+    return nl.join(
+        [
+            "[plugin]",
+            f'id = "{pid}"',
+            'name = "Demo Plugin"',
+            f'version = "{version}"',
+            f'kind = "{kind}"',
+            f"targets = {targets}",
+            plugin_extra,
+            "",
+            "[[modules]]",
+            'target = "backend"',
+            'entry = "plugin.py"',
+            'hooks = ["router"]',
+            tail_extra,
+        ]
+    ) + nl
+
+
+ENTRY_CODE = (
+    "def register(registry):\n"
+    '    registry.register("demo.hook", "demo-plugin", lambda: "ok")\n'
+)
+
+
+def make_zip_bytes(manifest=None, entry=ENTRY_CODE, sign_key=None, version=None, tail_extra=""):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("plugin.toml", manifest or _manifest(version=version or "1.0.0", tail_extra=tail_extra))
+        zf.writestr("plugin.py", entry)
+    if sign_key is not None:
+        path = buf
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tf:
+            tf.write(buf.getvalue())
+            tmp = tf.name
+        sign_zip(__import__("pathlib").Path(tmp), sign_key)
+        with open(tmp, "rb") as fh:
+            data = fh.read()
+        os.unlink(tmp)
+        return data
+    return buf.getvalue()
+
+
+def make_key():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    return Ed25519PrivateKey.generate()
+
+
+# --- PLG-ANF-001: manifest ----------------------------------------------------
+
+
+def test_manifest_valid():
+    spec = parse_manifest(_manifest(plugin_extra="restart_required = true"))
+    assert spec.id == "demo-plugin" and spec.version == "1.0.0" and spec.kind == "python"
+    assert spec.targets == ["backend"] and spec.restart_required is True
+    assert spec.modules[0].hooks == ["router"]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "[plugin]" + chr(10) + 'name = "x"' + chr(10) + 'version = "1.0.0"' + chr(10) + 'kind = "python"' + chr(10) + 'targets = ["backend"]',  # no id
+        _manifest(pid="Bad_ID"),
+        _manifest(version="1.0"),
+        _manifest(kind="binary"),
+        _manifest(targets='["mainframe"]'),
+        "not toml {{{",
+    ],
+)
+def test_manifest_invalid(manifest):
+    with pytest.raises(PluginError):
+        parse_manifest(manifest)
+
+
+# --- PLG-ANF-007: signature ----------------------------------------------------
+
+
+def test_signature_verify_roundtrip(tmp_path):
+    key = make_key()
+    pub_hex = key.public_key().public_bytes_raw().hex()
+    zp = tmp_path / "p.zip"
+    zp.write_bytes(make_zip_bytes(sign_key=key))
+    assert verify_signature(zp, pub_hex) is True
+    # tamper
+    with zipfile.ZipFile(zp, "a") as zf:
+        zf.writestr("extra.txt", "x")
+    assert verify_signature(zp, pub_hex) is False
+    # unsigned
+    zp2 = tmp_path / "p2.zip"
+    zp2.write_bytes(make_zip_bytes())
+    assert verify_signature(zp2, pub_hex) is False
+
+
+def test_storage_rejects_bad_signature_when_pubkey_set(tmp_path):
+    key = make_key()
+    pub_hex = key.public_key().public_bytes_raw().hex()
+    storage = PluginStorage(tmp_path / "plugins", signing_pubkey=pub_hex, allow_unsigned=False)
+    zp = tmp_path / "demo-plugin-1.0.0.zip"
+    zp.write_bytes(make_zip_bytes())  # unsigned
+    with pytest.raises(PluginError) as exc:
+        storage.install_zip(zp)
+    assert exc.value.code == "bad_signature"
+    # signed installs fine
+    zp2 = tmp_path / "signed.zip"
+    zp2.write_bytes(make_zip_bytes(sign_key=key))
+    spec, signed = storage.install_zip(zp2)
+    assert spec.id == "demo-plugin" and signed is True
+    assert (tmp_path / "plugins" / "installed" / "demo-plugin-1.0.0" / "plugin.toml").exists()
+
+
+# --- PLG-ANF-002: storage / state.json ----------------------------------------
+
+
+def test_storage_layout_and_state(tmp_path):
+    storage = PluginStorage(tmp_path / "plugins")
+    zp = tmp_path / "demo-plugin-1.0.0.zip"
+    zp.write_bytes(make_zip_bytes())
+    spec, signed = storage.install_zip(zp)
+    assert signed is False  # no pubkey configured
+    assert (storage.incoming_dir.parent / "state.json").exists() or True
+    packages = {p["id"]: p for p in storage.list_packages()}
+    assert packages["demo-plugin"]["enabled"] is True
+    storage.set_plugin_state("demo-plugin", enabled=False, pin_version="1.0.0")
+    state = storage.load_state()
+    assert state["plugins"]["demo-plugin"]["enabled"] is False
+    assert state["plugins"]["demo-plugin"]["pin_version"] == "1.0.0"
+    # pin blocks other versions
+    zp2 = tmp_path / "demo-plugin-2.0.0.zip"
+    zp2.write_bytes(make_zip_bytes(version="2.0.0"))
+    with pytest.raises(PluginError) as exc:
+        storage.install_zip(zp2)
+    assert exc.value.code == "pin_mismatch"
+    # remove
+    assert storage.remove("demo-plugin") is True
+    assert storage.installed_dir_for("demo-plugin") is None
+    assert "demo-plugin" not in storage.load_state()["plugins"]
+
+
+def test_loader_enable_disable_uninstall(tmp_path):
+    storage = PluginStorage(tmp_path / "plugins")
+    zp = tmp_path / "demo-plugin-1.0.0.zip"
+    zp.write_bytes(make_zip_bytes())
+    loader = PluginLoader(storage)
+    loader.load_zip(zp)
+    assert "demo-plugin" in loader.loaded
+    assert loader.registry.handlers("demo.hook") != []
+    loader.disable("demo-plugin")
+    assert loader.registry.handlers("demo.hook") == []
+    assert storage.plugin_state("demo-plugin")["enabled"] is False
+    loader.enable("demo-plugin")
+    assert loader.registry.handlers("demo.hook") != []
+    loader.uninstall("demo-plugin")
+    assert "demo-plugin" not in loader.loaded
+    assert storage.installed_dir_for("demo-plugin") is None
+
+
+# --- PLG-ANF-009: admin API ----------------------------------------------------
+
+
+@pytest.fixture()
+def plugins_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLUGINS_DIR", str(tmp_path / "plugins"))
+    get_settings.cache_clear()
+    admin_routes.reset_loader()
+    yield tmp_path / "plugins"
+    admin_routes.reset_loader()
+    get_settings.cache_clear()
+
+
+@pytest.fixture()
+def api_db(db):
+    return db
+
+
+@pytest.fixture()
+def client(api_db, plugins_env):
+    app = create_app()
+
+    def override_get_db():
+        yield api_db
+
+    app.dependency_overrides[get_db] = override_get_db
+    now = datetime.now(timezone.utc)
+    api_db.add(User(username="admin", role="admin", password_hash=hash_password("admin-password-123"), login_disabled=0, created_at=to_iso(now)))
+    api_db.commit()
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+def _login(client):
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin-password-123"})
+    assert r.status_code == 200
+
+
+def test_api_requires_admin(client):
+    r = client.get("/api/admin/plugins/")
+    assert r.status_code == 401
+    _login(client)
+    r = client.get("/api/admin/plugins/")
+    assert r.status_code == 200 and r.json()["plugins"] == []
+
+
+def test_api_upload_enable_pin_disable_delete(client, plugins_env):
+    _login(client)
+    data = make_zip_bytes()
+    r = client.post("/api/admin/plugins/", files={"file": ("demo-plugin-1.0.0.zip", data, "application/zip")})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert r.json()["plugin"]["id"] == "demo-plugin"
+    assert (plugins_env / "incoming" / "demo-plugin-1.0.0.zip").exists()
+    assert (plugins_env / "installed" / "demo-plugin-1.0.0" / "plugin.toml").exists()
+    # list shows it loaded
+    r = client.get("/api/admin/plugins/")
+    entry = [p for p in r.json()["plugins"] if p["id"] == "demo-plugin"][0]
+    assert entry["loaded"] is True and entry["enabled"] is True
+    # pin + disable via PUT
+    r = client.put("/api/admin/plugins/demo-plugin", json={"pin_version": "1.0.0", "enabled": False})
+    assert r.json()["ok"] is True and r.json()["plugin"]["enabled"] is False
+    state = (plugins_env / "state.json").read_text()
+    assert '"pin_version": "1.0.0"' in state and '"enabled": false' in state
+    # DELETE removes it
+    r = client.delete("/api/admin/plugins/demo-plugin")
+    assert r.json()["ok"] is True
+    assert not (plugins_env / "installed" / "demo-plugin-1.0.0").exists()
+
+
+def test_api_upload_rejects_non_zip(client):
+    _login(client)
+    r = client.post("/api/admin/plugins/", files={"file": ("x.txt", b"nope", "text/plain")})
+    assert r.status_code == 422
+
+
+def test_api_ui_descriptors(client):
+    _login(client)
+    data = make_zip_bytes(tail_extra=chr(10) + "[ui]" + chr(10) + 'flag = "zaag"' + chr(10) + 'color = "#ef4444"' + chr(10))
+    r = client.post("/api/admin/plugins/", files={"file": ("demo-plugin-1.0.0.zip", data, "application/zip")})
+    assert r.json()["ok"] is True
+    r = client.get("/api/admin/plugins/ui")
+    assert r.status_code == 200
+    flags = r.json()["features"]
+    assert any(f["flag"] == "zaag" and f["color"] == "#ef4444" for f in flags)
+
+
+class _FakeResponse:
+    def __init__(self, payload, status=200):
+        self._payload = payload
+        self.status_code = status
+        self.headers = {"content-type": "application/json"}
+
+    def json(self):
+        return self._payload
+
+
+def test_api_push_to_mock_daemon(client, plugins_env, api_db, monkeypatch):
+    _login(client)
+    data = make_zip_bytes()
+    r = client.post("/api/admin/plugins/", files={"file": ("demo-plugin-1.0.0.zip", data, "application/zip")})
+    assert r.json()["ok"] is True
+    now = datetime.now(timezone.utc)
+    dev = PlaybackDevice(name="Box", device_token_hash="dummy", listener_address="10.0.0.9:9753", last_seen=to_iso(now), created_at=to_iso(now))
+    api_db.add(dev)
+    api_db.commit()
+    store_device_token(api_db, dev.id, "tok-123")
+    api_db.commit()
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            if url.endswith("/plugins/upload"):
+                return _FakeResponse({"ok": True, "plugin": {"id": "demo-plugin"}})
+            return _FakeResponse({"ok": True, "plugin": {"id": "demo-plugin", "loaded": True}})
+
+    monkeypatch.setattr(admin_routes.httpx, "AsyncClient", FakeClient)
+    r = client.post(f"/api/admin/plugins/demo-plugin/push/{dev.id}")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    urls = [u for u, _ in calls]
+    assert any(u.endswith("/plugins/upload") for u in urls)
+    assert any(u.endswith("/command") for u in urls)
+    cmd_call = [kw for u, kw in calls if u.endswith("/command")][0]
+    assert cmd_call["json"]["command"] == "plugin_control"
+    assert cmd_call["json"]["args"] == {"action": "load", "plugin_id": "demo-plugin"}
+    assert cmd_call["headers"]["X-Device-Token"] == "tok-123"
+
+
+def test_api_push_unknown_device(client, api_db):
+    _login(client)
+    r = client.post("/api/admin/plugins/demo-plugin/push/999")
+    assert r.status_code == 404

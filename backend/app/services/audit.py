@@ -30,6 +30,8 @@ ACTIONS = {
     "logs_clear",  # D-451: admin cleared a log store (backend/daemon/audit)
     "waveform_invalidate",  # D-487: admin marked a song's stored waveform for re-recording
     "play_stats_clear",  # D-601: admin cleared all play counters of the active event
+    # PLG-ANF-002/008/009: plugin admin actions (upload, update, uninstall, push)
+    "plugin_upload", "plugin_update", "plugin_uninstall", "plugin_push",
 }
 
 # ANF-131: revertible subset (implemented as a constant in the backend)

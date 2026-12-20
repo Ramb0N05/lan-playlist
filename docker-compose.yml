@@ -11,7 +11,10 @@ services:
       - "${APP_PORT:-8000}:8000"
     volumes:
       - lan-playlist-data:/app/data
+      # PLG-ANF-002 (VOL-1): plugin packages (incoming/, installed/, state.json)
+      - lan-playlist-plugins:/app/plugins
     restart: unless-stopped
 
 volumes:
   lan-playlist-data:
+  lan-playlist-plugins:
