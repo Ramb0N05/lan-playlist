@@ -18,6 +18,8 @@ import { Dialog } from "./components/Dialog";
 import { applyTheme } from "./lib/theme";
 import { applyFaviconSet, logoUrl, motifForDayIndex } from "./lib/logos";
 import { NAV_STATUS_POLL_MS } from "./hooks/polling";
+import { useFeatureCatalog } from "./hooks/featureCatalog"; // PLG-ANF-011
+import { useAdminTabs } from "./hooks/adminTabs"; // PLG-ANF-011 (MOD-F1)
 import { APP_VERSION } from "./version";
 
 type View = "public" | "user" | "admin";
@@ -42,6 +44,10 @@ export default function App() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [adminTab, setAdminTab] = useState<string>(() => localStorage.getItem(ADMIN_TAB_KEY) || "events");
+  // PLG-ANF-011 (MOD-F2/F4): merged feature catalog + theme plugin tokens from the backend
+  useFeatureCatalog();
+  // PLG-ANF-011 (MOD-F1): plugin admin tabs whose JS bundle loads as a static asset
+  const [pluginComponents, setPluginComponents] = useState<Record<string, any>>({});
   const [loginError, setLoginError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -89,7 +95,7 @@ export default function App() {
   // "Startseite" always shows the general public overview, independent of login
   const effectiveView: View = view === "public" ? "public" : view === "admin" && canAdmin ? "admin" : view === "user" && role ? "user" : "public";
 
-  const allTabs: [string, string, string][] = [
+  const coreTabs: [string, string, string][] = [
     // D-441 (aendert D-428/D-435): Veranstaltung first, the three log tabs sit
     // between Monitoring and Statistik (internal order Audit-Log, Backend-Log, Daemon-Log)
     ["events", "Veranstaltung", "events.view"],
@@ -102,9 +108,25 @@ export default function App() {
     ["logs-daemon", "Daemon-Log", "logs.daemon.view"],  // D-106
     ["stats", "Statistik", "stats.view"],
   ];
-  const tabs = allTabs.filter(([, , perm]) => hasPerm(perm));
+  // PLG-ANF-011 (MOD-F1): core tabs plus plugin tabs from GET /api/admin/plugins/ui
+  const { tabs: allTabs, pluginTabs } = useAdminTabs(coreTabs, hasPerm, canAdmin);
+  const tabs = allTabs.filter(([, , perm]) => !perm || hasPerm(perm));
   // fall back to the first permitted tab when the stored tab is not permitted
   const activeTab = tabs.some(([key]) => key === adminTab) ? adminTab : tabs[0]?.[0] ?? "";
+  // load the JS bundle of the active plugin tab as a static asset (dynamic import, no eval)
+  useEffect(() => {
+    const descriptor = pluginTabs[activeTab];
+    if (!descriptor?.url || pluginComponents[activeTab]) return;
+    let cancelled = false;
+    import(/* @vite-ignore */ descriptor.url)
+      .then((mod) => {
+        if (!cancelled) setPluginComponents((prev) => ({ ...prev, [activeTab]: mod.default ?? mod }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, pluginTabs, pluginComponents]);
 
   return (
     <div className="min-h-screen">
@@ -209,6 +231,19 @@ export default function App() {
           {activeTab === "logs-backend" && <LogsAdmin source="backend" />}
           {activeTab === "logs-daemon" && <LogsAdmin source="daemon" />}
           {activeTab === "stats" && <StatsAdmin />}
+          {/* PLG-ANF-011 (MOD-F1): plugin tab content - the bundle's default export when
+              loaded, otherwise a placeholder panel with the tab label */}
+          {pluginTabs[activeTab] &&
+            (pluginComponents[activeTab] ? (
+              (() => {
+                const C = pluginComponents[activeTab];
+                return <C />;
+              })()
+            ) : (
+              <div className="rounded border border-neutral-800 p-4 text-sm text-neutral-400" data-testid={`tab-content-${activeTab}`}>
+                {pluginTabs[activeTab].label}
+              </div>
+            ))}
         </div>
       )}
     </div>
