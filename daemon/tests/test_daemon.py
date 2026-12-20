@@ -3941,3 +3941,18 @@ async def test_d611_auto_without_measurement_falls_back_to_legacy(caplog):
         await _d611_drive(clock, sends, cfg, cap, probe, max_beats=2)
     assert cap.latency_ms == pytest.approx(341.33 + 100.0)
     assert any("mode=legacy" in r.message for r in caplog.records)
+
+
+def test_b3_get_state_command_returns_state_immediately(listener_client):
+    """B3: get_state is a whitelisted read-only command that answers with
+    control.get_state() directly (no beat interval, nothing is set)."""
+    client, config = listener_client
+    control = FakeControl()
+    app = create_listener(config, control, FakeDevices())
+    c = TestClient(app)
+    r = c.post("/command", json={"command": "get_state", "args": {}}, headers={"X-Device-Token": config.device_token})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["state"] == {"playing": True, "title": "Song", "artist": "Artist"}
+    assert control.calls == []  # read-only: no control mutation

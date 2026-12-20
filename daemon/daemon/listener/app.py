@@ -144,6 +144,10 @@ def create_listener(config, control, devices, capture=None, plugin_host=None) ->
                 if not _apply_waveform_record(capture, args):
                     return {"ok": False, "error": {"code": "no_capture", "message": "Kein Waveform-Capture verfügbar"}}
                 return {"ok": True, "state": {"waveform_record": {"spotify_track_id": args.get("spotify_track_id"), "action": args.get("action", "start"), "scope": args.get("scope", "partial" if args.get("mode") == "partial_refetch" else "full"), "mode": args.get("mode")}}}
+            elif cmd == "get_state":
+                # B3: read-only, immediate (no beat interval) - control.get_state() only
+                state = control.get_state() if hasattr(control, "get_state") else {}
+                return {"ok": True, "state": state}
             elif cmd == "list_devices":
                 return {"ok": True, "state": {"devices": devices.list_devices()}}
             elif cmd == "set_device":

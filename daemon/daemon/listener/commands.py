@@ -58,6 +58,9 @@ ALLOWED_COMMANDS = {
     "waveform_record",
     # PLG-ANF-008: plugin host control (enable/disable/uninstall/list/reload/load)
     "plugin_control",
+    # B3: read-only immediate state (no heartbeat beat interval) - the backend asks for
+    # it right after a song_changed heartbeat so the UI switches without delay
+    "get_state",
 }
 
 
