@@ -10,7 +10,13 @@ TOML keys: app_url, device_token, spotify_executable_path, restart_on_exit,
 listener_port, heartbeat_interval_sec, waveform_latency_compensation_ms,
 alsa_ring_buffer_latency_factor (D-596, optional, 0.05..1.0),
 waveform_latency_mode (D-610, optional, click|passive|lazy|hybrid|active,
-default active), waveform_auto_latency (D-611, optional bool, default true).
+default active), waveform_auto_latency (D-611, optional bool, default true),
+plugins_dir (PLG-ANF-006, optional path, default ~/.config/lan-playlist-daemon/plugins),
+plugins_enabled (PLG-ANF-006, optional bool, default true),
+allow_unsigned (PLG-ANF-006/007, optional bool, default: false when signing_pubkey
+is set, otherwise true), signing_pubkey (PLG-ANF-006/007, optional ed25519 public
+key hex; env fallbacks DAEMON_PLUGINS_DIR, DAEMON_PLUGINS_ENABLED,
+DAEMON_ALLOW_UNSIGNED, DAEMON_SIGNING_PUBKEY).
 """
 
 from __future__ import annotations
@@ -51,6 +57,12 @@ DEFAULT_WAVEFORM_LATENCY_MODE = "active"
 # waveform_latency_compensation_ms is added); false: legacy behavior, effective =
 # provider estimate + waveform_latency_compensation_ms. Invalid/missing -> default true.
 DEFAULT_WAVEFORM_AUTO_LATENCY = True
+
+# PLG-ANF-006: plugin host settings - plugins_dir (local manual loading, DEC-1),
+# plugins_enabled (default true), signing_pubkey (ed25519 hex, optional) and
+# allow_unsigned (default: false when a signing_pubkey is set, otherwise true - DEC-4)
+DEFAULT_PLUGINS_DIR = str(Path.home() / ".config" / "lan-playlist-daemon" / "plugins")
+DEFAULT_PLUGINS_ENABLED = True
 _TRUE_STRINGS = ("1", "true", "yes", "on")
 _FALSE_STRINGS = ("0", "false", "no", "off")
 
@@ -104,6 +116,10 @@ class DaemonConfig:
     alsa_ring_buffer_latency_factor: float | None = DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR  # D-596
     waveform_latency_mode: str = DEFAULT_WAVEFORM_LATENCY_MODE  # D-610
     waveform_auto_latency: bool = DEFAULT_WAVEFORM_AUTO_LATENCY  # D-611
+    plugins_dir: str = DEFAULT_PLUGINS_DIR  # PLG-ANF-006
+    plugins_enabled: bool = DEFAULT_PLUGINS_ENABLED  # PLG-ANF-006
+    allow_unsigned: bool = True  # PLG-ANF-006/007 (default derived in from_env)
+    signing_pubkey: str | None = None  # PLG-ANF-006/007 (ed25519 public key, hex)
 
     @classmethod
     def from_env(cls) -> "DaemonConfig":
@@ -167,6 +183,15 @@ class DaemonConfig:
         # D-611: auto-apply of the measured loopback latency (bool flag, default true)
         raw_auto = get("waveform_auto_latency", "DAEMON_WAVEFORM_AUTO_LATENCY", DEFAULT_WAVEFORM_AUTO_LATENCY)
         waveform_auto_latency = parse_bool_flag(raw_auto, DEFAULT_WAVEFORM_AUTO_LATENCY)
+        # PLG-ANF-006/007: plugin host settings (TOML key + env fallback, analog to the
+        # existing keys); allow_unsigned defaults to false when a signing_pubkey is set
+        signing_pubkey = get("signing_pubkey", "DAEMON_SIGNING_PUBKEY", None)
+        signing_pubkey = str(signing_pubkey).strip() if signing_pubkey else None
+        raw_allow_unsigned = get("allow_unsigned", "DAEMON_ALLOW_UNSIGNED", None)
+        if raw_allow_unsigned is None:
+            allow_unsigned = signing_pubkey is None  # DEC-4: no key -> unsigned allowed (LAN trust anchor)
+        else:
+            allow_unsigned = parse_bool_flag(raw_allow_unsigned, signing_pubkey is None)
         return cls(
             app_url=str(app_url).rstrip("/"),
             device_token=str(device_token),
@@ -178,4 +203,8 @@ class DaemonConfig:
             alsa_ring_buffer_latency_factor=alsa_factor,
             waveform_latency_mode=waveform_latency_mode,
             waveform_auto_latency=waveform_auto_latency,
+            plugins_dir=str(get("plugins_dir", "DAEMON_PLUGINS_DIR", DEFAULT_PLUGINS_DIR) or DEFAULT_PLUGINS_DIR),
+            plugins_enabled=parse_bool_flag(get("plugins_enabled", "DAEMON_PLUGINS_ENABLED", DEFAULT_PLUGINS_ENABLED), DEFAULT_PLUGINS_ENABLED),
+            allow_unsigned=allow_unsigned,
+            signing_pubkey=signing_pubkey,
         )

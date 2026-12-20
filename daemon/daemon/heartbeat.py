@@ -95,7 +95,7 @@ def _safe(fn, fallback):
         return fallback
 
 
-def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, waveform_samples_prev: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, feature_flags: list | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None, waveform_events: list | None = None) -> dict:
+def build_payload(config, control, devices, process_status: str, include_heavy: bool, playback: dict | None = None, log_entries: list | None = None, waveform_samples: list | None = None, waveform_samples_prev: list | None = None, loopback_available: bool | None = None, analysis: dict | None = None, final_analysis: dict | None = None, feature_flags: list | None = None, position_ts: float | None = None, rtt_ms: float | None = None, offset_ms: float | None = None, get_state_ms: float | None = None, waveform_events: list | None = None, plugin_status: list | None = None) -> dict:
     """Light payload always; heavy fields only when include_heavy is set.
     MOD-130: the optional "log" field carries daemon log entries (max 100).
     D-471/D-484: the optional "waveform_samples" field carries (block_index, [l, r])
@@ -171,6 +171,9 @@ def build_payload(config, control, devices, process_status: str, include_heavy: 
         payload["default_device"] = next((d["id"] for d in audio_devices if d.get("is_default")), None)
         if loopback_available is not None:
             payload["loopback_available"] = bool(loopback_available)
+    if plugin_status:
+        # PLG-ANF-008: plugin status rides the heartbeat (hook heartbeat.field, byte-limited)
+        payload["plugin_status"] = plugin_status
     return payload
 
 
@@ -193,8 +196,9 @@ async def send_heartbeat(
     offset_ms: float | None = None,
     get_state_ms: float | None = None,
     waveform_events: list | None = None,
+    plugin_status: list | None = None,
 ) -> dict:
-    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, waveform_samples_prev, loopback_available, analysis, final_analysis, feature_flags, position_ts, rtt_ms, offset_ms, get_state_ms, waveform_events)
+    payload = build_payload(config, control, devices, process_status, include_heavy, playback, log_entries, waveform_samples, waveform_samples_prev, loopback_available, analysis, final_analysis, feature_flags, position_ts, rtt_ms, offset_ms, get_state_ms, waveform_events, plugin_status=plugin_status)
     client = get_http_client()  # D-516: persistent client (keep-alive), not one per beat
     response = await client.post(
         f"{config.app_url}/api/device/heartbeat",
@@ -211,7 +215,7 @@ async def send_heartbeat(
     return response.json()
 
 
-async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None, log_buffer=None, capture=None, latency_probe=None) -> None:
+async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=None, monotonic=None, log_buffer=None, capture=None, latency_probe=None, plugin_host=None) -> None:
     """Send a heartbeat every heartbeat_interval_sec; immediate (throttled) extra
     beat on playing/title/artist change. `send`, `sleep` and `monotonic` are
     injectable for tests. MOD-130: when a log_buffer is given, each beat carries
@@ -513,10 +517,12 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 # RTT/clock offset so the backend can compute the per-beat transport delay
                 sent_ts = time.time()
                 lat_kwargs = {"position_ts": position_ts, "rtt_ms": last_rtt_ms, "offset_ms": last_offset_ms, "get_state_ms": get_state_ms}  # D-525
+                # PLG-ANF-008: plugin status rides every beat when a plugin host is attached
+                plg_kwargs = {"plugin_status": plugin_host.status()} if plugin_host is not None else {}
                 if log_entries is not None:
-                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, log_entries=log_entries, **lat_kwargs, **wf_kwargs)
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, log_entries=log_entries, **lat_kwargs, **wf_kwargs, **plg_kwargs)
                 else:
-                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, **lat_kwargs, **wf_kwargs)
+                    result = await send(config, control, devices, status, include_heavy=include_heavy, playback=playback, **lat_kwargs, **wf_kwargs, **plg_kwargs)
                 # D-521: RTT of this beat + clock offset (server_time vs daemon clock at
                 # the response midpoint) - carried by the NEXT beat
                 last_rtt_ms = (time.time() - sent_ts) * 1000.0

@@ -24,7 +24,10 @@ set_device (args {"device_id": "..."}),
 next (no args; MPRIS Next on Linux, media key on Windows),
 set_shuffle (args {"state": bool}; MPRIS Shuffle on Linux, unsupported_platform on Windows),
 set_loop (args {"mode": "off"|"track"|"playlist"}; MPRIS LoopStatus on Linux,
-unsupported_platform on Windows).
+unsupported_platform on Windows),
+plugin_control (PLG-ANF-008, args {"action": "enable"|"disable"|"uninstall"|"list"|"reload"|"load",
+"plugin_id": "...", "approve_unsigned"?: bool} - plugin host control surface; plugin-registered
+commands from the listener.command hook are dispatched as well).
 """
 
 from __future__ import annotations
@@ -33,9 +36,10 @@ import hashlib
 import logging
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 
 from . import supervisor
 from .version import get_version
@@ -50,6 +54,8 @@ ALLOWED_COMMANDS = {
     # D-516/D-591: proactive waveform record push from the backend (args are the v2
     # request object, identical to the heartbeat field waveform_record_requested)
     "waveform_record",
+    # PLG-ANF-008: plugin host control (enable/disable/uninstall/list/reload/load)
+    "plugin_control",
 }
 
 
@@ -137,9 +143,11 @@ def _session_error() -> dict | None:
     return None
 
 
-def create_listener(config, control, devices, capture=None) -> FastAPI:
+def create_listener(config, control, devices, capture=None, plugin_host=None) -> FastAPI:
     """Build the listener app; control/devices are the platform modules.
-    D-516: capture is the WaveformCapture the waveform_record command drives."""
+    D-516: capture is the WaveformCapture the waveform_record command drives.
+    PLG-ANF-008: plugin_host is the PluginHost; it provides the plugin_control command,
+    plugin-registered listener.command hooks and the POST /plugins/upload endpoint."""
     app = FastAPI(title="lan-playlist-daemon-listener", version=get_version())
     token_hash = hashlib.sha256(config.device_token.encode()).hexdigest()
 
@@ -152,7 +160,9 @@ def create_listener(config, control, devices, capture=None) -> FastAPI:
         _authorized(request, x_device_token)
         cmd = payload.get("command")
         args: dict[str, Any] = payload.get("args") or {}
-        if cmd not in ALLOWED_COMMANDS:
+        # PLG-ANF-003: the whitelist is the core set plus commands registered by plugins
+        plugin_commands = set(plugin_host.commands) if plugin_host is not None else set()
+        if cmd not in ALLOWED_COMMANDS and cmd not in plugin_commands:
             return {"ok": False, "error": {"code": "unknown_command", "message": f"unknown command: {cmd}"}}
         try:
             if cmd == "play":
@@ -232,6 +242,25 @@ def create_listener(config, control, devices, capture=None) -> FastAPI:
                     # update audio_devices/default_device ("(Standard)" marker) at once
                     state = control.get_state() if hasattr(control, "get_state") else {}
                     return {"ok": True, "state": {**state, "devices": devices.list_devices()}}
+            elif cmd == "plugin_control":
+                # PLG-ANF-008: plugin host control surface (enable/disable/uninstall/list/reload/load)
+                if plugin_host is None:
+                    return {"ok": False, "error": {"code": "plugins_disabled", "message": "Plugin-Host ist deaktiviert"}}
+                try:
+                    return plugin_host.control(
+                        str(args.get("action", "")),
+                        args.get("plugin_id"),
+                        approve_unsigned=bool(args.get("approve_unsigned", False)),
+                    )
+                except Exception as exc:
+                    code = getattr(exc, "code", "command_failed")
+                    return {"ok": False, "error": {"code": code, "message": str(exc)}}
+            elif plugin_host is not None and cmd in plugin_commands:
+                # PLG-ANF-003: command registered by a plugin via the listener.command hook
+                result = plugin_host.dispatch_command(cmd, args)
+                if result is not None:
+                    return result
+                ok = False
             else:
                 ok = False
             state = control.get_state() if hasattr(control, "get_state") else {}
@@ -239,6 +268,29 @@ def create_listener(config, control, devices, capture=None) -> FastAPI:
         except Exception as exc:
             logger.exception("command %s failed", cmd)
             return {"ok": False, "error": {"code": "command_failed", "message": str(exc)}}
+
+    @app.post("/plugins/upload")
+    async def plugins_upload(request: Request, x_device_token: str | None = Header(default=None), file: UploadFile = File(...)):
+        """PLG-ANF-008: multipart plugin package upload from the backend; the zip is
+        stored in plugins_dir/incoming and validated + extracted + loaded. Never
+        base64 in the heartbeat (RSK-1)."""
+        _authorized(request, x_device_token)
+        if plugin_host is None or not plugin_host.enabled:
+            return {"ok": False, "error": {"code": "plugins_disabled", "message": "Plugin-Host ist deaktiviert"}}
+        filename = Path(file.filename or "plugin.zip").name
+        if not filename.endswith(".zip"):
+            return {"ok": False, "error": {"code": "invalid_package", "message": "nur .zip Pakete erlaubt"}}
+        incoming = plugin_host.plugins_dir / "incoming"
+        incoming.mkdir(parents=True, exist_ok=True)
+        target = incoming / filename
+        data = await file.read()
+        target.write_bytes(data)
+        try:
+            spec = plugin_host.load_zip(target, approve_unsigned=bool(request.query_params.get("approve_unsigned")))
+        except Exception as exc:
+            code = getattr(exc, "code", "invalid_package")
+            return {"ok": False, "error": {"code": code, "message": str(exc)}}
+        return {"ok": True, "plugin": plugin_host._status_entry(spec.id)}
 
     @app.get("/health")
     async def health():
