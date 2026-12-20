@@ -636,6 +636,48 @@ def test_heartbeat_song_change_triggers_immediate_watchdog_tick(client, mdb, mon
     assert triggered["n"] == 2  # MOD-357: song change -> immediate tick
 
 
+# --- R1: a song change merges the daemon's immediate get_state (flat response form) ---
+
+
+def test_heartbeat_song_change_merges_immediate_get_state(client, mdb, monkeypatch):
+    """R1 root cause: the daemon's get_state response is flat (state.title/artist/...),
+    but the merge looked for state["playback"], so the fresh report was never merged and
+    the stale song stayed in last_report_json until the watchdog tick. The immediate call
+    now also runs on its own short session instead of the request session across threads."""
+    from app.models import Song
+
+    event = mdb.execute(select(Event).where(Event.status == "active")).scalars().first()
+    mdb.add(Song(event_id=event.id, spotify_track_id="b" * 22, title="Song B", artist="X",
+                 duration_ms=200000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)),
+                 position_in_playlist=1))
+    mdb.commit()
+    device = PlaybackDevice(name="pc", device_token_hash=playback_svc.hash_token("tok"),
+                            listener_address="127.0.0.1:9753", created_at=to_iso(datetime.now(timezone.utc)))
+    mdb.add(device)
+    mdb.commit()
+
+    async def fake_daemon_action(db, device_id, action, actor_id, args=None, client=None):
+        # the exact flat response form the daemon listener returns for get_state
+        assert action == "get_state"
+        return {"ok": True, "state": {"playing": True, "title": "Song B", "artist": "X", "position_ms": 0,
+                                        "duration_ms": 200000, "shuffle": False, "loop": None}}
+
+    monkeypatch.setattr("app.services.playback.daemon_client.daemon_action", fake_daemon_action)
+    # the immediate call uses its own short session - bind it to the test engine
+    monkeypatch.setattr("app.db.get_session_factory", lambda: sessionmaker(bind=mdb.bind, autoflush=False, expire_on_commit=False))
+
+    # first report: the payload still carries the previous song, the daemon already moved on
+    r = client.post("/api/device/heartbeat", json={"spotify_process_status": "running", "playback": {"playing": True, "title": "Song A", "artist": "X", "position_ms": 199000}, "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}], "default_device": "d1"}, headers={"X-Device-Token": "tok"})
+    assert r.status_code == 200
+    dev = mdb.execute(select(PlaybackDevice)).scalars().first()
+    report = json.loads(dev.last_report_json)
+    assert report["playback"]["title"] == "Song B"  # merged from the immediate get_state, not the payload's Song A
+    assert report["playback"]["position_ms"] == 0  # playhead snaps to the new song
+    pub = client.get("/api/public/status").json()
+    assert pub["current"]["title"] == "Song B"
+    assert pub["current"]["song_id"] is not None
+
+
 def test_request_watchdog_tick_runs_once_and_blocks_while_in_flight(monkeypatch):
     import time as _time
 

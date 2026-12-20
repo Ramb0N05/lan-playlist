@@ -306,32 +306,41 @@ _HEARTBEAT_BG_WAIT_SEC = 30
 _IMMEDIATE_STATE_WAIT_SEC = 2
 
 
-def _immediate_daemon_state(db: Session, device_id: int) -> dict | None:
+def _immediate_daemon_state(device_id: int) -> dict | None:
     """B3: ask the daemon for its current state immediately (get_state command, no beat
-    interval) - used on a song change so the merged report is fresh. Bounded wait; on
-    any failure None is returned and the regular beat stays the fallback."""
+    interval) - used on a song change so the merged report is fresh. The daemon's
+    get_state response is flat (playing/title/artist/... at the top level of "state"),
+    while the heartbeat report nests playback under "playback" - the flat state is
+    mapped to {"playback": ...} here so the merge in the caller applies. The call runs
+    on its own short DB session, never on the request session across thread boundaries.
+    Bounded wait; on any failure None is returned and the regular beat stays the fallback."""
     import asyncio
     import concurrent.futures
     import logging
 
+    from ...db import get_session_factory
     from ...scheduler import jobs as jobs_mod
     from ...services.playback.daemon_client import daemon_action
 
     logger = logging.getLogger("lan-playlist")
+    session = get_session_factory()()
     try:
         if jobs_mod.main_loop_running():
             loop = jobs_mod.main_loop()
-            fut = asyncio.run_coroutine_threadsafe(daemon_action(db, device_id, "get_state", None), loop)
+            fut = asyncio.run_coroutine_threadsafe(daemon_action(session, device_id, "get_state", None), loop)
             result = fut.result(timeout=_IMMEDIATE_STATE_WAIT_SEC)
         else:
             # tests (no main loop): run inline on a fresh loop in this worker thread
-            result = asyncio.run(daemon_action(db, device_id, "get_state", None))
+            result = asyncio.run(daemon_action(session, device_id, "get_state", None))
     except Exception:
         logger.warning("B3: immediate get_state failed for device %s", device_id)
         return None
+    finally:
+        session.close()
     if isinstance(result, dict) and result.get("ok"):
         state = result.get("state")
-        return state if isinstance(state, dict) else None
+        if isinstance(state, dict) and state.get("title"):
+            return {"playback": state}
     return None
 
 
@@ -469,7 +478,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # no beat interval) and merge the fresh report, so the next /api/public/status
     # already carries the new song instead of waiting for the next beat
     if song_changed and device.listener_address:
-        fresh_state = _immediate_daemon_state(db, device.id)
+        fresh_state = _immediate_daemon_state(device.id)
         if fresh_state and fresh_state.get("playback"):
             merged = {**merged, **fresh_state}
             new_playback = merged.get("playback") or new_playback
@@ -489,6 +498,9 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # lazy/replay = the PREVIOUS beat's batch, acked only after its merge committed
     waveform_ack = None
     waveform_replay = False
+    # R3: same-response ack allowed unless an earlier batch of this device failed to merge
+    # (the ack is a watermark - it must never skip an unmerged batch)
+    immediate_ack_allowed = True
     record_request = None
     wf_record_push = None  # D-516: (device_id, args) to push actively per /command on a play start
     wf_work: dict | None = None
@@ -581,8 +593,12 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 if prev_slot is not None:
                     if prev_slot.get("ok") and isinstance(prev_slot.get("ack"), int):
                         waveform_ack = prev_slot["ack"]
-                    elif not prev_slot.get("ok") and ack_mode == "replay":
-                        waveform_replay = True  # explicit replay marker on merge failure
+                    else:
+                        # R3: an earlier batch failed to merge - the ack watermark must not
+                        # skip it, so THIS beat's batch is not acked in the same response
+                        immediate_ack_allowed = False
+                        if not prev_slot.get("ok") and ack_mode == "replay":
+                            waveform_replay = True  # explicit replay marker on merge failure
                 if candidate_ack is not None:
                     slot = {"ack": candidate_ack, "ok": False}
                     _wf_ack_pending[device.id] = slot
@@ -634,6 +650,17 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     # heavy writes: background task on the main loop (production) or inline (tests)
     if work:
         _dispatch_heartbeat_writes(db, work)
+    # R3: a batch whose merge COMMITTED is acked in THIS response (no follow-up beat
+    # needed - previously the last blocks of a play hung unacked at song end/stop in
+    # lazy/replay mode); on merge failure in replay mode the replay marker goes out
+    # immediately as well. The watermark never skips a failed earlier batch.
+    if wf_work is not None and immediate_ack_allowed:
+        slot = wf_work.get("ack_slot")
+        if slot is not None and isinstance(slot.get("ack"), int):
+            if slot.get("ok"):
+                waveform_ack = max(waveform_ack if isinstance(waveform_ack, int) else -1, slot["ack"])
+            elif ack_mode == "replay":
+                waveform_replay = True
     if wf_work is not None and record_request is None and not jobs_mod.main_loop_running():
         # tests (no main loop): the heavy writes ran inline above, so the record request
         # is computed from the post-merge row state - same order as the old
