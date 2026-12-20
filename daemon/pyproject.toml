@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=2.0",  # D-519: core dependency - evaluated key/BPM analysis of the loopback PCM (daemon/analysis.py)
     "librosa>=0.10",  # D-524 (ISC license): key (chroma vs Temperley profiles) + BPM (onset/beat_track) from the loopback PCM; the only new dependency
     "cryptography>=43",  # PLG-ANF-007: ed25519 detached signature verification of plugin packages
+    "python-multipart>=0.0.20",  # PLG-ANF-008: multipart POST /plugins/upload endpoint needs it at route build time
 ]
 
 [project.scripts]
