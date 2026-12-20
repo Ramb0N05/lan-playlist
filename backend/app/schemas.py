@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .services.reset_time import RESET_MODES, parse_fixed_time
+from .services.volume import VOLUME_CHANNELS, VOLUME_MODES
 
 PASSWORD_MIN_LENGTH = 8
 PASSWORD_RULE_TEXT = f"Mindestens {PASSWORD_MIN_LENGTH} Zeichen"
@@ -122,12 +123,20 @@ class EventConfigUpdateRequest(BaseModel):
     sunrise_source: str | None = None  # block 12: reset mode
     reset_fixed_time: str | None = None  # block 12: hh:mm for the "fixed" mode
     add_mode: str | None = None  # D-558: song-add position mode
+    volume_mode: str | None = None  # volume slider mode on the public page (everyone|admin|schedule)
 
     @field_validator("add_mode")
     @classmethod
     def _add_mode(cls, v: str | None) -> str | None:
         if v is not None and v not in ADD_MODES:
             raise ValueError(f"Unbekannter Zugabe-Modus: {v}")
+        return v
+
+    @field_validator("volume_mode")
+    @classmethod
+    def _volume_mode(cls, v: str | None) -> str | None:
+        if v is not None and v not in VOLUME_MODES:
+            raise ValueError(f"Unbekannter Lautstärke-Modus: {v}")
         return v
 
     @field_validator("sunrise_source")
@@ -255,3 +264,34 @@ class AuthorizeRequest(BaseModel):
 
 class PlaybackActionRequest(BaseModel):
     args: dict | None = None
+
+
+class VolumeSchedulePoint(BaseModel):
+    minute: int = Field(ge=0, le=1439)  # minute of the event day
+    percent: int = Field(ge=0, le=100)
+
+
+class VolumeScheduleUpdateRequest(BaseModel):
+    points: list[VolumeSchedulePoint]
+
+    @model_validator(mode="after")
+    def _unique_minutes(self):
+        minutes = [p.minute for p in self.points]
+        if len(minutes) != len(set(minutes)):
+            raise ValueError("Jede Minute darf nur einmal vorkommen")
+        return self
+
+
+class VolumeChannelRequest(BaseModel):
+    channel: str
+
+    @field_validator("channel")
+    @classmethod
+    def _channel(cls, v: str) -> str:
+        if v not in VOLUME_CHANNELS:
+            raise ValueError(f"Unbekannter Lautstärke-Kanal: {v}")
+        return v
+
+
+class PublicVolumeRequest(BaseModel):
+    percent: int = Field(ge=0, le=100)
