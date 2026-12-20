@@ -23,21 +23,7 @@ from .auth.passwords import hash_password
 from .config import get_settings
 from .db import get_db, get_session_factory, init_db
 from .models import Event, User
-from .routes import (
-    admin_audit,
-    admin_event,
-    admin_logs,
-    admin_playback,
-    admin_playlist,
-    admin_roles,
-    admin_stats,
-    admin_users,
-    auth,
-    device,
-    public,
-    search,
-    user,
-)
+from .routes import CORE_ROUTERS  # MOD-B5: router registry
 from .plugins import admin_routes as admin_plugins
 from .plugins import public_routes as plugins_public
 from .scheduler import jobs
@@ -215,8 +201,10 @@ def create_app() -> FastAPI:
         response.headers["X-App-Version"] = get_version()
         return response
 
-    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, admin_logs, admin_plugins, plugins_public, device):
-        app.include_router(module.router)
+    for r in CORE_ROUTERS:  # MOD-B5: core routers from the registry
+        app.include_router(r)
+    app.include_router(admin_plugins.router)
+    app.include_router(plugins_public.router)
 
     from .spotify.auth import auth_states
 
