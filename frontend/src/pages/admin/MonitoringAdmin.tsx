@@ -1,5 +1,5 @@
 // ANF-076..079: monitoring with action groups "Web API" and "Daemon", both volume axes, device dropdown, token status.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { STATUS_POLL_INTERVAL_MS, usePollingQuery, useTrackProgress } from "../../hooks/polling";
@@ -33,9 +33,18 @@ export function MonitoringAdmin() {
   const charts = usePollingQuery<StatsChartData>(["public-charts"], "/api/public/stats/charts");
   type VolumeChannel = "webapi" | "daemon_os" | "daemon_spotify";
   const [volumeChannel, setVolumeChannel] = useState<VolumeChannel>("webapi");
-  // MOD-210/MOD-320: exactly one slider, one remembered value per channel; switching the
-  // channel shows that channel's last value without firing a request
-  const [volumeValues, setVolumeValues] = useState<Record<VolumeChannel, number>>({ webapi: 50, daemon_os: 50, daemon_spotify: 50 });
+  // the channel selection is persisted globally (app_settings volume_channel) and is
+  // the channel for ALL volume set operations (public slider, admin, schedule)
+  const volumeChannelQuery = usePollingQuery<{ channel: string }>(["volume-channel"], "/api/admin/playback/volume-channel");
+  useEffect(() => {
+    const ch = volumeChannelQuery.data?.channel;
+    if (ch === "webapi" || ch === "daemon_os" || ch === "daemon_spotify") setVolumeChannel(ch);
+  }, [volumeChannelQuery.data?.channel]);
+  const setChannel = useMutation({
+    mutationFn: (channel: VolumeChannel) => api.put("/api/admin/playback/volume-channel", { channel }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["volume-channel"] }),
+    onError: (e: any) => setMessage(e.message),
+  });
   const [selectedDevice, setSelectedDevice] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   // D-458: song detail dialog from the large monitoring cover (monitoring-cover-large);
@@ -127,31 +136,6 @@ export function MonitoringAdmin() {
     onError: (e: any) => setMessage(e.message),
   });
 
-  // keep the Web API channel value in sync with the actual playback volume (initializing only)
-  useEffect(() => {
-    const vol = m?.watchdog?.volume_percent;
-    if (typeof vol === "number") setVolumeValues((v) => ({ ...v, webapi: vol }));
-  }, [m?.watchdog?.volume_percent]);
-
-  // MOD-350: initialize the slider from the real daemon volume when a daemon channel
-  // is selected - read-only get_volume/get_device_volume, never a set request
-  useEffect(() => {
-    if (volumeChannel === "webapi") return; // webapi comes from watchdog.volume_percent above
-    if (!daemonOnline || !device?.id) return;
-    const cmd = volumeChannel === "daemon_spotify" ? "get_volume" : "get_device_volume";
-    let cancelled = false;
-    api
-      .post(`/api/admin/playback/daemon/${device.id}/${cmd}`, {})
-      .then((res: any) => {
-        const pct = res?.state?.percent ?? res?.percent;
-        if (!cancelled && typeof pct === "number") setVolumeValues((v) => ({ ...v, [volumeChannel]: pct }));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [volumeChannel, daemonOnline, device?.id]);
-
   // MOD-363: memoized progress source - a new object identity only on real data
   // updates, so receivedAt (and with it the interpolation start) is not reset per render
   const progressSource = useMemo(
@@ -178,56 +162,6 @@ export function MonitoringAdmin() {
     const id = setTimeout(() => status.refetch(), Math.min(remaining, 30_000));
     return () => clearTimeout(id);
   }, [m?.current_track?.title, m?.current_track?.position_ms, m?.current_track?.is_playing, m?.current_track?.duration_ms, status]);
-
-  // MOD-320: the slider controls immediately on every value change (mouse drag,
-  // keyboard arrows, touch) via onChange. Coalescing: the first change sends at
-  // once, further changes inside a 150 ms window are merged to the latest value
-  // and the final value is guaranteed to be sent within at most 150 ms.
-  const VOLUME_COALESCE_MS = 150;
-  const lastVolumeSentRef = useRef(0);
-  const volumePendingRef = useRef<{ channel: VolumeChannel; percent: number } | null>(null);
-  const volumeTimerRef = useRef<number | undefined>(undefined);
-
-  const sendVolume = (channel: VolumeChannel, percent: number) => {
-    if (channel === "webapi") {
-      run.mutate({ path: "/api/admin/playback/webapi/volume", body: { args: { percent, device_id: (m?.watchdog as any)?.active_device_id ?? undefined } } });
-    } else {
-      // MOD-310: daemon_spotify -> daemon command "volume" (Spotify sink-input / per-app session),
-      // daemon_os -> daemon command "device_volume" (default output device)
-      run.mutate({ path: `/api/admin/playback/daemon/${device?.id}/${channel === "daemon_spotify" ? "volume" : "device_volume"}`, body: { args: { percent } } });
-    }
-  };
-
-  const flushVolume = () => {
-    volumeTimerRef.current = undefined;
-    const pending = volumePendingRef.current;
-    volumePendingRef.current = null;
-    if (pending) {
-      lastVolumeSentRef.current = Date.now();
-      sendVolume(pending.channel, pending.percent);
-    }
-  };
-
-  const handleVolumeChange = (value: number) => {
-    const channel = volumeChannel;
-    setVolumeValues((v) => ({ ...v, [channel]: value }));
-    const now = Date.now();
-    if (now - lastVolumeSentRef.current >= VOLUME_COALESCE_MS) {
-      lastVolumeSentRef.current = now;
-      sendVolume(channel, value);
-    } else {
-      volumePendingRef.current = { channel, percent: value };
-      if (volumeTimerRef.current === undefined) {
-        volumeTimerRef.current = window.setTimeout(flushVolume, VOLUME_COALESCE_MS - (now - lastVolumeSentRef.current));
-      }
-    }
-  };
-
-  useEffect(() => () => {
-    if (volumeTimerRef.current !== undefined) window.clearTimeout(volumeTimerRef.current);
-  }, []);
-
-  const volumeDisabled = volumeChannel === "webapi" ? !webApiOnline : !daemonOnline;
 
   return (
     <div className="space-y-4" data-testid="monitoring-admin">
@@ -315,14 +249,19 @@ export function MonitoringAdmin() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Aktionen</h2>
-        {/* MOD-320: the volume block is its own full-width block above both action groups */}
+        {/* the slider lives on the public page now; monitoring keeps the persistent
+            channel dropdown plus the read-only current value */}
         <div className="mb-4 flex flex-wrap items-end gap-2" data-testid="volume-control">
           <div>
             <label className="text-sm" htmlFor="volume-channel">Lautstärke-Kanal:</label>
             <Select
               id="volume-channel"
               value={volumeChannel}
-              onChange={(e) => setVolumeChannel(e.target.value as VolumeChannel)}
+              onChange={(e) => {
+                const ch = e.target.value as VolumeChannel;
+                setVolumeChannel(ch);
+                setChannel.mutate(ch);
+              }}
               data-testid="volume-channel"
             >
               <option value="webapi">Web API (Spotify-Connect)</option>
@@ -330,19 +269,8 @@ export function MonitoringAdmin() {
               <option value="daemon_spotify">Daemon – Spotify</option>
             </Select>
           </div>
-          <div className="min-w-64 flex-1">
-            {/* MOD-320: exactly one volume slider, bound to the selected channel, fires on every change */}
-            <label className="text-sm" htmlFor="volume-slider">
-              Lautstärke ({volumeChannel === "webapi" ? "Web-API-Achse / Spotify-Connect" : volumeChannel === "daemon_os" ? "Daemon-Achse / Audiogerät" : "Daemon-Achse / Spotify"}): {volumeValues[volumeChannel]} %
-            </label>
-            <input
-              id="volume-slider"
-              type="range" min={0} max={100} value={volumeValues[volumeChannel]}
-              data-testid="volume-slider"
-              onChange={(e) => handleVolumeChange(Number(e.target.value))}
-              disabled={volumeDisabled}
-              className="w-full"
-            />
+          <div className="text-sm" data-testid="volume-current">
+            Aktuelle Lautstärke: {typeof m?.watchdog?.volume_percent === "number" ? `${m.watchdog.volume_percent} %` : "–"}
           </div>
         </div>
         {/* E7: the auto-disable checkbox sits under the volume block, above both

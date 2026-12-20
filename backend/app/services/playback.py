@@ -775,6 +775,7 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
     default_role = db.execute(select(Role).where(Role.is_default == 1)).scalar_one_or_none()
     default_role_name = default_role.name if default_role else "user"
     auto_disable = db.get(AppSetting, "auto_disable_shuffle")  # D-103: global watchdog flag
+    from .volume import get_volume_channel  # lazy: services.volume imports the action helpers from this module
     # D-102: client shuffle/loop from both sources, DB-only. Web API repeat_state
     # ("off"|"track"|"context") is mapped to the loop vocabulary ("off"|"track"|"playlist");
     # the daemon reports MPRIS Shuffle/LoopStatus already mapped. Fresh daemon report
@@ -839,5 +840,6 @@ async def get_monitoring_status(db: Session, now=None) -> dict:
         "devices": device_info,
         "spotify_accounts": accounts,
         "auto_disable_shuffle": bool(auto_disable and auto_disable.value == "1"),  # D-103
+        "volume_channel": get_volume_channel(db),  # global volume channel for all volume set operations
         "server_time": utcnow_iso(),
     }

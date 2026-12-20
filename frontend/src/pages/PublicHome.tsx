@@ -2,10 +2,12 @@
 // Status polls every 2 s (D-483); the progress display interpolates locally with a 1 s tick (no network).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../api/client";
 import { statusRefetchInterval, usePollingQuery, useSongChangePrewarm } from "../hooks/polling";
 import { usePlayhead } from "../hooks/playhead";
-import type { PublicStats, PublicStatus } from "../api/types";
+import type { Me, PublicStats, PublicStatus } from "../api/types";
+import { VolumeSlider } from "../components/VolumeSlider";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { CurrentSongLine, QueueStateHint } from "../components/CurrentSong";
 import { QueueSongCard, useQueueWipe } from "../components/QueueSongCard";
@@ -86,6 +88,29 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const [detail, setDetail] = useState<SongDetail | null>(null);
 
   const s = status.data;
+
+  // volume slider on the public page: mode-dependent writability (everyone: all,
+  // admin: only logged-in users with controls.volume, schedule: read-only)
+  const me = useQuery<Me>({ queryKey: ["me"], queryFn: () => api.get("/api/auth/me"), retry: false });
+  const hatControlsVolume = !!me.data?.permissions?.["controls.volume"];
+  const volumeMode = s?.volume_mode ?? null;
+  const writable = volumeMode === "everyone" || (volumeMode === "admin" && hatControlsVolume);
+  const [volumeOverride, setVolumeOverride] = useState<number | null>(null);
+  useEffect(() => {
+    if (s?.volume_percent != null) setVolumeOverride(null);
+  }, [s?.volume_percent]);
+  const sliderValue =
+    volumeMode === "schedule"
+      ? (s?.volume_schedule_percent ?? s?.volume_percent ?? 0)
+      : (volumeOverride ?? s?.volume_percent ?? 0);
+  const setVolume = useMutation({
+    mutationFn: (percent: number) => api.post("/api/public/playback/volume", { percent }),
+    onSuccess: (_data, percent) => {
+      setVolumeOverride(percent);
+      queryClient.invalidateQueries({ queryKey: ["public-status"] });
+      queryClient.invalidateQueries({ queryKey: ["monitoring"] });
+    },
+  });
 
   const openDetail = (q: {
     position: number;
@@ -390,6 +415,27 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
           <div>Es ist aktuell keine Veranstaltung aktiv.</div>
         )}
       </Card>
+
+      {s?.volume_mode != null && (
+        <Card>
+          <h2 className="mb-2 text-lg font-semibold">Lautstärke</h2>
+          <div className="flex flex-wrap items-end gap-2" data-testid="public-volume-box">
+            <VolumeSlider
+              testId="public-volume-slider"
+              label="Lautstärke"
+              value={sliderValue}
+              readOnly={volumeMode === "schedule"}
+              disabled={!writable && volumeMode !== "schedule"}
+              onCommit={(percent) => setVolume.mutate(percent)}
+            />
+          </div>
+          {volumeMode === "schedule" && (
+            <div className="mt-1 text-xs text-neutral-400" data-testid="public-volume-schedule-hint">
+              automatisch nach Zeitplan
+            </div>
+          )}
+        </Card>
+      )}
 
       <Card>
         {/* D-603: feature-icon toggle right next to the heading in the same row */}

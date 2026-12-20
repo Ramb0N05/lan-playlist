@@ -7,6 +7,7 @@ import { usePollingQuery } from "../../hooks/polling";
 import { formatDateTime } from "../../lib/datetime";
 import { Button, Card, Input, Select, Toggle } from "../../components/ui";
 import { ConfirmDialog } from "../../components/Dialog";
+import { VolumeScheduleEditor } from "../../components/VolumeScheduleEditor";
 
 interface EventItem {
   id: number;
@@ -33,6 +34,7 @@ interface EventItem {
     sunrise_source: string;
     reset_fixed_time: string | null; // block 12
     add_mode?: string; // D-558: song-add position mode
+    volume_mode?: string; // volume slider mode on the public page (everyone|admin|schedule)
   } | null;
 }
 
@@ -81,6 +83,7 @@ export function EventAdmin() {
     sunrise_source: "sunrise", // block 12: default reset mode
     reset_fixed_time: "06:00",
     add_mode: "standard", // D-558: default song-add mode
+    volume_mode: "admin", // default volume mode (admin)
   });
   const [message, setMessage] = useState<string | null>(null);
   // D-602: saving the ACTIVE event opens a forced confirm dialog (replaces window.confirm)
@@ -130,6 +133,7 @@ export function EventAdmin() {
               sunrise_source: activeEvent.config.sunrise_source,
               reset_fixed_time: activeEvent.config.reset_fixed_time ?? "06:00",
               add_mode: activeEvent.config.add_mode ?? "standard",
+              volume_mode: activeEvent.config.volume_mode ?? "admin",
             }
           : {}),
       }));
@@ -329,6 +333,25 @@ export function EventAdmin() {
               <option value="wake_up">Weckruf-Modus</option>
             </Select>
           </div>
+          <div className="contents">
+            {/* volume mode dropdown, saved immediately via the config PUT route */}
+            <label className="text-sm" htmlFor="volume-mode">Lautstärke-Modus</label>
+            <Select
+              id="volume-mode"
+              value={form.volume_mode}
+              onChange={(e) => {
+                setForm({ ...form, volume_mode: e.target.value });
+                if (activeEvent) updateConfig.mutate({ volume_mode: e.target.value });
+              }}
+              data-testid="volume-mode"
+              className="max-w-full min-w-0"
+            >
+              <option value="everyone">jeder</option>
+              <option value="admin">nur Admin (Standard)</option>
+              <option value="schedule">automatisch nach Zeitplan</option>
+            </Select>
+          </div>
+          {form.volume_mode === "schedule" && activeEvent && <VolumeScheduleEditor eventId={activeEvent.id} />}
           <div className="contents">
             {/* block 12: fixed time only active in Bürokratenmodus (fixed) */}
             <label className="text-sm" htmlFor="reset-fixed-time">Feste Uhrzeit (hh:mm)</label>

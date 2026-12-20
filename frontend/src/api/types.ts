@@ -70,6 +70,8 @@ export interface PublicStatus {
   default_role: string;
   current_track_id: string | null;
   volume_percent: number | null;
+  volume_mode: "everyone" | "admin" | "schedule" | null; // null without an active event; slider mode on this page
+  volume_schedule_percent: number | null; // interpolated schedule value at the current event minute (mode "schedule"), else null
   active_device_name: string | null;
   foreign_context: boolean;
   sunrise_source: string;
@@ -185,6 +187,7 @@ export interface MonitoringStatus {
   }[];
   spotify_accounts: Record<string, { authorized_at: string; expires_at: string | null; has_tokens: boolean; scopes: string }>;
   auto_disable_shuffle?: boolean; // D-103
+  volume_channel?: string; // global volume channel (webapi|daemon_os|daemon_spotify) persisted in app_settings
   next_reset_ts?: string | null; // D-443: same reset line as the public page
   sunrise_source?: string | null; // D-443: reset mode for the shared label
   server_time: string;
