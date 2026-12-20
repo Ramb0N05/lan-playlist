@@ -6,6 +6,7 @@ import { WAVEFORM_BLOCK_MS } from "./waveforms";
 import { sseFallbackActive } from "./liveStream";
 import { SEEK_JUMP_MS, SMOOTH_WINDOW_MS, smoothStepMs, clampDisplayedMs } from "../lib/progress";
 import { nextQueueSongId } from "../lib/playhead";
+import { statusPollIntervalMs } from "../lib/statusPoll";
 
 export { SEEK_JUMP_MS, SMOOTH_WINDOW_MS, smoothStepMs, clampDisplayedMs };
 
@@ -23,11 +24,12 @@ export const NAV_STATUS_POLL_MS = 5_000;
 export function statusRefetchInterval(query: { state: { data?: PublicStatus | null } }): number {
   // D-506: in daemon mode the live data (position, waveform blocks) arrives via the
   // SSE stream, so the status poll stays at STATUS_POLL_IDLE_MS; only when the stream
-  // failed (fallback flag) does the D-492 1 s path apply again while recording is needed
+  // failed (fallback flag) does the D-492 1 s path apply again while recording is needed.
+  // B3: in the last 3 s of the current song the poll drops to 1 s (lib/statusPoll.ts)
   const data = query.state.data;
   const needed = data?.waveform_recording_needed === true;
   const sseLive = data?.waveform_source === "daemon" && !sseFallbackActive();
-  return needed && !sseLive ? STATUS_POLL_RECORDING_MS : STATUS_POLL_IDLE_MS;
+  return statusPollIntervalMs(data?.current ?? null, needed, sseLive);
 }
 // local progress ticker: no network request
 export const PROGRESS_TICK_MS = 1_000;

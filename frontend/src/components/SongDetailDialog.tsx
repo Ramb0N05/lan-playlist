@@ -113,6 +113,9 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     isCurrent,
     complete: wfComplete,
     recordMode: isCurrent ? (statusData?.current?.waveform_record_mode ?? null) : null,
+    // B2: while the current song records, coverage follows the play frontier
+    recordingActive: isCurrent && statusData?.current?.waveform_recording_status === "growing",
+    blocksCollected: isCurrent ? (statusData?.current?.waveform_blocks_collected ?? null) : null,
   });
   // D-549: energy score - live value of the current song, else the energies map (daemon mode only)
   const wfEnergy =

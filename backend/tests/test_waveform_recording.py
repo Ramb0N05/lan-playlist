@@ -3104,3 +3104,55 @@ def test_d612_invalid_ack_mode_falls_back_to_lazy_with_warning(db, event, song, 
     assert res2["waveform_ack"] == 0  # lazy behavior: acked one beat later
     device_routes._wf_sessions.clear()
     device_routes._wf_ack_pending.clear()
+
+
+# --- B3: song_changed triggers an immediate get_state at the daemon; the fresh
+# report is merged into last_report_json (no wait for the next beat) ---
+
+
+def test_b3_song_changed_fetches_immediate_daemon_state(db, event, song, device, monkeypatch):
+    import json as _json
+
+    device.last_report_json = _json.dumps({"playback": PLAYING, "audio_devices": [], "loopback_available": True})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+
+    calls = []
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        calls.append((device_id, action))
+        return {"ok": True, "state": {"playback": {"playing": True, "title": "Neues Lied", "artist": "Andere", "position_ms": 100}, "audio_devices": []}}
+
+    import app.services.playback.daemon_client as dc
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+
+    new_beat = {**PLAYING, "title": "Neues Lied", "artist": "Andere", "position_ms": 120}
+    device_routes.heartbeat(_beat(new_beat), db=db, x_device_token="tok")
+    db.commit()
+    assert calls == [(device.id, "get_state")]
+    from sqlalchemy import select as _select
+    report = _json.loads(db.execute(_select(PlaybackDevice).where(PlaybackDevice.id == device.id)).scalar_one().last_report_json)
+    # the fresh immediate state wins over the beat payload in the merged report
+    assert report["playback"]["title"] == "Neues Lied"
+    assert report["playback"]["position_ms"] == 100
+
+
+def test_b3_no_song_change_no_immediate_fetch(db, event, song, device, monkeypatch):
+    import json as _json
+
+    device.last_report_json = _json.dumps({"playback": PLAYING})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+
+    calls = []
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        calls.append(action)
+        return {"ok": True, "state": {}}
+
+    import app.services.playback.daemon_client as dc
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    device_routes.heartbeat(_beat({**PLAYING, "position_ms": 4000}), db=db, x_device_token="tok")
+    assert calls == []  # same song -> no immediate get_state

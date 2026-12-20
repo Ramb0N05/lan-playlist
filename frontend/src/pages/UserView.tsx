@@ -337,6 +337,9 @@ export function UserView() {
                 isCurrent,
                 complete: waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false,
                 recordMode: isCurrent ? (status.data?.current?.waveform_record_mode ?? null) : null,
+                // B2: while the current song records, coverage follows the play frontier
+                recordingActive: isCurrent && status.data?.current?.waveform_recording_status === "growing",
+                blocksCollected: isCurrent ? (status.data?.current?.waveform_blocks_collected ?? null) : null,
               });
               return (
                 <QueueSongCard

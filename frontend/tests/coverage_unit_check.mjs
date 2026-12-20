@@ -134,6 +134,36 @@ eq(cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isC
   eq(missingBlocks(0, wave), 2, "D-584: expected 0 is not a valid raster -> falls back to values.length");
 }
 
+// B2: while a recording is ACTIVE, coverage follows the play frontier
+// (blocksCollected / totalBlocks), not the present count of the (possibly still empty) wave
+{
+  const emptyLive = [null, null, null, null];
+  // recording active, 250 of 600 blocks collected, live wave still empty -> 41%
+  eq(
+    cardCoverage({ totalBlocks: 600, durationMs: 60000, values: emptyLive, isCurrent: true, recordMode: "initial", recordingActive: true, blocksCollected: 250 }).coverage,
+    41,
+    "B2: recordingActive -> coverage from blocksCollected (250/600 -> 41), not from empty live values",
+  );
+  // not recording -> present count of the values is used (blocksCollected ignored)
+  eq(
+    cardCoverage({ totalBlocks: 600, durationMs: 60000, values: emptyLive, isCurrent: true, recordMode: null, recordingActive: false, blocksCollected: 250 }).coverage,
+    0,
+    "B2: not recording -> coverage from values, blocksCollected ignored",
+  );
+  // recording active but no frontier yet -> 0
+  eq(
+    cardCoverage({ totalBlocks: 600, durationMs: 60000, values: null, isCurrent: true, recordMode: "initial", recordingActive: true, blocksCollected: 0 }).coverage,
+    0,
+    "B2: recordingActive with frontier 0 -> 0%",
+  );
+  // full frontier -> 100 even with an empty live wave
+  eq(
+    cardCoverage({ totalBlocks: 600, durationMs: 60000, values: null, isCurrent: true, recordMode: "initial", recordingActive: true, blocksCollected: 600 }).coverage,
+    100,
+    "B2: frontier == totalBlocks -> 100%",
+  );
+}
+
 if (failures > 0) {
   console.error(`${failures} coverage_unit_check assertion(s) failed`);
   process.exit(1);

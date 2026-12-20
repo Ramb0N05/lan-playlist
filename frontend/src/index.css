@@ -258,3 +258,20 @@ body {
   pointer-events: none;
   white-space: nowrap;
 }
+
+/* B2: recording placeholder - pulsing empty block strip shown while a recording is
+   active (live) but no confirmed waveform block has arrived yet */
+.waveform-recording-placeholder {
+  background-image: repeating-linear-gradient(to right, currentColor 0 3px, transparent 3px 6px);
+  animation: waveform-recording-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes waveform-recording-pulse {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}

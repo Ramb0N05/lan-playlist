@@ -484,7 +484,8 @@ def main() -> int:
         print(_fc.stderr.strip())
         raise SystemExit("feature_catalog_unit_check failed")
     # D-575: coverage percent unit check (expected raster ceil(duration_ms/100), non-null
-    # present count, 0..100 with 100 only at full coverage) via plain Node
+    # present count, 0..100 with 100 only at full coverage; B2: frontier-based coverage while
+    # recording) via plain Node
     _cov = subprocess.run(
         ["node", str(Path(__file__).parent / "coverage_unit_check.mjs")],
         capture_output=True, text=True,
@@ -493,6 +494,26 @@ def main() -> int:
     if _cov.returncode != 0:
         print(_cov.stderr.strip())
         raise SystemExit("coverage_unit_check failed")
+    # B1: waveform display normalization unit check (per-channel max -> 0..255, null
+    # gaps, mono upmix, silence -> 0) via plain Node
+    _wn = subprocess.run(
+        ["node", str(Path(__file__).parent / "waveform_normalize_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_wn.stdout.strip())
+    if _wn.returncode != 0:
+        print(_wn.stderr.strip())
+        raise SystemExit("waveform_normalize_unit_check failed")
+    # B3: adaptive status-poll interval unit check (1 s while recording without SSE,
+    # 1 s in the last 3 s of the current song, else 5 s) via plain Node
+    _sp = subprocess.run(
+        ["node", str(Path(__file__).parent / "status_poll_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_sp.stdout.strip())
+    if _sp.returncode != 0:
+        print(_sp.stderr.strip())
+        raise SystemExit("status_poll_unit_check failed")
     # volume schedule helpers unit check (interpolatePercent incl. wrap-around, snapMinute,
     # validatePoints, x/y mapping) via plain Node
     _vs = subprocess.run(

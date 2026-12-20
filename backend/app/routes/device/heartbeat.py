@@ -302,6 +302,38 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
 
 _HEARTBEAT_BG_WAIT_SEC = 30
 
+# B3: bounded wait for the immediate get_state call on a song change
+_IMMEDIATE_STATE_WAIT_SEC = 2
+
+
+def _immediate_daemon_state(db: Session, device_id: int) -> dict | None:
+    """B3: ask the daemon for its current state immediately (get_state command, no beat
+    interval) - used on a song change so the merged report is fresh. Bounded wait; on
+    any failure None is returned and the regular beat stays the fallback."""
+    import asyncio
+    import concurrent.futures
+    import logging
+
+    from ...scheduler import jobs as jobs_mod
+    from ...services.playback.daemon_client import daemon_action
+
+    logger = logging.getLogger("lan-playlist")
+    try:
+        if jobs_mod.main_loop_running():
+            loop = jobs_mod.main_loop()
+            fut = asyncio.run_coroutine_threadsafe(daemon_action(db, device_id, "get_state", None), loop)
+            result = fut.result(timeout=_IMMEDIATE_STATE_WAIT_SEC)
+        else:
+            # tests (no main loop): run inline on a fresh loop in this worker thread
+            result = asyncio.run(daemon_action(db, device_id, "get_state", None))
+    except Exception:
+        logger.warning("B3: immediate get_state failed for device %s", device_id)
+        return None
+    if isinstance(result, dict) and result.get("ok"):
+        state = result.get("state")
+        return state if isinstance(state, dict) else None
+    return None
+
 
 def _dispatch_heartbeat_writes(db: Session, work: dict) -> None:
     """D-567: run the heavy heartbeat writes off the request path with their own short
@@ -433,6 +465,14 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     song_changed = bool(new_playback.get("title")) and (
         new_playback.get("title"), new_playback.get("artist"), bool(new_playback.get("playing"))
     ) != (prev_playback.get("title"), prev_playback.get("artist"), bool(prev_playback.get("playing")))
+    # B3: on a song change ask the daemon IMMEDIATELY for its current state (get_state,
+    # no beat interval) and merge the fresh report, so the next /api/public/status
+    # already carries the new song instead of waiting for the next beat
+    if song_changed and device.listener_address:
+        fresh_state = _immediate_daemon_state(db, device.id)
+        if fresh_state and fresh_state.get("playback"):
+            merged = {**merged, **fresh_state}
+            new_playback = merged.get("playback") or new_playback
     # C1: daemon-primary play counting - the record_play_observation /
     # record_daemon_play_seconds writes move to the background task (D-567)
     hb_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()

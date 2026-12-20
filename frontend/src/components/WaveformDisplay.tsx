@@ -16,11 +16,13 @@
 // WAVEFORM_SVG_NODE_BUDGET, one path per channel half above) use the same layout.
 // Newly appearing bars grow in via the waveform-bar-in keyframe, unchanged bars do not
 // re-animate (stable keys), and the height/y transition smooths growing bars between
-// status polls. In live mode the rect key additionally carries a content hash of the
-// bar value, so a corrected block re-animates exactly that bar (short waveform-bar-in)
-// while the rest of the wave stays stable; live values are absolutely scaled (not
-// max-normalized per poll), so appended blocks never rescale existing bars and the
-// whole wave no longer re-animates on every live update.
+// status polls. B9: bar keys are stable (segment/bar index only, no content hash), so a
+// CHANGED value does not remount the bar - the 300 ms height/y transition morphs it
+// softly from old to new; for the transition duration the changed bars additionally get
+// the waveform-bar-highlight class (state-driven, ~300 ms). B1: live values are
+// max-normalized like stored waves (pure display scaling). B2: while a recording is
+// active (live) but no confirmed block has arrived yet, a pulsing placeholder strip is
+// rendered instead of nothing.
 //
 // D-575: optional coverage circle (bottom right, same look as in the song detail dialog):
 // coverage = 0..99 shows the number, done (100% or completed recording) shows a check
@@ -28,7 +30,7 @@
 // records. coverageDesktopOnly = true at the queue-card call sites (hidden md:flex, desktop
 // only), false in the dialog (visible on all viewports). Replaces the former complete
 // marker (D-536) on the cards.
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { computeWaveformLayout } from "../lib/waveformLayout";
 import {
   buildFeatureGroups,
@@ -56,14 +58,8 @@ export const WAVEFORM_BPM_SLOT_CH = 7;
 // value ever wraps to a second line
 export const WAVEFORM_BADGE_GAP_PX = 10;
 
-// D-604: cheap content hash of a segment path - a changed d remounts the segment (key),
-// so the value change runs the short waveform-bar-in keyframe (max 300 ms) in the path
-// render path too; unchanged segments keep their key and never re-animate
-function segmentDHash(d: string): number {
-  let h = 0;
-  for (let i = 0; i < d.length; i++) h = (h * 31 + d.charCodeAt(i)) | 0;
-  return h;
-}
+// B9: bar keys are stable (index only) - a changed value morphs via the CSS height/y
+// transition instead of remounting; no content hash in keys anymore.
 
 export const WaveformDisplay = memo(function WaveformDisplay({
   values,
@@ -113,6 +109,26 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   exportTestId?: string; // D-584: data-testid of the export button (rendered only together with onExportWaveform)
 }) {
   const hasValues = values != null && values.length > 0;
+  // B9: block indices whose value changed since the last snapshot - those bars get the
+  // waveform-bar-highlight class for the 300 ms transition duration
+  const prevValuesRef = useRef<typeof values>(null);
+  const [changingBlocks, setChangingBlocks] = useState<ReadonlySet<number>>(new Set());
+  useEffect(() => {
+    const prev = prevValuesRef.current;
+    prevValuesRef.current = values;
+    if (!prev || !values) return undefined;
+    const changed = new Set<number>();
+    const n = Math.max(prev.length, values.length);
+    for (let i = 0; i < n; i++) {
+      const a = prev[i] ?? null;
+      const b = values[i] ?? null;
+      if ((a?.[0] ?? null) !== (b?.[0] ?? null) || (a?.[1] ?? null) !== (b?.[1] ?? null)) changed.add(i);
+    }
+    if (changed.size === 0) return undefined;
+    setChangingBlocks(changed);
+    const t = setTimeout(() => setChangingBlocks(new Set()), 320); // matches the 300 ms bar transition
+    return () => clearTimeout(t);
+  }, [values]);
   const spanRef = useRef<HTMLSpanElement>(null);
   // D-526: measured container size in CSS pixels + the current devicePixelRatio;
   // ResizeObserver per instance + matchMedia for dpr changes, recompute on rAF
@@ -221,13 +237,29 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   // segment with fill = color-mix/gradient url and a tooltip), so tinted and neutral
   // segments coexist; segments merge only when fill AND tooltip are identical
   const pathDs = useMemo(() => {
-    // D-606: hl (highlight) participates in the merge key - highlighted and neutral runs
-    // never merge into one segment, so the highlight class applies exactly to flagged columns
-    const segs: { top: { d: string; fill: string; tooltip: string | null; hl: boolean }[]; bottom: { d: string; fill: string; tooltip: string | null; hl: boolean }[] } = { top: [], bottom: [] };
-    const push = (arr: { d: string; fill: string; tooltip: string | null; hl: boolean }[], d: string, fill: string, tooltip: string | null, hl: boolean) => {
+    // D-606 + B9: hl (highlight) participates in the merge key - highlighted and neutral runs
+    // never merge into one segment, so the highlight class applies exactly to flagged columns;
+    // B9: segments covering a changed block (changingBlocks) are highlighted for the
+    // transition duration, keys stay stable (index only, no content hash)
+    interface Seg {
+      d: string;
+      fill: string;
+      tooltip: string | null;
+      hl: boolean;
+      b0: number;
+      b1: number;
+    }
+    const segs: { top: Seg[]; bottom: Seg[] } = { top: [], bottom: [] };
+    const changing = (b0: number, b1: number) => {
+      for (let b = b0; b < b1; b++) if (changingBlocks.has(b)) return true;
+      return false;
+    };
+    const push = (arr: Seg[], d: string, fill: string, tooltip: string | null, hl: boolean, b0: number, b1: number) => {
       const last = arr[arr.length - 1];
-      if (last && last.fill === fill && last.tooltip === tooltip && last.hl === hl) last.d += d;
-      else arr.push({ d, fill, tooltip, hl });
+      if (last && last.fill === fill && last.tooltip === tooltip && last.hl === hl) {
+        last.d += d;
+        last.b1 = b1;
+      } else arr.push({ d, fill, tooltip, hl, b0, b1 });
     };
     for (const col of cols) {
       const v = col.value;
@@ -238,12 +270,13 @@ export const WaveformDisplay = memo(function WaveformDisplay({
       const x1 = col.x + col.width; // bar spans [x0, x1)
       const fill = colFill(x0);
       const tooltip = colTint.get(x0)?.tooltip ?? null;
-      const hot = colHighlight.has(x0);
-      push(segs.top, `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`, fill, tooltip, hot);
-      push(segs.bottom, `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`, fill, tooltip, hot);
+      // B9: legend-hover highlight OR changed-block highlight for the transition window
+      const hot = colHighlight.has(x0) || changing(col.blockStart, col.blockEnd);
+      push(segs.top, `M${x0} 50L${x0} ${50 - hl}L${x1} ${50 - hl}L${x1} 50Z`, fill, tooltip, hot, col.blockStart, col.blockEnd);
+      push(segs.bottom, `M${x0} 50L${x0} ${50 + hr}L${x1} ${50 + hr}L${x1} 50Z`, fill, tooltip, hot, col.blockStart, col.blockEnd);
     }
     return segs;
-  }, [cols, colTint, colHighlight, gid]);
+  }, [cols, colTint, colHighlight, gid, changingBlocks]);
   const visCls = badgesDesktopOnly ? "hidden md:block" : "";
   const energyVisible = energy != null;
   const showBadges = tonality != null || bpm != null || energyVisible;
@@ -257,7 +290,9 @@ export const WaveformDisplay = memo(function WaveformDisplay({
       ? `Coverage ${coverage} % – 1 Block fehlt`
       : `Coverage ${coverage} % – ${coverageMissing} Blöcke fehlen`;
   const showExport = onExportWaveform != null && exportTestId != null;
-  if (!hasValues && !showBadges && !showCoverage) return null; // D-485: no data -> no placeholder, render nothing
+  // D-485: no data -> render nothing; B2 exception: while a recording is active (live)
+  // but no confirmed block has arrived yet, a pulsing placeholder strip is rendered
+  if (!hasValues && !showBadges && !showCoverage && !live) return null;
   return (
     <>
       {hasValues && (
@@ -273,7 +308,16 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           colFill={colFill}
           colHighlight={colHighlight}
           gradients={gradients}
+          changingBlocks={changingBlocks}
           nodeBudget={values!.length * 2 > WAVEFORM_SVG_NODE_BUDGET}
+        />
+      )}
+      {/* B2: recording placeholder - pulsing empty blocks while the live wave is still empty */}
+      {live && !hasValues && (
+        <span
+          aria-hidden="true"
+          data-testid={testId}
+          className="waveform-active waveform-recording-placeholder pointer-events-none absolute inset-0 z-0 text-neutral-500"
         />
       )}
       {/* D-583 (A2): feature-group icons in their own overlay svg with a CSS-pixel viewBox
@@ -406,6 +450,7 @@ function WaveformBars({
   colFill,
   colHighlight,
   gradients,
+  changingBlocks,
   nodeBudget,
 }: {
   spanRef: RefObject<HTMLSpanElement | null>;
@@ -414,11 +459,12 @@ function WaveformBars({
   values: ([number, number] | null)[];
   layout: ReturnType<typeof computeWaveformLayout> | null;
   cols: ReturnType<typeof computeWaveformLayout>["columns"];
-  pathDs: { top: { d: string; fill: string; tooltip: string | null; hl: boolean }[]; bottom: { d: string; fill: string; tooltip: string | null; hl: boolean }[] };
+  pathDs: { top: { d: string; fill: string; tooltip: string | null; hl: boolean; b0: number; b1: number }[]; bottom: { d: string; fill: string; tooltip: string | null; hl: boolean; b0: number; b1: number }[] };
   colTint: Map<number, BlockTintInfo>; // D-574: column x -> merged per-block tint info (tooltip = flags of the covered blocks)
   colFill: (x: number) => string; // D-574: column x -> fill (currentColor | color-mix | gradient url)
   colHighlight: Set<number>; // D-606: column x values highlighted via the legend hover
   gradients: { id: string; colors: string[] }[]; // D-574: linearGradient defs for multi-flag columns
+  changingBlocks: ReadonlySet<number>; // B9: block indices changed in the last snapshot - highlighted for the transition
   nodeBudget: boolean;
 }) {
   // D-583: the feature-group icons are NOT rendered here anymore - they live in the
@@ -439,12 +485,12 @@ function WaveformBars({
   );
   // D-574: hover tooltip via <title> on the flagged element; the bars span is
   // pointer-events-none, so only flagged segments re-enable pointer events to receive hover
-  // D-604: the key carries the content hash of d - a changed segment remounts and runs
-  // the short keyframe animation (bars regrow from the midline, max 300 ms); unchanged
-  // segments keep their key and stay still
+  // B9: the key is stable (segment index only, no content hash) - a changed segment does
+  // not remount, the 300 ms height/y transition morphs it softly; the highlight class for
+  // changed blocks is carried by s.hl (computed in pathDs from changingBlocks)
   const segPath = (s: { d: string; fill: string; tooltip: string | null; hl: boolean }, cls: string, key: string) => (
     <path
-      key={`${key}-${segmentDHash(s.d)}`}
+      key={key}
       className={s.hl ? `${cls} waveform-bar-highlight` : cls}
       shapeRendering="crispEdges"
       d={s.d}
@@ -495,20 +541,20 @@ function WaveformBars({
           const hr = Math.max(0.5, (v[1] * 50) / 255);
           const fill = colFill(col.x); // D-574: per-block tint (color-mix or gradient) or neutral currentColor
           const tooltip = colTint.get(col.x)?.tooltip ?? null;
-          // the key carries a content hash of the bar value: a corrected block remounts
-          // and runs the short waveform-bar-in keyframe on exactly that bar (quick
-          // size animation, not the whole wave); unchanged bars keep their key and
-          // never re-animate - live values are absolutely scaled, so appended blocks
-          // never change existing bar values
-          const vKey = segmentDHash(`${v[0]}:${v[1]}`);
+          // B9: stable key (column x only, no content hash) - a changed value morphs via
+          // the 300 ms height/y transition instead of remounting; blocks changed in the
+          // last snapshot additionally get waveform-bar-highlight for the transition window
+          let changed = false;
+          for (let b = col.blockStart; b < col.blockEnd; b++) if (changingBlocks.has(b)) { changed = true; break; }
+          const hot = colHighlight.has(col.x) || changed;
           return (
-            <g key={`${col.x}-${vKey}`} style={tooltip ? { pointerEvents: "auto" } : undefined}>
+            <g key={col.x} style={tooltip ? { pointerEvents: "auto" } : undefined}>
               {/* D-574: hover tooltip lists the flags of this block; only flagged bars get pointer events */}
               {tooltip ? <title>{tooltip}</title> : null}
               {/* D-526: bar spans [col.x, col.x + col.width) in device pixels;
-                  D-606: highlighted columns get waveform-bar-highlight on both rects */}
-              <rect className={`waveform-bar waveform-bar-top${colHighlight.has(col.x) ? " waveform-bar-highlight" : ""}`} shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill={fill} />
-              <rect className={`waveform-bar waveform-bar-bottom${colHighlight.has(col.x) ? " waveform-bar-highlight" : ""}`} shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill={fill} />
+                  D-606 + B9: highlighted columns get waveform-bar-highlight on both rects */}
+              <rect className={`waveform-bar waveform-bar-top${hot ? " waveform-bar-highlight" : ""}`} shapeRendering="crispEdges" x={col.x} y={50 - hl} width={col.width} height={hl} fill={fill} />
+              <rect className={`waveform-bar waveform-bar-bottom${hot ? " waveform-bar-highlight" : ""}`} shapeRendering="crispEdges" x={col.x} y={50} width={col.width} height={hr} fill={fill} />
             </g>
           );
         })}

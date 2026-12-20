@@ -53,6 +53,8 @@ export interface CardCoverageInput {
   isCurrent: boolean;
   complete?: boolean; // completes[track] fallback
   recordMode?: string | null; // waveform_record_mode of the current song
+  recordingActive?: boolean; // B2: an active recording of the current song (status "growing")
+  blocksCollected?: number | null; // B2: play frontier waveform_blocks_collected (recording progress while recordingActive)
 }
 
 export interface CardCoverage {
@@ -63,10 +65,13 @@ export interface CardCoverage {
 
 export function cardCoverage(input: CardCoverageInput): CardCoverage {
   const expected = input.totalBlocks ?? expectedBlockCount(input.durationMs);
-  // D-579: present is always counted from the effectively stored wave (input.values) - for
-  // the current song that is the live override (current.waveform_live), for all others
-  // the stored wave; the play frontier (waveform_blocks_collected) is NOT used here
-  const present = countPresentBlocks(input.values);
+  // D-579: present is counted from the effectively stored wave (input.values) - for the
+  // current song that is the live override (current.waveform_live), for all others the
+  // stored wave. B2 exception: while a recording is ACTIVE, the progress comes from the
+  // play frontier waveform_blocks_collected (blocks_collected / totalBlocks), because the
+  // live map can still be empty when no confirmed block has arrived yet
+  const present =
+    input.recordingActive && input.blocksCollected != null ? input.blocksCollected : countPresentBlocks(input.values);
   const coverage = coveragePercent(present, expected);
   const done = coverage >= 100 || input.complete === true;
   const pulsing =

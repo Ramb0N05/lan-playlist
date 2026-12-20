@@ -490,6 +490,9 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 isCurrent,
                 complete: waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false,
                 recordMode: isCurrent ? (s?.current?.waveform_record_mode ?? null) : null,
+                // B2: while the current song records, coverage follows the play frontier
+                recordingActive: isCurrent && s?.current?.waveform_recording_status === "growing",
+                blocksCollected: isCurrent ? (s?.current?.waveform_blocks_collected ?? null) : null,
               });
               // B4: removed entries have position null -> key and testids fall back to the song id
               const rowKey = q.position ?? `removed-${q.song_id}`;
