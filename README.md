@@ -25,6 +25,10 @@ Components:
 
 The backend exposes a REST API and serves the built frontend from the same container; state lives in a single SQLite file inside a Docker volume. The public pages poll the status every 5 s and additionally receive live updates (playback position, new waveform blocks) over a server-sent events stream, so the progress display stays smooth without extra requests. The daemon on the playback PC sends a heartbeat about once per second and receives commands on its own listener port; both directions are authenticated with the device token. Traffic stays small (a few KB/s between backend and daemon), so a 100 Mbit/s LAN is sufficient; song covers are loaded from the Spotify CDN directly by the browsers, not through the backend.
 
+## Plugins
+
+The app supports plugins: Python plugins for the backend and the daemon (feature detectors, event hooks, extra admin endpoints) and JavaScript bundles that add tabs to the admin UI. Plugins live as zip packages or unpacked directories in a dedicated plugins volume (`PLUGINS_DIR`, default `/app/plugins` in the container) and are managed from the admin UI's "Plugins" tab (upload, enable/disable, version pin, push to a playback PC, per-plugin config). Optional ed25519 signatures protect packages when a signing public key is configured. The four built-in audio feature detectors ship as plugins under `plugins/builtin/`, and `plugins/example/queue-guardian/` is a complete worked example (queue blocklist via event hook plus an admin tab) that can be copied as a starting point for your own plugins.
+
 ## Configuration
 
 All runtime configuration happens through environment variables: copy `.env.example` to `.env` and fill in the required values (see Setup). The essential variables are:
