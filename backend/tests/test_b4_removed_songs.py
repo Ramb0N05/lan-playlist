@@ -88,8 +88,9 @@ def test_b4_reconcile_marks_played_song_removed_and_keeps_counter(db, event):
     db.expire_all()
     assert db.get(Song, played.id).removed_at is not None
     assert db.get(Song, unplayed.id) is None  # unplayed -> hard delete
-    # play history of the played song cleaned, counter deliberately survives (D-457)
-    assert db.execute(select(PlayHistory.id).where(PlayHistory.song_id == played.id)).first() is None
+    # S1: the play history of the ENTFERNT song is KEPT now (only hard-deleted songs
+    # lose their history via CASCADE); the counter deliberately survives (D-457)
+    assert db.execute(select(PlayHistory.id).where(PlayHistory.song_id == played.id)).first() is not None
     assert db.get(SongPlayCounter, (event.id, "p" * 22)).plays == 1
 
 
