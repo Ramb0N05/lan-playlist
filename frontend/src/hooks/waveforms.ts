@@ -8,7 +8,7 @@
 // D-484: daemon-mode values are [l, r] stereo pairs on a 100 ms grid (api mode keeps
 // its 300 plain 0..255 buckets). D-504: the raw 100 ms blocks are always displayed
 // as-is - no 500 ms merge, no short-song gate (D-485/D-491/D-496 display merge removed).
-import { useMemo } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { Tonality } from "../lib/tonality";
@@ -57,6 +57,45 @@ export interface UseWaveformsResult {
   // W1: ids whose batch is still being fetched (per-card loading placeholder);
   // a failed batch is NOT listed here (its cards show "keine Waveform" instead)
   loadingIds: string[];
+}
+
+export interface WaveformCacheSlice {
+  found: boolean; // some cached ["waveforms", ...] batch contains the track
+  loading: boolean; // that batch is still pending
+  data: WaveformBatchData | undefined; // merged data of all cached batches containing the track
+}
+
+// R2: reactive read-only view of the SHARED waveform batch cache (the same
+// ["waveforms", ...batch] queryKeys the queue cards populate) - the song detail dialog
+// reads the track's slice from here instead of firing its own single-id useWaveforms
+// query, which would fetch the same track a second time under a different batch key
+export function useWaveformCacheSlice(trackId: string | null | undefined): WaveformCacheSlice {
+  const queryClient = useQueryClient();
+  const ref = useRef<{ sig: string; value: WaveformCacheSlice } | null>(null);
+  return useSyncExternalStore(
+    (onChange) => queryClient.getQueryCache().subscribe(onChange),
+    () => {
+      const cache = queryClient.getQueryCache();
+      let sig = "";
+      const merged: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, energies: {}, flags: {} };
+      let found = false;
+      let loading = false;
+      for (const q of cache.findAll({ queryKey: ["waveforms"] })) {
+        const ids = q.queryKey.slice(1) as string[];
+        sig += `${ids.join("+")}:${q.state.status}:${q.state.dataUpdatedAt};`;
+        if (trackId && ids.includes(trackId)) {
+          found = true;
+          if (q.state.status === "pending") loading = true;
+          const d = q.state.data as WaveformBatchData | undefined;
+          if (d) mergeBatchData(merged, d);
+        }
+      }
+      const value: WaveformCacheSlice = { found, loading, data: found ? merged : undefined };
+      if (ref.current && ref.current.sig === sig) return ref.current.value;
+      ref.current = { sig, value };
+      return value;
+    },
+  );
 }
 
 export function useWaveforms(

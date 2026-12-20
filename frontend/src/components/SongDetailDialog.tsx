@@ -12,7 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
 import { usePlayhead } from "../hooks/playhead";
-import { cardWaveform, useWaveforms } from "../hooks/waveforms";
+import { cardWaveform, useWaveformCacheSlice, useWaveforms } from "../hooks/waveforms";
 import { Button, formatDuration } from "./ui";
 import { Dialog } from "./Dialog";
 import { Playhead } from "./Playhead";
@@ -52,8 +52,6 @@ interface PlayInfo {
 
 export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
-  // D-606: legend hover highlights all waveform blocks carrying the flag
-  const [highlightFeature, setHighlightFeature] = useState<string | null>(null);
   const trackUrl = song.spotify_track_id ? `https://open.spotify.com/track/${song.spotify_track_id}` : null;
   // D-513: large source first (smallest > 300 px), fallback cover_url_300 -> cover_url
   const cover = song.cover_url_large || song.cover_url_300 || song.cover_url || null;
@@ -79,8 +77,20 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     staleTime: Infinity,
   }).data;
   const waveformMode = statusData?.waveform_source ?? "daemon"; // D-490 default
-  // W1: daemon mode loads waveforms in batches (current song first); loadingIds feeds the placeholder
-  const waveforms = useWaveforms(song.spotify_track_id ? [song.spotify_track_id] : [], waveformMode !== "off", waveformMode, statusData?.current?.spotify_track_id ?? null);
+  // R2: the dialog shares the cards' waveform cache (same ["waveforms", ...batch] keys via
+  // useWaveformCacheSlice) - no own batch fetch while the track is already cached; only on
+  // a cache miss (e.g. a page that loads no waveforms) it falls back to its own single-id
+  // batch, so the track is never fetched twice under different queryKeys
+  const cacheSlice = useWaveformCacheSlice(song.spotify_track_id ?? null);
+  const ownWaveforms = useWaveforms(
+    song.spotify_track_id ? [song.spotify_track_id] : [],
+    waveformMode !== "off" && !cacheSlice.found,
+    waveformMode,
+    statusData?.current?.spotify_track_id ?? null,
+  );
+  const waveforms = cacheSlice.found
+    ? { data: cacheSlice.data, loadingIds: cacheSlice.loading && song.spotify_track_id ? [song.spotify_track_id] : [] }
+    : ownWaveforms;
   const wfLoading = song.spotify_track_id ? waveforms.loadingIds.includes(song.spotify_track_id) : false;
   const wf = song.spotify_track_id
     ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null, waveforms.data?.flags)
@@ -200,8 +210,6 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 bpmTestId="song-detail-waveform-bpm"
                 energyTestId="song-detail-waveform-energy"
                 featureFlags={wf?.flags ?? null}
-                // D-606: legend hover -> highlight all blocks with this flag in both render paths
-                highlightFeature={highlightFeature}
                 // D-575: coverage circle rendered by the shared WaveformDisplay, visible on
                 // ALL viewports (no hidden md:flex - changed from the desktop-only variant);
                 // number 0..99, check mark at 100%/completed, red pulse while recording
@@ -229,9 +237,6 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                   className="flex items-center gap-1 text-xs font-semibold"
                   style={{ color: catalogColor(flag) }}
                   data-testid={`song-detail-feature-legend-${flag}`}
-                  // D-606: hover highlights the flag's blocks in the waveform above
-                  onMouseEnter={() => setHighlightFeature(flag)}
-                  onMouseLeave={() => setHighlightFeature(null)}
                 >
                   {/* D-583: legend icons are 32x32 px (h-8 w-8, still square via equal classes) */}
                   <svg viewBox="0 0 100 100" className="h-8 w-8 shrink-0" aria-hidden="true">
