@@ -16,3 +16,9 @@ WALL_FLATNESS_MIN = 0.32
 WALL_PULSE_MIN = 0.25
 WALL_AM_FAST_MIN = 0.05
 WALL_PEAK_MIN = 2.0
+
+[ui]
+flag = "metal_wall"
+color = "#f97316"
+icon = "icons/metal-wall.svg"
+priority = 40

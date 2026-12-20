@@ -87,6 +87,13 @@ async def run() -> None:
         )
         loaded = plugin_host.scan()
         logger.info("plugin host: %d plugin(s) loaded from %s", len(loaded), plugin_host.plugins_dir)
+        # PLG-ANF-013: bridge plugin state into the analysis API - per-plugin config
+        # (state.json overrides manifest config_defaults) and the enabled check for
+        # builtin detectors
+        from .analysis import api as _analysis_api
+
+        _analysis_api.set_plugin_config_provider(plugin_host.plugin_config)
+        _analysis_api.set_builtin_enabled_provider(plugin_host.builtin_enabled)
 
     capture = WaveformCapture(control)
     # D-610 (P4): real loopback latency measurement, method from the config

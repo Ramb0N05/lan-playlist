@@ -19,3 +19,9 @@ REVERSE_BASS_SHARE_MIN = 0.05
 REVERSE_BASS_BPM_MIN = 140.0
 REVERSE_BASS_BPM_MAX = 170.0
 REVERSE_BASS_PULSE_MIN = 0.30
+
+[ui]
+flag = "reverse_bass"
+color = "#3b82f6"
+icon = "icons/reverse-bass.svg"
+priority = 30

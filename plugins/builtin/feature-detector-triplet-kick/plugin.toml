@@ -16,3 +16,9 @@ TRIPLET_BPM_MAX = 190.0
 TRIPLET_AC_MIN = 0.45
 TRIPLET_AC3_MIN = 0.15
 TRIPLET_HALF_MAX = 0.10
+
+[ui]
+flag = "triplet_kick"
+color = "#a855f7"
+icon = "icons/triplet-kick.svg"
+priority = 20

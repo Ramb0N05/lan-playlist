@@ -35,7 +35,7 @@ BLOCK_SEC = 0.1  # 100 ms capture blocks (D-484)
 # Audacity label name -> manifest flag name
 LABEL_NAME_MAP = {
     "zaag": "zaag",
-    "zaag_microwave": "zaag",  # microwave is a zaag variant (D-569)
+    "zaag_microwave": "microwave",  # microwave is its own flag since PLG-ANF-013
     "triplet_kick": "triplet_kick",
     "triplet_kick (single)": "triplet_kick",
     "reverse_bass": "reverse_bass",

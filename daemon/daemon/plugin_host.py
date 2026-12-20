@@ -237,7 +237,9 @@ class PluginHost:
         tmp.replace(self._state_path)
 
     def _plugin_state(self, plugin_id: str) -> dict:
-        return self._state["plugins"].setdefault(plugin_id, {"enabled": True, "pin_version": None, "approved_unsigned": False})
+        return self._state["plugins"].setdefault(
+            plugin_id, {"enabled": True, "pin_version": None, "approved_unsigned": False, "config": {}}
+        )
 
     # --- loading ---------------------------------------------------------
 
@@ -409,18 +411,28 @@ class PluginHost:
 
     # --- control surface (plugin_control command, PLG-ANF-008) -----------
 
-    def control(self, action: str, plugin_id: str | None = None, approve_unsigned: bool = False) -> dict:
+    def control(self, action: str, plugin_id: str | None = None, approve_unsigned: bool = False, config: dict | None = None) -> dict:
         if action == "list":
             return {"ok": True, "plugins": self.status()}
         if not plugin_id:
             raise PluginError("invalid_args", "plugin_id required for this action")
+        if action == "config":
+            # PLG-ANF-013: per-plugin config override (pushed by the backend), stored
+            # in state.json; read lazily by the analysis config provider, no reload needed
+            if not isinstance(config, dict):
+                raise PluginError("invalid_args", "config must be an object")
+            self._plugin_state(plugin_id)["config"] = dict(config)
+            self._save_state()
+            return {"ok": True, "plugin": self._status_entry(plugin_id), "config": dict(config)}
         if action == "enable":
             self._plugin_state(plugin_id)["enabled"] = True
             self._save_state()
             if plugin_id in self.plugins:
                 self._activate(plugin_id)
-            else:
+            elif not self._is_builtin(plugin_id):
                 self._load_installed(plugin_id)
+            # PLG-ANF-013: builtin detectors are (re-)registered by the analysis layer
+            # via the enabled provider on the next builtin load
             return {"ok": True, "plugin": self._status_entry(plugin_id)}
         if action == "disable":
             self._plugin_state(plugin_id)["enabled"] = False
@@ -475,6 +487,43 @@ class PluginHost:
         except Exception as exc:
             logger.exception("plugin command %s failed", name)
             return {"ok": False, "error": {"code": "command_failed", "message": str(exc)}}
+
+    # --- analysis config bridge (PLG-ANF-013) ------------------------------
+
+    def builtin_enabled(self, plugin_id: str) -> bool:
+        """PLG-ANF-013: a builtin detector disabled in state.json is not registered."""
+        return bool(self._plugin_state(plugin_id).get("enabled", True))
+
+    def _is_builtin(self, plugin_id: str) -> bool:
+        from .analysis import api as _analysis_api
+
+        return plugin_id in _analysis_api.builtin_manifests()
+
+    def plugin_config(self, plugin_id: str) -> dict | None:
+        """PLG-ANF-013: merged config of a plugin - manifest config_defaults (builtin
+        or installed package) overridden by the state.json config."""
+        from .analysis import api as _analysis_api
+
+        defaults: dict = {}
+        manifests = _analysis_api.builtin_manifests()
+        if plugin_id in manifests:
+            defaults = dict(manifests[plugin_id].get("config_defaults") or {})
+        else:
+            installed = self.plugins_dir / "installed"
+            if installed.is_dir():
+                for pkg_dir in sorted(installed.glob(f"{plugin_id}-*")):
+                    if pkg_dir.is_dir() and (pkg_dir / MANIFEST_NAME).is_file():
+                        try:
+                            spec = parse_manifest((pkg_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+                            defaults = dict(spec.config_defaults)
+                        except PluginError:
+                            pass
+                        break
+        if not defaults:
+            return None
+        cfg = dict(defaults)
+        cfg.update(self._plugin_state(plugin_id).get("config") or {})
+        return cfg
 
     # --- heartbeat status (PLG-ANF-008, byte-limited RSK-7) -------------
 

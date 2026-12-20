@@ -762,12 +762,15 @@ def test_d521_heartbeat_carries_position_ts_and_previous_beat_rtt_offset():
 # --- D-569: per-block song-feature flags (zaag/triplet_kick/reverse_bass/metal_wall) ---
 
 
-def _feat_zaag(dur=12.0, bpm=160.0):
-    """Dense harmonic stack 1-4 kHz with AM locked to the beat (synthetic zaag)."""
+def _feat_zaag(dur=12.0, bpm=150.0):
+    """Dense harmonic stack 1-4 kHz with AM locked to the beat (synthetic zaag). One
+    dominant bin keeps the dominant-bin wobble at 0, so the PLG-ANF-013 microwave
+    detector does not fire on this fixture."""
     t = np.arange(int(SR * dur)) / SR
     sig = np.zeros_like(t)
     for f in range(1000, 4001, 100):
-        sig += np.sin(2 * np.pi * f * t + np.random.default_rng(f).uniform(0, 2 * np.pi))
+        amp = 1.0 if f == 2000 else 0.7
+        sig += amp * np.sin(2 * np.pi * f * t + np.random.default_rng(f).uniform(0, 2 * np.pi))
     return sig * np.where(((t * bpm / 60) % 1) < 0.5, 1.0, 0.15) * 0.05
 
 
@@ -838,11 +841,13 @@ def test_d569_feature_flags_on_synthetic_signals():
         FEATURE_FLAG_TRIPLET_KICK,
         FEATURE_FLAG_REVERSE_BASS,
         FEATURE_FLAG_METAL_WALL,
+        FEATURE_FLAG_MICROWAVE,
     )
 
     cases = [
-        (_feat_zaag(), {FEATURE_FLAG_ZAAG}, {FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
-        (_feat_microwave(), {FEATURE_FLAG_ZAAG}, {FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
+        (_feat_zaag(), {FEATURE_FLAG_ZAAG}, {FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL, FEATURE_FLAG_MICROWAVE}),
+        # PLG-ANF-013: the microwave fixture is its own flag, no longer zaag
+        (_feat_microwave(), {FEATURE_FLAG_MICROWAVE}, {FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL}),
         # D-587: the calibrated triplet rule is gated on the DETECTED bpm in 120..190; at
         # 150 BPM the 3-per-beat subdivision (450 BPM -> detected 225) is the strongest
         # in-range periodicity and the detector locks onto it, so the triplet fixture runs
@@ -876,6 +881,10 @@ def test_d597_flags_aggregated_over_all_covering_windows_per_block():
     assert _majority_flags([("zaag",)]) == ["zaag"]  # single vote = its own flags
     assert _majority_flags([]) == []
     assert _majority_flags([("zaag", "metal_wall"), ("metal_wall",)]) == ["metal_wall"]
+    # PLG-ANF-013: the flag set is the union of all voted flags, not the FEATURE_FLAGS fallback
+    assert _majority_flags([("microwave",), ("microwave",), ("zaag",)]) == ["microwave"]
+    assert _majority_flags([("microwave",), ("zaag",)]) == []  # 1/2 is not > half for either
+    assert _majority_flags([("microwave", "zaag"), ("microwave",)]) == ["microwave"]
 
     acc = SongAccumulator(SR)
     block = SR // 10
@@ -963,14 +972,15 @@ def _feat_scream(dur=12.0, bpm=150.0):
 
 
 def test_d586_zaag_synthetic_boundaries():
-    """D-586: the calibrated zaag rule still fires on the synthetic zaag and microwave
-    fixtures and rejects impulsive scream-like bursts (z_am_fast/z_peak guards), click
-    trains, reverse bass and the metal wall - the D-569 synthetic contract is unchanged."""
+    """D-586 + PLG-ANF-013: the calibrated zaag rule still fires on the synthetic zaag
+    fixture (the microwave fixture no longer counts as zaag - it is its own flag, see
+    test_plg_anf_013_microwave_synthetic_boundaries) and rejects impulsive scream-like
+    bursts (z_am_fast/z_peak guards), click trains, reverse bass and the metal wall."""
     from daemon.analysis import FEATURE_FLAG_ZAAG
 
     for sig, want in [
         (_feat_zaag(), True),
-        (_feat_microwave(), True),
+        (_feat_microwave(), False),
         (_feat_scream(), False),
         (_feat_clicks(per_beat=3), False),
         (_feat_clicks(per_beat=1), False),
@@ -984,6 +994,31 @@ def test_d586_zaag_synthetic_boundaries():
         assert (FEATURE_FLAG_ZAAG in seen) == want, f"zaag={FEATURE_FLAG_ZAAG in seen}, want {want}, seen={sorted(seen)}"
 
 
+def test_plg_anf_013_microwave_synthetic_boundaries():
+    """PLG-ANF-013: the extracted microwave detector fires on the synthetic FM-wobble
+    fixture (flag "microwave", not "zaag") and stays silent on the other fixtures."""
+    from daemon.analysis import FEATURE_FLAG_ZAAG, FEATURE_FLAG_MICROWAVE
+
+    for sig, want in [
+        (_feat_microwave(), True),
+        (_feat_zaag(), False),
+        (_feat_scream(), False),
+        (_feat_clicks(per_beat=3), False),
+        (_feat_clicks(per_beat=1), False),
+        (_feat_reverse(), False),
+        (_feat_metal(), False),
+    ]:
+        flags = _feed_and_collect(sig)
+        mid = {k: v for k, v in flags.items() if 20 <= k <= 60}
+        assert mid, "detection ran"
+        seen = {f for v in mid.values() for f in v}
+        assert (FEATURE_FLAG_MICROWAVE in seen) == want, (
+            f"microwave={FEATURE_FLAG_MICROWAVE in seen}, want {want}, seen={sorted(seen)}"
+        )
+        if want:
+            assert FEATURE_FLAG_ZAAG not in seen, "microwave fixture must not fire zaag"
+
+
 def test_d586_zaag_calibration_corpus():
     """D-586: on the real calibration corpus (LAN_PLAYLIST_CALIBRATION_DIR, skips without
     it): every zaag-labeled song fires zaag on at least 30% of the windows whose center
@@ -991,7 +1026,7 @@ def test_d586_zaag_calibration_corpus():
     fires zaag (0 false positives on the scream negative control)."""
     import json
 
-    from daemon.analysis import FEATURE_FLAG_ZAAG
+    from daemon.analysis import FEATURE_FLAG_ZAAG, FEATURE_FLAG_MICROWAVE
 
     archive = _calibration_archive()
     if archive is None:
@@ -1012,7 +1047,8 @@ def test_d586_zaag_calibration_corpus():
             continue
         parts = line.split("\t")
         assert len(parts) == 3, line
-        label = "zaag" if parts[2].strip() == "zaag_microwave" else parts[2].strip()
+        # PLG-ANF-013: zaag_microwave labels map to the own microwave flag
+        label = "microwave" if parts[2].strip() == "zaag_microwave" else parts[2].strip()
         gt[cur].setdefault(label, []).append(
             [int(round(float(parts[0]) * 10)), int(round(float(parts[1]) * 10))]
         )
@@ -1026,26 +1062,32 @@ def test_d586_zaag_calibration_corpus():
         key = song["file"].removesuffix(".wav")
         ranges = gt.get(key, {})
         zaag_ranges = ranges.get("zaag", [])
+        mw_ranges = ranges.get("microwave", [])
         absent_ranges = ranges.get("zaag_absent", [])
-        if not zaag_ranges and not absent_ranges:
+        if not zaag_ranges and not mw_ranges and not absent_ranges:
             continue
         acc = SongAccumulator(sr, collect_feature_metrics=False)
         block = sr // 10
-        fired: dict[int, bool] = {}
+        fired: dict[int, set] = {}
         for i, start in enumerate(range(0, y.size, block)):
             acc.feed(y[start : start + block], block_idx=i)
             for k, v in acc.take_feature_flags().items():
-                fired[k] = FEATURE_FLAG_ZAAG in v
+                fired[k] = set(v)
         if zaag_ranges:
             pos = [c for c in fired if any(a <= c <= b for a, b in zaag_ranges)]
             assert pos, f"no detections in zaag ranges of {song['file']}"
-            frac = sum(fired[c] for c in pos) / len(pos)
+            frac = sum(FEATURE_FLAG_ZAAG in fired[c] for c in pos) / len(pos)
             assert frac >= 0.30, f"{song['file']}: zaag fired on only {frac:.2%} of labeled windows"
+        if mw_ranges:
+            pos = [c for c in fired if any(a <= c <= b for a, b in mw_ranges)]
+            assert pos, f"no detections in microwave ranges of {song['file']}"
+            frac = sum(FEATURE_FLAG_MICROWAVE in fired[c] for c in pos) / len(pos)
+            assert frac >= 0.30, f"{song['file']}: microwave fired on only {frac:.2%} of labeled windows"
         if absent_ranges:
             neg = [c for c in fired if any(a <= c <= b for a, b in absent_ranges)]
             assert neg, f"no detections in absent ranges of {song['file']}"
-            fp = sum(fired[c] for c in neg)
-            assert fp == 0, f"{song['file']}: zaag fired on {fp}/{len(neg)} zaag_absent windows"
+            fp = sum(FEATURE_FLAG_ZAAG in fired[c] or FEATURE_FLAG_MICROWAVE in fired[c] for c in neg)
+            assert fp == 0, f"{song['file']}: zaag/microwave fired on {fp}/{len(neg)} zaag_absent windows"
 
 
 # --- D-587: triplet_kick calibration on the real 16-song corpus (bpm-aware lag, third-lag + half-lag guard) ---
@@ -1361,3 +1403,70 @@ def test_d613_live_estimate_reset_race_never_raises():
     for t in threads:
         t.join(timeout=5)
     assert not errors, f"race raised: {errors}"
+
+
+# --- PLG-ANF-013: builtin manifests, disabled builtins, config provider -----
+
+
+def test_plg_anf_013_builtin_manifests_parsed_from_toml():
+    from daemon.analysis import api as _api
+
+    manifests = _api.builtin_manifests()
+    assert set(manifests) == {
+        "feature-detector-zaag",
+        "feature-detector-triplet-kick",
+        "feature-detector-reverse-bass",
+        "feature-detector-metal-wall",
+        "feature-detector-microwave",
+    }
+    mw = manifests["feature-detector-microwave"]
+    assert mw["ui"]["flag"] == "microwave"
+    assert mw["ui"]["color"] == "#2dd4bf"
+    assert mw["ui"]["priority"] == 50
+    assert mw["config_defaults"]["MICROWAVE_WOBBLE_MIN"] == 20.0
+    assert manifests["feature-detector-zaag"]["ui"]["flag"] == "zaag"
+    assert "ZAAG_MICROWAVE_STAT_MIN" not in manifests["feature-detector-zaag"]["config_defaults"]
+
+
+def test_plg_anf_013_disabled_builtin_detector_not_registered(monkeypatch):
+    from daemon.analysis import api as _api
+
+    monkeypatch.setattr(_api, "_BUILTINS_LOADED", False)
+    monkeypatch.setattr(_api, "_DETECTORS", [])
+    monkeypatch.setattr(_api, "_BUILTIN_MANIFESTS", {})
+    monkeypatch.setattr(_api, "_BUILTIN_ENABLED_PROVIDER", lambda pid: pid != "feature-detector-microwave")
+    ids = [pid for pid, _ in _api.detectors()]
+    assert "feature-detector-microwave" not in ids
+    assert "feature-detector-zaag" in ids
+
+
+def test_plg_anf_013_example_plugin_never_loaded():
+    from daemon.analysis import api as _api
+
+    ids = [pid for pid, _ in _api.detectors()]
+    assert "queue-guardian" not in ids
+    assert not any("example" in pid for pid in ids)
+
+
+def test_plg_anf_013_config_provider_overrides_detection(monkeypatch):
+    from daemon.analysis import api as _api
+
+    def provider(pid):
+        if pid == "feature-detector-microwave":
+            return {**_api._CONFIG_DEFAULTS, "MICROWAVE_PULSE_MIN": 5.0}
+        return None  # fall back to the global defaults
+
+    monkeypatch.setattr(_api, "_PLUGIN_CONFIG_PROVIDER", provider)
+    flags = _feed_and_collect(_feat_microwave())
+    seen = {f for v in flags.values() for f in v}
+    assert "microwave" not in seen, f"override not applied: {sorted(seen)}"
+
+
+def test_plg_anf_013_get_config_uses_current_plugin_context():
+    from daemon.analysis import api as _api
+
+    api = _api.AnalysisApi(None, None, 44100, 86.1, 120.0, None, None)
+    assert api.get_config() is _api._CONFIG_DEFAULTS  # no provider -> global defaults
+    api._current_plugin_id = "feature-detector-zaag"
+    assert api.get_config() is _api._CONFIG_DEFAULTS
+    assert api.get_config("feature-detector-microwave") is _api._CONFIG_DEFAULTS

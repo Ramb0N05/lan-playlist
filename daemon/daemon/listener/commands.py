@@ -25,8 +25,9 @@ next (no args; MPRIS Next on Linux, media key on Windows),
 set_shuffle (args {"state": bool}; MPRIS Shuffle on Linux, unsupported_platform on Windows),
 set_loop (args {"mode": "off"|"track"|"playlist"}; MPRIS LoopStatus on Linux,
 unsupported_platform on Windows),
-plugin_control (PLG-ANF-008, args {"action": "enable"|"disable"|"uninstall"|"list"|"reload"|"load",
-"plugin_id": "...", "approve_unsigned"?: bool} - plugin host control surface; plugin-registered
+plugin_control (PLG-ANF-008, args {"action": "enable"|"disable"|"uninstall"|"list"|"reload"|"load"|"config",
+"plugin_id": "...", "approve_unsigned"?: bool, "config"?: dict} - plugin host control surface; action
+"config" (PLG-ANF-013) stores a per-plugin config override in the daemon state.json; plugin-registered
 commands from the listener.command hook are dispatched as well).
 """
 

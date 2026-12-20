@@ -1,0 +1,26 @@
+[plugin]
+id = "feature-detector-microwave"
+name = "Microwave Feature Detector"
+version = "1.0.0"
+kind = "python"
+targets = ["daemon"]
+
+[[modules]]
+target = "daemon"
+entry = "plugin.py"
+hooks = ["analysis.detector"]
+
+[config_defaults]
+MICROWAVE_WOBBLE_MIN = 20.0
+MICROWAVE_PULSE_MIN = 0.20
+MICROWAVE_SUSTAIN_MIN = 0.10
+MICROWAVE_FAST_SUSTAIN_MIN = 0.50
+MICROWAVE_AM_FAST_MIN = 0.17
+MICROWAVE_STAT_MIN = 0.93
+MICROWAVE_PEAK_MIN = 8.0
+
+[ui]
+flag = "microwave"
+color = "#2dd4bf"
+icon = "icons/microwave.svg"
+priority = 50

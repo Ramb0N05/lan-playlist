@@ -411,3 +411,42 @@ def test_config_plugin_keys_from_toml(monkeypatch, tmp_path):
     assert cfg.plugins_enabled is True
     assert cfg.allow_unsigned is True
     assert cfg.signing_pubkey == "ab" * 32
+
+
+# --- PLG-ANF-013: per-plugin config action + analysis config bridge ----------
+
+
+def test_plg_anf_013_control_config_action_stores_state(tmp_path):
+    host = PluginHost(tmp_path / "plugins")
+    host.scan()
+    res = host.control("config", "feature-detector-zaag", config={"ZAAG_PULSE_MIN": 0.5})
+    assert res["ok"] is True
+    assert res["config"] == {"ZAAG_PULSE_MIN": 0.5}
+    state = json.loads((tmp_path / "plugins" / "state.json").read_text(encoding="utf-8"))
+    assert state["plugins"]["feature-detector-zaag"]["config"] == {"ZAAG_PULSE_MIN": 0.5}
+
+
+def test_plg_anf_013_control_config_rejects_non_dict(tmp_path):
+    host = PluginHost(tmp_path / "plugins")
+    with pytest.raises(PluginError):
+        host.control("config", "feature-detector-zaag", config=["not-a-dict"])
+
+
+def test_plg_anf_013_plugin_config_merges_builtin_manifest_and_state(tmp_path):
+    host = PluginHost(tmp_path / "plugins")
+    cfg = host.plugin_config("feature-detector-microwave")
+    assert cfg["MICROWAVE_WOBBLE_MIN"] == 20.0
+    assert cfg["MICROWAVE_PEAK_MIN"] == 8.0
+    host.control("config", "feature-detector-microwave", config={"MICROWAVE_WOBBLE_MIN": 30.0})
+    cfg = host.plugin_config("feature-detector-microwave")
+    assert cfg["MICROWAVE_WOBBLE_MIN"] == 30.0  # state.json override wins
+    assert cfg["MICROWAVE_PEAK_MIN"] == 8.0  # untouched default stays
+
+
+def test_plg_anf_013_builtin_enabled_reflects_state(tmp_path):
+    host = PluginHost(tmp_path / "plugins")
+    assert host.builtin_enabled("feature-detector-microwave") is True
+    host.control("disable", "feature-detector-microwave")
+    assert host.builtin_enabled("feature-detector-microwave") is False
+    host.control("enable", "feature-detector-microwave")
+    assert host.builtin_enabled("feature-detector-microwave") is True

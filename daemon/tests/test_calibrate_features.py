@@ -34,6 +34,8 @@ from daemon.analysis import (  # noqa: E402
 
 METRIC_KEYS = {
     "bpm", "pulse", "z_flat", "z_stat", "z_am", "z_wob", "z_sustain", "z_peak", "z_am_fast",
+    # PLG-ANF-013: microwave metrics of the extracted feature-detector-microwave plugin
+    "mw_wob", "mw_sustain", "mw_stat", "mw_peak", "mw_am_fast",
     "triplet_ac1", "triplet_ac3", "triplet_ratio", "triplet_scan_bpm",
     "bass_share", "offbeat_ratio", "wall_share", "wall_flat",
     "rb_bac_l", "rb_bac_half", "rb_x0", "rb_xhalf", "rb_xl", "rb_z0", "rb_zhalf",  # D-588
@@ -199,9 +201,9 @@ def test_d580_labels_seconds_to_block_ranges(tmp_path):
     parsed = validate_manifest.parse_labels(labels)
     assert set(parsed.keys()) == {"A - B.wav"}
     by_flag = {fg["flag"]: fg["block_ranges"] for fg in parsed["A - B.wav"]}
-    # floor(74.502412/0.1)=745, ceil(84.428942/0.1)-1=844; microwave folds into zaag
+    # floor(74.502412/0.1)=745, ceil(84.428942/0.1)-1=844; PLG-ANF-013: microwave is its own flag
     assert [745, 844] in by_flag["zaag"]
-    assert [387, 483] in by_flag["zaag"]
+    assert [387, 483] in by_flag["microwave"]
     assert by_flag["triplet_kick"] == [[100, 124]]  # floor(10/0.1), ceil(12.5/0.1)-1
 
 

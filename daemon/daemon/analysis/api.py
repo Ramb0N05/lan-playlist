@@ -94,6 +94,11 @@ FEATURE_FLAG_REVERSE_BASS = "reverse_bass"
 FEATURE_FLAG_METAL_WALL = "metal_wall"
 
 
+FEATURE_FLAG_MICROWAVE = "microwave"
+
+
+# PLG-ANF-013: fallback list for old daemons/clients; the live merge is the union of
+# the flags actually voted (see _majority_flags)
 FEATURE_FLAGS = (FEATURE_FLAG_ZAAG, FEATURE_FLAG_TRIPLET_KICK, FEATURE_FLAG_REVERSE_BASS, FEATURE_FLAG_METAL_WALL)
 
 
@@ -197,15 +202,18 @@ WALL_PEAK_MIN = 2.0  # D-589: z_peak floor - a distorted-guitar wall carries pit
 
 
 def _majority_flags(votes: list) -> list[str]:
-    """D-597: strict-majority merge of one block's window measurements - a flag counts
-    for the block when it was set in MORE than half of all covering windows (per flag
-    independent); a single vote yields exactly its own flags. Mirrors the backend's
-    majority_flags (D-570), which merges the per-PLAY measurements."""
+    """D-597 + PLG-ANF-013: strict-majority merge of one block's window measurements - a
+    flag counts for the block when it was set in MORE than half of all covering windows
+    (per flag independent); a single vote yields exactly its own flags. The flag set is
+    the UNION of all flags present in the votes (FEATURE_FLAGS stays as the fallback
+    export for old clients), so plugin flags like "microwave" merge too. Mirrors the
+    backend's majority_flags (D-570), which merges the per-PLAY measurements."""
     if not votes:
         return []
     half = len(votes) / 2.0
+    union = {f for v in votes for f in v}
     out = []
-    for f in FEATURE_FLAGS:
+    for f in union:
         if sum(1 for v in votes if f in v) > half:
             out.append(f)
     return sorted(out)
@@ -223,6 +231,13 @@ _CONFIG_DEFAULTS = {
     'ZAAG_MICROWAVE_SUSTAIN_MIN': 0.50,
     'ZAAG_MICROWAVE_STAT_MIN': 0.93,
     'ZAAG_MICROWAVE_PEAK_MIN': 8.0,
+    'MICROWAVE_WOBBLE_MIN': 20.0,
+    'MICROWAVE_PULSE_MIN': 0.20,
+    'MICROWAVE_SUSTAIN_MIN': 0.10,
+    'MICROWAVE_FAST_SUSTAIN_MIN': 0.50,
+    'MICROWAVE_AM_FAST_MIN': 0.17,
+    'MICROWAVE_STAT_MIN': 0.93,
+    'MICROWAVE_PEAK_MIN': 8.0,
     'TRIPLET_BPM_MIN': 120.0,
     'TRIPLET_BPM_MAX': 190.0,
     'TRIPLET_AC_MIN': 0.45,
@@ -251,6 +266,30 @@ _CONFIG_DEFAULTS = {
 _DETECTORS: list = []  # [(plugin_id, detect_fn)]
 _DETECTOR_LOCK = threading.Lock()
 _BUILTINS_LOADED = False
+# PLG-ANF-013: builtin manifests parsed during _load_builtin_detectors (plugin_id ->
+# {config_defaults, ui}); the plugin host registers the state-aware providers below
+_BUILTIN_MANIFESTS: dict = {}
+_PLUGIN_CONFIG_PROVIDER = None  # callable(plugin_id) -> dict | None
+_BUILTIN_ENABLED_PROVIDER = None  # callable(plugin_id) -> bool
+
+
+def set_plugin_config_provider(fn) -> None:
+    """PLG-ANF-013: register callable(plugin_id) -> merged config dict (manifest
+    config_defaults overridden by the daemon state.json config)."""
+    global _PLUGIN_CONFIG_PROVIDER
+    _PLUGIN_CONFIG_PROVIDER = fn
+
+
+def set_builtin_enabled_provider(fn) -> None:
+    """PLG-ANF-013: register callable(plugin_id) -> bool; a builtin detector marked
+    enabled=false in the daemon state.json is not registered."""
+    global _BUILTIN_ENABLED_PROVIDER
+    _BUILTIN_ENABLED_PROVIDER = fn
+
+
+def builtin_manifests() -> dict:
+    _load_builtin_detectors()
+    return dict(_BUILTIN_MANIFESTS)
 
 
 def register_detector(plugin_id: str, fn) -> None:
@@ -265,23 +304,48 @@ def detectors() -> list:
     return list(_DETECTORS)
 
 
+def _builtin_base_dirs():
+    here = pathlib.Path(__file__).resolve()
+    return [here.parents[3] / "plugins" / "builtin", here.parents[2] / "plugins" / "builtin"]
+
+
 def _load_builtin_detectors() -> None:
-    """Load the builtin detector plugins from the repo's plugins/builtin dir (PLG-10)."""
+    """Load the builtin detector plugins from the repo's plugins/builtin dir (PLG-10,
+    PLG-ANF-013: also parses each plugin.toml; a builtin disabled in the daemon
+    state.json is not registered)."""
     global _BUILTINS_LOADED
     if _BUILTINS_LOADED:
         return
     _BUILTINS_LOADED = True
     import importlib.util
+    import tomllib
 
-    here = pathlib.Path(__file__).resolve()
-    candidates = [here.parents[3] / "plugins" / "builtin", here.parents[2] / "plugins" / "builtin"]
-    for base in candidates:
+    for base in _builtin_base_dirs():
         if not base.is_dir():
             continue
         for pkg_dir in sorted(base.glob("feature-detector-*")):
             entry = pkg_dir / "plugin.py"
+            manifest = pkg_dir / "plugin.toml"
             if not entry.is_file():
                 continue
+            plugin_id = pkg_dir.name
+            try:
+                if manifest.is_file():
+                    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+                    plugin_id = data.get("plugin", {}).get("id", pkg_dir.name)
+                    _BUILTIN_MANIFESTS[plugin_id] = {
+                        "config_defaults": data.get("config_defaults", {}),
+                        "ui": data.get("ui", {}),
+                        "path": str(pkg_dir),
+                    }
+            except Exception:
+                logging.getLogger(__name__).exception("builtin manifest %s failed to parse", pkg_dir.name)
+            if _BUILTIN_ENABLED_PROVIDER is not None:
+                try:
+                    if not _BUILTIN_ENABLED_PROVIDER(plugin_id):
+                        continue
+                except Exception:
+                    logging.getLogger(__name__).exception("builtin enabled check failed for %s", plugin_id)
             try:
                 spec = importlib.util.spec_from_file_location(f"lan_playlist_builtin_{pkg_dir.name}".replace("-", "_"), entry)
                 module = importlib.util.module_from_spec(spec)
@@ -309,6 +373,7 @@ class AnalysisApi:
         self.pulse = None
         self.metrics: dict = {}
         self._bands: dict = {}
+        self._current_plugin_id: str | None = None  # PLG-ANF-013: set by detect_window
 
     def note_metrics(self, d: dict) -> None:
         self.metrics.update(d)
@@ -323,7 +388,19 @@ class AnalysisApi:
     def band_envelope(self, lo: float, hi: float):
         return self.band(lo, hi).sum(axis=0)
 
-    def get_config(self) -> dict:
+    def get_config(self, plugin_id: str | None = None) -> dict:
+        """PLG-ANF-013: merged config of the calling detector - manifest
+        config_defaults overridden by the daemon state.json config via the registered
+        provider; without a provider (old callers/tests) the global defaults."""
+        pid = plugin_id or self._current_plugin_id
+        if pid and _PLUGIN_CONFIG_PROVIDER is not None:
+            try:
+                cfg = _PLUGIN_CONFIG_PROVIDER(pid)
+            except Exception:
+                logging.getLogger(__name__).exception("plugin config provider failed for %s", pid)
+                cfg = None
+            if cfg is not None:
+                return cfg
         return _CONFIG_DEFAULTS
 
     # primitive re-exports (PLG-ANF-004)
@@ -350,6 +427,7 @@ def detect_window(pcm_window, onset_env, sample_rate: int, bpm: float | None = N
         "bpm": None, "pulse": None,
         "z_flat": None, "z_stat": None, "z_am": None, "z_wob": None, "z_sustain": None,
         "z_peak": None, "z_am_fast": None,
+        "mw_wob": None, "mw_sustain": None, "mw_stat": None, "mw_peak": None, "mw_am_fast": None,
         "triplet_ac1": None, "triplet_ac3": None, "triplet_ratio": None, "triplet_scan_bpm": None,
         "bass_share": None, "offbeat_ratio": None, "wall_share": None, "wall_flat": None,
         "rb_bac_l": None, "rb_bac_half": None, "rb_x0": None, "rb_xhalf": None, "rb_xl": None,
@@ -377,6 +455,7 @@ def detect_window(pcm_window, onset_env, sample_rate: int, bpm: float | None = N
 
     for pid, det in detectors():
         try:
+            api._current_plugin_id = pid  # PLG-ANF-013: per-detector config context
             res = det(pcm, env, sr, bpm, api)
             if isinstance(res, (list, tuple, set)):
                 for f in res:
@@ -384,6 +463,8 @@ def detect_window(pcm_window, onset_env, sample_rate: int, bpm: float | None = N
                         flags.append(f)
         except Exception:
             logging.getLogger(__name__).exception("detector %s failed (skipped, RSK-2)", pid)
+        finally:
+            api._current_plugin_id = None
     metrics.update(api.metrics)
     return (flags, metrics) if return_metrics else flags
 
