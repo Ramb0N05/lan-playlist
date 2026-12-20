@@ -264,6 +264,17 @@ def set_watchdog(extra: dict) -> None:
     db.close()
 
 
+def set_volume_mode(mode: str) -> None:
+    """Set event_config.volume_mode of the seeded active event in the live SQLite DB."""
+    from sqlalchemy import select
+
+    db = sessionmaker(bind=_ui_test_engine())()
+    row = db.execute(select(EventConfig).where(EventConfig.event_id == 1)).scalar_one()
+    row.volume_mode = mode
+    db.commit()
+    db.close()
+
+
 def post_daemon_log() -> None:
     """Seed the daemon log store via a real heartbeat (MOD-130)."""
     httpx.post(
@@ -468,6 +479,16 @@ def main() -> int:
     if _cov.returncode != 0:
         print(_cov.stderr.strip())
         raise SystemExit("coverage_unit_check failed")
+    # volume schedule helpers unit check (interpolatePercent incl. wrap-around, snapMinute,
+    # validatePoints, x/y mapping) via plain Node
+    _vs = subprocess.run(
+        ["node", str(Path(__file__).parent / "volume_schedule_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_vs.stdout.strip())
+    if _vs.returncode != 0:
+        print(_vs.stderr.strip())
+        raise SystemExit("volume_schedule_unit_check failed")
     # D-490: the backend default is now "daemon" - the main UI instance pins "api"
     # explicitly so the api-mode waveform checks (300 buckets) stay deterministic
     proc = start_backend(extra_env={"WAVEFORM_SOURCE": "api"})
@@ -974,6 +995,7 @@ def main() -> int:
                 if (u.includes('/api/public/waveforms')) window.__wfCalls++;
                 if (u.includes('/api/admin/playback/status')) window.__monCalls++;
                 if (u.includes('/api/admin/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : ''));
+                if (u.includes('/api/public/playback/')) window.__posts.push(u + ' ' + (a[1] && a[1].body ? String(a[1].body) : ''));
                 if (u.includes('/api/search')) window.__searchCalls.push(u);
                 const res = await of(...a);
                 if (window.__searchOverride !== undefined && u.includes('/api/search')) {
@@ -2064,6 +2086,12 @@ def main() -> int:
             assert [o.get_attribute("value") for o in add_opts] == [
                 "standard", "bossfight", "bleifuss", "vorbeben", "nachbeben", "good_night", "wake_up",
             ]
+            # volume-mode dropdown with the three German labels, default admin
+            assert has("volume-mode")
+            vm_opts = has("volume-mode").find_elements(By.TAG_NAME, "option")
+            assert [o.text for o in vm_opts] == ["jeder", "nur Admin (Standard)", "automatisch nach Zeitplan"], f"volume-mode labels: {[o.text for o in vm_opts]}"
+            assert [o.get_attribute("value") for o in vm_opts] == ["everyone", "admin", "schedule"]
+            assert has("volume-mode").get_attribute("value") == "admin"
             # block 12: "Reset-Termin" label, five alphabetically sorted options, fixed time field
             assert "Reset-Termin" in form_text and "Sonnenaufgangs-Quelle" not in form_text
             opts = has("sunrise-source").find_elements(By.TAG_NAME, "option")
@@ -2416,24 +2444,17 @@ def main() -> int:
             daemon = text_of("actions-daemon")
             assert "Web API" in web and "Play" in web and "Pause" in web
             assert "Daemon" in daemon
-            # MOD-210/MOD-320: exactly one volume slider in the whole monitoring view
+            # the volume slider moved to the public page; monitoring keeps only the
+            # persistent channel dropdown and the read-only current value
             sliders = driver.find_elements(By.CSS_SELECTOR, "[data-testid='monitoring-admin'] input[type='range']")
-            assert len(sliders) == 1, f"expected exactly one volume slider, got {len(sliders)}"
-            assert sliders[0].get_attribute("data-testid") == "volume-slider"
-            # MOD-320: the slider lives outside both action groups, in its own full-width block
-            outside = driver.execute_script(
-                """
-                const s = document.querySelector("[data-testid='volume-slider']");
-                const web = document.querySelector("[data-testid='actions-webapi']");
-                const dae = document.querySelector("[data-testid='actions-daemon']");
-                return !web.contains(s) && !dae.contains(s) && !!document.querySelector("[data-testid='volume-control']").contains(s);
-                """
-            )
-            assert outside, "volume-slider must be outside actions-webapi/actions-daemon in volume-control"
-            assert has("volume-channel")  # MOD-310: volume channel selection
+            assert len(sliders) == 0, f"no volume slider may remain in monitoring, got {len(sliders)}"
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-slider']"), "data-testid volume-slider must not exist in monitoring"
+            assert has("volume-control")
+            assert has("volume-channel")  # persistent volume channel selection
             channel = driver.find_element(By.CSS_SELECTOR, "[data-testid='volume-channel']")
             labels = [o.text for o in channel.find_elements(By.TAG_NAME, "option")]
             assert any("Web API" in l for l in labels) and any("Daemon – Audiogerät" in l for l in labels) and any("Daemon – Spotify" in l for l in labels), f"channel labels: {labels}"
+            assert has("volume-current"), "read-only current volume display must stay in monitoring"
             # MOD-200/MOD-365: merged song display, never a raw 22-char track id; the line is
             # identical to the public page incl. "Läuft gerade" and added_by
             ct_text = text_of("monitoring-current-track")
@@ -2602,43 +2623,7 @@ def main() -> int:
 
         check("admin-gap-2-monitoring", c_gap2_admin)
 
-        # --- MOD-350: switching to a daemon channel initializes the slider read-only ---
-        # (checked after the posts()/volume_posts() helpers are defined below)
-
-        def c_volume_init_read_only():
-            # MOD-350: channel switch fires exactly the read-only get_* call, no set request
-            n0 = len(posts())
-            select_channel("daemon_os")
-            _settle(1.0)
-            new = posts()[n0:]
-            assert any("/daemon/1/get_device_volume" in x for x in new), f"daemon_os must read get_device_volume: {new}"
-            assert volume_posts(n0) == [], f"initialization must not send a set request: {volume_posts(n0)}"
-            n1 = len(posts())
-            select_channel("daemon_spotify")
-            _settle(1.0)
-            new = posts()[n1:]
-            assert any("/daemon/1/get_volume" in x for x in new), f"daemon_spotify must read get_volume: {new}"
-            assert volume_posts(n1) == [], f"initialization must not send a set request: {volume_posts(n1)}"
-
-
-        # --- MOD-310/MOD-320: the single slider sends exactly the selected channel's request path
-        # and fires immediately on the input event alone - no mouseup/touchend needed ---
-        # (still logged in as admin on the monitoring tab from the admin-monitoring check;
-        #  the fetch hook installed above records every /api/admin/playback/* request)
-
-        def commit_slider(value: str) -> None:
-            # MOD-320: only an 'input' event (what React onChange listens to; keyboard
-            # arrows and drags produce it too) - no mouseup/touchend dispatched
-            driver.execute_script(
-                """
-                const el = document.querySelector("[data-testid='volume-slider']");
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                setter.call(el, arguments[0]);
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                """,
-                value,
-            )
-            _settle(0.8)
+        # --- volume modes: persistent channel dropdown in monitoring (PUT on change) ---
 
         def select_channel(channel: str) -> None:
             driver.execute_script(
@@ -2655,99 +2640,211 @@ def main() -> int:
         def posts() -> list:
             return driver.execute_script("return window.__posts") or []
 
-        def volume_posts(since: int) -> list:
-            # only volume/daemon SET commands, not status polls and not the
-            # MOD-350 read-only get_volume/get_device_volume initialization calls
-            return [
-                x for x in posts()[since:]
-                if ("/volume" in x or "/daemon/" in x)
-                and "get_volume" not in x and "get_device_volume" not in x
-            ]
-
-        def read_only_volume_posts(since: int) -> list:
-            return [x for x in posts()[since:] if "get_volume" in x or "get_device_volume" in x]
-
-        def c_volume_slider_channels():
-            assert has("volume-slider")
+        def c_volume_channel_persists():
+            # still on the monitoring tab, logged in as admin
+            assert has("volume-channel")
             n0 = len(posts())
             select_channel("daemon_os")
-            commit_slider("70")
-            p = volume_posts(n0)
-            # MOD-310: daemon_os ("Daemon – Audiogerät") -> new daemon command device_volume
-            assert any("/api/admin/playback/daemon/1/device_volume" in x for x in p), f"daemon_os must hit device_volume: {p}"
-            assert not any("/webapi/volume" in x for x in p), f"daemon_os must never call the web api path: {p}"
+            _settle(0.8)
+            p = [x for x in posts()[n0:] if "volume-channel" in x]
+            assert any('"channel":"daemon_os"' in x for x in p), f"channel change must PUT the channel: {p}"
+            # persisted: survives a full reload
+            driver.get(BACKEND_URL)
+            has("nav-admin")
+            has("nav-admin").click()
+            _settle(0.8)
+            has("tab-monitoring").click()
+            _settle(1.2)
+            assert has("volume-channel").get_attribute("value") == "daemon_os", "channel must stay daemon_os after reload"
+            # restore webapi for the following checks
             n1 = len(posts())
-            select_channel("daemon_spotify")
-            commit_slider("65")
-            p = volume_posts(n1)
-            # MOD-310: daemon_spotify ("Daemon – Spotify") -> daemon command volume (sink-input)
-            assert any("/api/admin/playback/daemon/1/volume" in x for x in p), f"daemon_spotify must hit the daemon volume path: {p}"
-            assert not any("spotify_volume" in x for x in p), f"spotify_volume must be gone: {p}"
-            n2 = len(posts())
             select_channel("webapi")
-            commit_slider("55")
-            p = volume_posts(n2)
-            assert any("/api/admin/playback/webapi/volume" in x for x in p), f"webapi must hit the web api volume path: {p}"
-            assert not any("/daemon/" in x for x in p), f"webapi must never call a daemon path: {p}"
-            # channel switch alone fires no volume/daemon request
-            n3 = len(posts())
-            select_channel("daemon_os")
-            _settle(1.0)
-            assert volume_posts(n3) == [], f"channel switch alone must not fire a request: {volume_posts(n3)}"
+            _settle(0.8)
+            assert any('"channel":"webapi"' in x for x in posts()[n1:] if "volume-channel" in x)
 
-        check("volume-init-read-only", c_volume_init_read_only)
+        check("volume-channel-persists", c_volume_channel_persists)
 
-        check("volume-slider-single-per-channel", c_volume_slider_channels)
+        # --- public volume slider: mode-dependent visibility/writability ---
 
-        # --- MOD-320: immediate control on input alone (keyboard) + 150 ms coalescing on drag ---
-
-        def set_slider_value(value: str) -> None:
+        def commit_public_slider(value: str) -> None:
             driver.execute_script(
                 """
-                const el = document.querySelector("[data-testid='volume-slider']");
+                const el = document.querySelector("[data-testid='public-volume-slider']");
                 const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                 setter.call(el, arguments[0]);
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 """,
                 value,
             )
-
-        def c_volume_slider_keyboard_immediate():
-            select_channel("webapi")
-            _settle(1.0)  # let any pending coalescing timer from earlier checks flush
-            n0 = len(posts())
-            slider = has("volume-slider")
-            slider.click()  # focus
-            from selenium.webdriver.common.keys import Keys
-
-            slider.send_keys(Keys.ARROW_RIGHT)  # keyboard change: fires input, no mouse release
             _settle(0.8)
-            p = volume_posts(n0)
-            assert any("/api/admin/playback/webapi/volume" in x for x in p), f"keyboard change must fire immediately: {p}"
 
-        check("volume-slider-keyboard-immediate", c_volume_slider_keyboard_immediate)
-
-        def c_volume_slider_coalescing():
-            select_channel("daemon_spotify")
-            _settle(1.0)
+        def c_public_volume_slider_admin_logged_in():
+            # mode admin (default), logged in as admin (controls.volume via admin role)
+            set_volume_mode("admin")
+            driver.get(BACKEND_URL)
+            has("nav-admin")
+            has("nav-public").click()
+            _settle(1.2)
+            slider = has("public-volume-slider")
+            assert not slider.get_attribute("disabled"), "admin with controls.volume must get an enabled slider"
             n0 = len(posts())
-            # simulate a drag: 6 rapid changes inside one JS task (well below 150 ms apart)
+            commit_public_slider("44")
+            p = [x for x in posts()[n0:] if "/api/public/playback/volume" in x]
+            assert any('"percent":44' in x for x in p), f"public slider must POST the volume: {p}"
+
+        check("public-volume-slider-admin-logged-in", c_public_volume_slider_admin_logged_in)
+
+        def c_public_volume_slider_everyone_anonymous():
+            set_volume_mode("everyone")
+            driver.delete_all_cookies()
+            driver.get(BACKEND_URL)  # anonymous: no session cookie
+            _settle(1.5)
+            slider = has("public-volume-slider")
+            assert not slider.get_attribute("disabled"), "mode everyone must be writable without login"
+            n0 = len(posts())
+            commit_public_slider("66")
+            p = [x for x in posts()[n0:] if "/api/public/playback/volume" in x]
+            assert any('"percent":66' in x for x in p), f"anonymous everyone-mode slider must POST: {p}"
+
+        check("public-volume-slider-everyone-anonymous", c_public_volume_slider_everyone_anonymous)
+
+        def c_public_volume_slider_admin_anonymous_disabled():
+            set_volume_mode("admin")
+            driver.get(BACKEND_URL)  # still anonymous (cookies were cleared above)
+            _settle(1.5)
+            slider = has("public-volume-slider")
+            assert slider.get_attribute("disabled"), "mode admin must be disabled without login"
+            n0 = len(posts())
+            commit_public_slider("10")
+            p = [x for x in posts()[n0:] if "/api/public/playback/volume" in x]
+            assert p == [], f"disabled slider must not fire a request: {p}"
+            # log back in as admin for the following checks
+            has("nav-login").click()
+            _settle(0.5)
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='login-username']").send_keys("admin")
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='login-password']").send_keys("admin-password-123")
+            driver.find_element(By.CSS_SELECTOR, "[data-testid='login-submit']").click()
+            _settle(1.5)
+            has("nav-admin")
+
+        check("public-volume-slider-admin-anonymous-disabled", c_public_volume_slider_admin_anonymous_disabled)
+
+        def c_public_volume_slider_schedule_readonly():
+            set_volume_mode("schedule")
+            driver.get(BACKEND_URL)
+            has("nav-admin")
+            has("nav-public").click()
+            _settle(1.2)
+            slider = has("public-volume-slider")
+            assert slider.get_attribute("disabled"), "mode schedule must render the slider read-only (disabled)"
+            assert has("public-volume-schedule-hint") and "Zeitplan" in text_of("public-volume-schedule-hint")
+            n0 = len(posts())
+            commit_public_slider("10")
+            p = [x for x in posts()[n0:] if "/api/public/playback/volume" in x]
+            assert p == [], f"read-only schedule slider must not fire a request: {p}"
+            set_volume_mode("admin")
+
+        check("public-volume-slider-schedule-readonly", c_public_volume_slider_schedule_readonly)
+
+        # --- volume schedule editor in the event admin ---
+
+        def select_volume_mode(mode: str) -> None:
             driver.execute_script(
                 """
-                const el = document.querySelector("[data-testid='volume-slider']");
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                for (const v of ['61','62','63','64','65','66']) {
-                  setter.call(el, v);
-                  el.dispatchEvent(new Event('input', { bubbles: true }));
-                }
-                """
+                const el = document.querySelector("[data-testid='volume-mode']");
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+                setter.call(el, arguments[0]);
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                """,
+                mode,
             )
-            _settle(1.0)  # final value must be guaranteed sent within <= 150 ms after the window
-            p = volume_posts(n0)
-            assert any('"percent":66' in x and "/daemon/1/volume" in x for x in p), f"final drag value 66 must be sent: {p}"
-            assert len(p) <= 2, f"coalescing: at most immediate + final request per 150 ms window, got {len(p)}: {p}"
+            _settle(0.6)
 
-        check("volume-slider-coalescing", c_volume_slider_coalescing)
+        def svg_click_at(fx: float, fy: float) -> None:
+            driver.execute_script(
+                """
+                const svg = document.querySelector("[data-testid='volume-schedule-editor'] svg");
+                const r = svg.getBoundingClientRect();
+                svg.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + r.width * arguments[0], clientY: r.top + r.height * arguments[1] }));
+                """,
+                fx,
+                fy,
+            )
+            _settle(0.3)
+
+        def svg_drag_point(from_testid: str, fx: float, fy: float) -> None:
+            driver.execute_script(
+                """
+                const svg = document.querySelector("[data-testid='volume-schedule-editor'] svg");
+                const r = svg.getBoundingClientRect();
+                const circle = document.querySelector("[data-testid='" + arguments[0] + "']");
+                const cx = r.left + r.width * 0.25, cy = r.top + r.height * 0.5;
+                circle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, pointerId: 1 }));
+                svg.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left + r.width * arguments[1], clientY: r.top + r.height * arguments[2], pointerId: 1 }));
+                svg.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+                """,
+                from_testid,
+                fx,
+                fy,
+            )
+            _settle(0.3)
+
+        def svg_double_click_point(testid: str) -> None:
+            driver.execute_script(
+                """
+                const circle = document.querySelector("[data-testid='" + arguments[0] + "']");
+                circle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                """,
+                testid,
+            )
+            _settle(0.3)
+
+        def c_volume_schedule_editor():
+            has("nav-admin").click()
+            _settle(0.8)
+            has("tab-events").click()
+            _settle(1.2)
+            # volume-mode dropdown with the three German options
+            vm = has("volume-mode")
+            opts = vm.find_elements(By.TAG_NAME, "option")
+            assert [o.text for o in opts] == ["jeder", "nur Admin (Standard)", "automatisch nach Zeitplan"], f"volume-mode labels: {[o.text for o in opts]}"
+            assert [o.get_attribute("value") for o in opts] == ["everyone", "admin", "schedule"]
+            assert vm.get_attribute("value") == "admin", "default volume mode is admin"
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-editor']"), "editor hidden outside schedule mode"
+            # switch to schedule -> config PUT + editor appears
+            n0 = len(posts())
+            select_volume_mode("schedule")
+            _settle(1.0)
+            p = [x for x in posts()[n0:] if "/api/admin/events/1/config" in x]
+            assert any('"volume_mode":"schedule"' in x for x in p), f"volume mode change must PUT the config: {p}"
+            assert has("volume-schedule-editor"), "editor must appear in schedule mode"
+            # click on the empty area at 25% width -> minute 360
+            svg_click_at(0.25, 0.5)
+            assert has("volume-schedule-point-360"), "click must add a point at the snapped minute 360"
+            _settle(0.8)  # debounced save (500 ms)
+            p = [x for x in posts()[n0:] if "/volume-schedule" in x]
+            assert any('"minute":360' in x for x in p), f"PUT volume-schedule must carry the new point: {p}"
+            # drag the point to 50% width -> minute 720, 25% height -> percent 75
+            svg_drag_point("volume-schedule-point-360", 0.5, 0.25)
+            assert has("volume-schedule-point-720"), "drag must move the point to minute 720"
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-point-360']"), "old point must be gone after the drag"
+            _settle(0.8)
+            p = [x for x in posts()[n0:] if "/volume-schedule" in x]
+            assert any('"minute":720' in x and '"percent":75' in x for x in p), f"dragged point must be persisted: {p}"
+            # double click deletes the point
+            svg_double_click_point("volume-schedule-point-720")
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-point-720']"), "double click must delete the point"
+            _settle(0.8)
+            # back to admin mode, editor disappears again
+            select_volume_mode("admin")
+            _settle(1.0)
+            assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='volume-schedule-editor']"), "editor must hide after leaving schedule mode"
+            # leave the browser on the monitoring tab, logged in as admin, for the next checks
+            has("tab-monitoring").click()
+            _settle(1.2)
+            assert has("monitoring-admin")
+
+        check("volume-schedule-editor", c_volume_schedule_editor)
 
         # --- MOD-330: device dropdown shows the friendly name, set_device sends only the id ---
 
