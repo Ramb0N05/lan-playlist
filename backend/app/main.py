@@ -38,6 +38,7 @@ from .routes import (
     search,
     user,
 )
+from .plugins import admin_routes as admin_plugins
 from .scheduler import jobs
 from .services import reset_time  # noqa: F401  (reset-time modes, used by the scheduler)
 from .timeutil import utcnow_iso
@@ -168,6 +169,21 @@ async def lifespan(app: FastAPI):
     if loaded:
         logger.info("Restored %d persisted quota cooldown(s)", loaded)
     settings = get_settings()
+    # PLG-ANF-005: scan the plugins volume at startup and mount plugin routers
+    # contributed via the `router` hook (MOD-B5); a missing plugins_dir is a no-op
+    try:
+        from .plugins.admin_routes import get_loader, get_storage
+        from .plugins.registry import get_registry
+
+        storage = get_storage()
+        loader = get_loader()
+        loaded = loader.scan()
+        if loaded:
+            logger.info("Plugin scan: %d plugin(s) loaded from %s", len(loaded), settings.plugins_dir)
+        for plugin_router in get_registry().routers():
+            app.include_router(plugin_router)
+    except Exception:
+        logger.exception("plugin startup scan failed")
     # D-517: capture the main event loop - heartbeat-triggered background jobs
     # (watchdog tick, shuffle auto-disable, waveform_record push) are scheduled on it
     # via run_coroutine_threadsafe, so shared async clients are never used cross-loop
@@ -198,7 +214,7 @@ def create_app() -> FastAPI:
         response.headers["X-App-Version"] = get_version()
         return response
 
-    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, admin_logs, device):
+    for module in (public, auth, user, search, admin_event, admin_users, admin_playlist, admin_playback, admin_audit, admin_roles, admin_stats, admin_logs, admin_plugins, device):
         app.include_router(module.router)
 
     from .spotify.auth import auth_states
