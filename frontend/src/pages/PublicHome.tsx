@@ -18,6 +18,7 @@ import { Button, Card, IconBtn, formatDuration } from "../components/ui";
 import { useFeaturesVisible } from "../hooks/featuresVisible";
 import { copyText } from "../lib/clipboard";
 import { waveformBatchPredicate } from "../lib/waveformInvalidate";
+import { isRecordingActive } from "../lib/waveformLive";
 import { cardCoverage } from "../lib/coverage";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
@@ -260,7 +261,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
     return m;
   }, [waveformMode, waveforms.data, s?.current, s?.queue]);
   // the currently recording card is the only "live" one (individual rects, bar-in keyframes)
-  const liveTrackId = s?.current?.waveform_recording_status === "growing" ? s.current.spotify_track_id : null;
+  // D-629: "recording active" = a record mode is reported, independent of the row status
+  const liveTrackId = isRecordingActive(s?.current ?? null) ? s.current.spotify_track_id : null;
   // stable testIds per queue position (memoized -> memo() on the card sees stable props);
   // B4: removed entries have position null and get song-id-based ids instead
   const testIdsByPos = useMemo(() => {

@@ -3190,3 +3190,39 @@ def test_b3_no_song_change_no_immediate_fetch(db, event, song, device, monkeypat
     monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
     device_routes.heartbeat(_beat({**PLAYING, "position_ms": 4000}), db=db, x_device_token="tok")
     assert calls == []  # same song -> no immediate get_state
+
+
+def test_d629_analysis_stored_without_open_session(db, event, song, device, monkeypatch):
+    # D-629: daemon-reported key/mode/bpm are stored even when no recording session is open
+    # yet (e.g. a paused beat of a recording-needed song) - previously they were dropped
+    # without a session, so tonality/BPM were missing whenever the session opened late
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: None)
+    # paused beat: song_changed but not playing -> no session is opened
+    beat = _beat({"playing": False, "title": "Testlied", "artist": "Künstler", "position_ms": 0})
+    beat["track_key"] = 5
+    beat["track_mode"] = 1
+    beat["bpm"] = 111.0
+    device_routes.heartbeat(beat, db=db, x_device_token="tok")
+    db.commit()
+    assert (event.id, "trk-rec") not in device_routes._wf_sessions  # still no session
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row is not None and row.track_key == 5 and row.track_mode == 1 and abs(row.bpm - 111.0) < 1e-6
+    # a complete row (mode None) is still NEVER overwritten without a session (D-592)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    assert wr.finalize_recording(db, event.id, "trk-rec", 10000) == "complete"
+    db.commit()
+    device_routes._wf_sessions.clear()
+    beat2 = _beat({"playing": False, "title": "Testlied", "artist": "Künstler", "position_ms": 0})
+    beat2["track_key"] = 7
+    beat2["track_mode"] = 0
+    beat2["bpm"] = 99.0
+    device_routes.heartbeat(beat2, db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row.track_key == 5 and row.track_mode == 1 and abs(row.bpm - 111.0) < 1e-6  # unchanged
+    device_routes._wf_sessions.clear()
+

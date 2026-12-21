@@ -12,6 +12,7 @@ import { usePlayheadEngrave } from "../hooks/playheadEngrave";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { cardCoverage } from "../lib/coverage";
+import { isRecordingActive } from "../lib/waveformLive";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
 import { applyTheme, DEFAULT_THEME, type ThemePlugin } from "../lib/theme";
@@ -179,7 +180,8 @@ export function UserView() {
     }
     return m;
   }, [waveformMode, waveforms.data, status.data?.current, overview.data?.songs]);
-  const liveTrackId = status.data?.current?.waveform_recording_status === "growing" ? status.data.current.spotify_track_id : null;
+  // D-629: "recording active" = a record mode is reported, independent of the row status
+  const liveTrackId = isRecordingActive(status.data?.current ?? null) ? status.data.current.spotify_track_id : null;
   const testIdsById = useMemo(() => {
     const m = new Map<number, { row: string; cover: string; progress: string; bar: string }>();
     for (const song of overview.data?.songs ?? []) {

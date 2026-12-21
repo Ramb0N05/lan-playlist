@@ -277,9 +277,17 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     if callable(drain_fn):
                         drain_ms = measured_latency_ms if measured_latency_ms is not None else capture.output_latency_ms()
                         drain_fn(latency_ms=drain_ms)
-                    capture.take_pending_as_prev()
+                    # D-629: atomic split - pending moves to the prev buffer AND the anchor
+                    # is dropped under one lock, so no block can be ingested with the old
+                    # anchor after the split (manual skip: such a block would keep an
+                    # old-track index and later be transported as a sample of the NEW track)
+                    atomic_split = getattr(capture, "take_pending_as_prev_and_invalidate", None)
+                    if callable(atomic_split):
+                        atomic_split()
+                    else:
+                        capture.take_pending_as_prev()
                     wf_reset_key = key
-                capture.invalidate_anchor()
+                capture.invalidate_anchor()  # no-op when the atomic split already dropped it
                 capture.reset_analysis()  # D-519: no leakage of the previous track's key/BPM
             if pos is not None:
                 # D-507: the anchor timestamp is taken AFTER get_state() completes -

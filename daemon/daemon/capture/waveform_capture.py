@@ -341,6 +341,26 @@ class WaveformCapture:
             self._prev_pending = dict(self._pending)
             self._pending.clear()
 
+    def take_pending_as_prev_and_invalidate(self) -> None:
+        """D-629: atomic track-change split - under ONE lock the pending samples move to
+        the prev buffer AND the anchor is dropped. On a manual skip the capture thread
+        could otherwise ingest one more new-track block with the OLD anchor between
+        take_pending_as_prev() and invalidate_anchor() (two separate lock acquisitions);
+        that block would keep an old-track index, leave the prev buffer behind and later be
+        transported as a sample of the NEW track (the ack was reset to -1), so the new
+        song's wave would start at the skipped song's elapsed index. With the anchor gone,
+        block_index_for_read() discards such blocks (defined None state)."""
+        with self._lock:
+            if self._prev_pending:
+                logger.warning(
+                    "dropping unacked prev sample batch (%d blocks) - track changed again before waveform_ack_prev",
+                    len(self._prev_pending),
+                )
+                self._prev_pending.clear()
+            self._prev_pending = dict(self._pending)
+            self._pending.clear()
+            self._anchor = None
+
     def prev_samples(self) -> list[list]:
         """D-545: (block_index, [l, r]) pairs of the prev buffer, sorted by block -
         resent on every beat until the backend answers waveform_ack_prev."""

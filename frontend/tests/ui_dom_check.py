@@ -482,6 +482,15 @@ def main() -> int:
     if _wi.returncode != 0:
         print(_wi.stderr.strip())
         raise SystemExit("waveform_invalidate_unit_check failed")
+    # D-629: recording-active decision (record mode based, status-independent) via plain Node
+    _wl = subprocess.run(
+        ["node", str(Path(__file__).parent / "waveform_live_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_wl.stdout.strip())
+    if _wl.returncode != 0:
+        print(_wl.stderr.strip())
+        raise SystemExit("waveform_live_unit_check failed")
     # D-572: feature-group unit check (majority exactly 50% -> priority, merge gap == shorter
     # length -> no merge, transitive merge, icon >= 24 px / height-3 / centered on y=50)
     _ff = subprocess.run(

@@ -1788,3 +1788,74 @@ def test_d613_capture_thread_restarts_after_stream_end(monkeypatch, caplog):
             cap._thread.join(timeout=2)
     assert len(runs) >= 2, "stream end must trigger an auto-restart, not a dead thread"
     assert any("auto-restarting" in r.getMessage() for r in caplog.records)
+
+
+# --- D-629: atomic prev-split + anchor drop on a track change (manual skip race) ---
+
+
+def test_d629_atomic_prev_split_also_drops_anchor():
+    # D-629: the split and the anchor drop happen under ONE lock - after
+    # take_pending_as_prev_and_invalidate() no block can be ingested with the old anchor
+    # anymore (block_index_for_read returns None while the anchor is gone), so a block of
+    # the NEW track can never keep an old-track index and be transported as its sample
+    cap = WaveformCapture()
+    cap.set_anchor(180000, monotonic_ts=1000.0)  # old track anchor (~block 1799)
+    assert cap.block_index_for_read() is not None  # mapped with the old anchor
+    cap.ingest_block_index([0.1, 0.1], 1800, 2)
+    cap.take_pending_as_prev_and_invalidate()
+    assert cap.prev_samples() == [[1800, [0.1, 0.1]]]  # old tail moved to the prev buffer
+    assert cap.samples_since(-1) == []  # pending empty
+    assert cap.block_index_for_read() is None  # anchor gone -> reads discarded (defined)
+    assert cap.samples_since(-1) == []  # nothing new ingested with a stale anchor
+    # the next beat sets the new anchor and the mapping resumes from the new basis
+    cap.set_anchor(100, monotonic_ts=1100.0)
+    assert cap.block_index_for_read() == 0  # new track starts at block 0
+
+
+async def test_d629_loop_uses_atomic_split_when_capture_provides_it():
+    # D-629: the heartbeat loop prefers take_pending_as_prev_and_invalidate() over the
+    # separate take_pending_as_prev() + invalidate_anchor() pair when the capture offers
+    # the atomic variant (closes the manual-skip race in the loop)
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 180000}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500}
+
+    class AtomicStub(StubCapture):
+        def take_pending_as_prev_and_invalidate(self):
+            self.calls = getattr(self, "calls", []) + ["take_pending_as_prev_and_invalidate"]
+            self.prev = dict(self.pending)
+            self.pending.clear()
+            self.invalidated += 1
+
+    cap = AtomicStub()
+    cap.pending = {1800: [0.9, 0.9]}
+    sends = []
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        return {"ok": True, "waveform_record_requested": {"spotify_track_id": "A", "duration_ms": 200000}}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 3:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    # the change beat used the atomic split exactly once (not the non-atomic pair)
+    assert cap.calls == ["drain_tail", "take_pending_as_prev_and_invalidate"]
+    change_beat = next(s for s in sends if s["playback"] and s["playback"].get("title") == "B")
+    assert change_beat["waveform_samples_prev"] == [[1800, [0.9, 0.9]]]

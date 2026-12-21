@@ -15,6 +15,7 @@ import type { Tonality } from "../lib/tonality";
 import type { PublicStatus } from "../api/types";
 import { normalizeWaveValues, type RawWaveValue, type WavePair } from "../lib/waveformNormalize";
 import { computeBatchEnablement, planWaveformBatches, WAVEFORM_MAX_PARALLEL } from "../lib/waveformBatchQueue";
+import { isRecordingActive } from "../lib/waveformLive";
 
 export { normalizeWaveValues };
 export type { RawWaveValue, WavePair };
@@ -193,10 +194,12 @@ export function cardWaveform(
     const live = isCurrent ? current.waveform_live : undefined;
     // D-572: live feature flags of the current song override the stored flags map while recording
     const liveFlags = isCurrent ? (current.waveform_flags ?? null) : null;
-    // D-522: while a recording of the current song is ACTIVE (status "growing"), the live
-    // override wins even when still empty - a fresh recording of an invalidated song must
-    // not fall back to the stored old wave (the backend drops it at recording start)
-    const recordingActive = isCurrent && (current.waveform_recording_status === "growing" || (live != null && Object.keys(live).length > 0));
+    // D-522/D-629: while a recording of the current song is ACTIVE (record mode reported,
+    // regardless of the row status growing/partial/null), the live override wins even when
+    // still empty - a fresh recording of an invalidated song must not fall back to the
+    // stored old wave (the backend drops it at recording start); with no live blocks yet
+    // and no stored wave the card renders the placeholder (values null + live)
+    const recordingActive = isCurrent && (isRecordingActive(current) || (live != null && Object.keys(live).length > 0));
     if (recordingActive) {
       const keys = Object.keys(live ?? {});
       const flags = liveFlags ?? flagsMap?.[trackId] ?? null;

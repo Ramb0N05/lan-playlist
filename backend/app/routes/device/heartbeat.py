@@ -244,32 +244,35 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                         }
                     delta["feature_flags"] = feature_flags
             if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
-                # D-592: daemon-reported analysis values are only stored with an active
-                # recording session (mode not None); otherwise they are discarded
+                # D-629 (aendert D-592): daemon-reported analysis values are stored whenever
+                # this track needs recording - also WITHOUT an open session (the first beats
+                # of a play, before the session opens), so tonality/BPM are captured from the
+                # very beginning. A complete row (mode None) and a partial_refetch play still
+                # never overwrite the stored values (D-535/D-592)
                 sess = _wf_sessions.get((wf_event_id, wf_track))
-                if sess is not None and sess.get("mode") is not None:
-                    if sess["mode"] == "partial_refetch":
-                        # D-535: a partial_refetch (or gap refetch) play must change NEITHER
-                        # the stored tonality/BPM NOR the published SSE delta - the display
-                        # keeps the stored values; only the blocks delta (samples) goes out
-                        if delta is None:
-                            delta = {
-                                "samples": waveform_samples if isinstance(waveform_samples, list) else [],
-                                "blocks_collected": int(sess["frontier"]),
-                            }
-                    else:
-                        # D-519: store the daemon-reported evaluated values on the recording row
-                        # and publish them with the blocks delta so the frontend updates live
-                        waveform_recording.set_analysis(s, wf_event_id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
+                sess_mode = sess.get("mode") if sess is not None else wf_mode
+                if sess_mode is not None and sess_mode != "partial_refetch":
+                    # D-519: store the daemon-reported evaluated values on the recording row
+                    # and publish them with the blocks delta so the frontend updates live
+                    waveform_recording.set_analysis(s, wf_event_id, wf_track, hb_track_key, hb_track_mode, hb_bpm)
+                    delta = {
+                        "samples": waveform_samples if isinstance(waveform_samples, list) else [],
+                        "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                        "track_key": hb_track_key,
+                        "track_mode": hb_track_mode,
+                        "bpm": hb_bpm,
+                    }
+                elif sess is not None and sess["mode"] == "partial_refetch":
+                    # D-535: a partial_refetch (or gap refetch) play must change NEITHER
+                    # the stored tonality/BPM NOR the published SSE delta - the display
+                    # keeps the stored values; only the blocks delta (samples) goes out
+                    if delta is None:
                         delta = {
                             "samples": waveform_samples if isinstance(waveform_samples, list) else [],
                             "blocks_collected": int(sess["frontier"]),
-                            "track_key": hb_track_key,
-                            "track_mode": hb_track_mode,
-                            "bpm": hb_bpm,
                         }
-                    if delta is not None and isinstance(feature_flags, list) and feature_flags:
-                        delta["feature_flags"] = feature_flags  # D-570: keep the flags in the delta
+                if delta is not None and isinstance(feature_flags, list) and feature_flags:
+                    delta["feature_flags"] = feature_flags  # D-570: keep the flags in the delta
             # D-573: every blocks delta also carries the live energy score recomputed by
             # merge_samples/_apply_metrics (D-549), so the frontend updates waveform_energy
             # during the play without a reload or song change
