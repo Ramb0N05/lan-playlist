@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { engraveBlocks, type PlayheadEngraveState } from "../lib/playheadEngrave";
 import { playheadPercent } from "../lib/playhead";
+import { useSmoothProgress } from "./polling";
 import type { PublicStatus } from "../api/types";
 
 // D-626: laser-engraver animation state for the playhead sites (SongDetailDialog,
@@ -8,7 +9,9 @@ import type { PublicStatus } from "../api/types";
 // monotonically (endBlock never shrinks within a play) and derives the overlay
 // geometry: left = playhead percent, width = (endBlock+1)*100ms - progressMs.
 export function usePlayheadEngrave(current: PublicStatus["current"] | null | undefined): PlayheadEngraveState | null {
-  const progressMs = current?.progress_ms ?? 0;
+  // D-626: same smoothed rAF progress as the playhead itself (usePlayhead), so the
+  // engrave overlay's left edge tracks the rendered line exactly
+  const progressMs = useSmoothProgress(current ?? null);
   const durationMs = current?.duration_ms ?? 0;
   const percent = playheadPercent(progressMs, durationMs);
   const liveKeys = Object.keys(current?.waveform_live ?? {}).map(Number);

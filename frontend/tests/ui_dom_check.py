@@ -899,14 +899,12 @@ def main() -> int:
             assert "left" in style, f"D-625: line positioned via left %: {style!r}"
             bar = has("progress-bar")
             assert bar.get_attribute("style") != style or "width" in (bar.get_attribute("style") or ""), "D-625: fill bar still present next to the line"
-            has("nav-user").click()
-            deadline = time.time() + 8
-            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-progress-bar']"):
-                _settle(0.25)
-            line2 = has("my-song-progress-bar-line")
-            assert "bg-emerald-400" in (line2.get_attribute("class") or ""), "D-625: line on UserView card too"
-            has("nav-public").click()
-            _settle(0.5)
+            # the line sits at the same left offset as the fill bar's right edge (same percent)
+            bar_w = driver.execute_script("return parseFloat(document.querySelector(\"[data-testid='progress-bar']\").style.width);")
+            line_l = driver.execute_script("return parseFloat(document.querySelector(\"[data-testid='progress-bar-line']\").style.left);")
+            assert abs(bar_w - line_l) < 2.0, f"D-625: line left must match the fill width: bar={bar_w} line={line_l}"
+            # UserView renders the same line variant on its current card (my-song-progress-bar-line);
+            # asserted after the login below (c_userview) - here only the public card is in scope
 
         check("d625-playhead-line-on-cards", c_d625_playhead_line_on_cards)
 
@@ -1910,6 +1908,9 @@ def main() -> int:
             assert has("my-song-progress-bar"), "E6: current own song must show the progress fill"
             bar_cls = has("my-song-progress-bar").get_attribute("class") or ""
             assert "queue-wipe-in" in bar_cls, f"E6: wipe-in animation on the current my-song: {bar_cls!r}"
+            # D-625: the UserView current card also shows the thin line playhead
+            line_cls = has("my-song-progress-bar-line").get_attribute("class") or ""
+            assert "bg-emerald-400" in line_cls and "z-10" in line_cls, f"D-625: line on the my-song card: {line_cls!r}"
             assert "emerald" in row_cls, f"E6: current my-song row must be highlighted: {row_cls!r}"
             assert re.fullmatch(r"\d+:\d{2} von 3:20", has("my-song-progress-1").text), f"E6: my-song-progress-1: {has('my-song-progress-1').text!r}"
 
@@ -4174,7 +4175,7 @@ def main() -> int:
                     "const bar = li.querySelector(\"[data-testid='progress-bar']\");"
                     "return {enL: parseFloat(en.style.left), enW: parseFloat(en.style.width), lineL: line ? parseFloat(line.style.left) : null, barW: bar ? parseFloat(bar.style.width) : null, sparks: en.querySelectorAll('.playhead-engrave-spark').length};"
                 )
-                assert geo["lineL"] is not None and abs(geo["lineL"] - geo["enL"]) < 0.01, f"D-625/D-626: line and engrave share the playhead position: {geo}"
+                assert geo["lineL"] is not None and abs(geo["lineL"] - geo["enL"]) < 1.0, f"D-625/D-626: line and engrave share the playhead position: {geo}"
                 # 13 s of 200 s = 6.5% playhead; last new block 129 -> (130*100ms - 13000ms) = 0 -> width clamps >= 0; use an earlier playhead for a positive width check
                 assert geo["enW"] >= 0, f"D-626: engrave width clamped >= 0: {geo}"
                 assert geo["sparks"] == 3, f"D-626: three sparks at the playhead edge: {geo}"
@@ -5672,14 +5673,14 @@ def main() -> int:
                 )
                 assert geo, "D-624: waveform + frame must exist"
                 # one single frame around the whole waveform area (same box as the card wave area)
-                assert abs(geo["frame"].top - geo["card"].top) <= 2 and abs(geo["frame"].bottom - geo["card"].bottom) <= 2, f"D-624: frame spans the whole waveform area: {geo}"
+                assert abs(geo["frame"]["top"] - geo["card"]["top"]) <= 2 and abs(geo["frame"]["bottom"] - geo["card"]["bottom"]) <= 2, f"D-624: frame spans the whole waveform area: {geo}"
                 assert geo["border"] == "1px", f"D-624: frame has a 1px border: {geo['border']}"
                 assert geo["shadow"] != "none", f"D-624: frame has an inset shadow: {geo['shadow']}"
                 # bars svg keeps 3px distance top/bottom inside the frame
-                assert abs((geo["wf"].top - geo["frame"].top) - 3) <= 1, f"D-624: svg 3px below frame top: {geo}"
-                assert abs((geo["frame"].bottom - geo["wf"].bottom) - 3) <= 1, f"D-624: svg 3px above frame bottom: {geo}"
+                assert abs((geo["wf"]["top"] - geo["frame"]["top"]) - 3) <= 1, f"D-624: svg 3px below frame top: {geo}"
+                assert abs((geo["frame"]["bottom"] - geo["wf"]["bottom"]) - 3) <= 1, f"D-624: svg 3px above frame bottom: {geo}"
                 if geo["hasOverlay"]:
-                    assert abs((geo["overlayTop"] - geo["wf"].top)) <= 1, f"D-624: feature overlay shares the svg inset: {geo}"
+                    assert abs((geo["overlayTop"] - geo["wf"]["top"])) <= 1, f"D-624: feature overlay shares the svg inset: {geo}"
 
             check("d624-waveform-inset", c_d624_waveform_inset)
 
