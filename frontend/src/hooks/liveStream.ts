@@ -8,6 +8,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PublicStatus, WaveformEvent } from "../api/types";
+import { trackChangePatch, type TrackChangeEvent } from "../lib/trackChange";
 import { noteMeasuredLatencyMs } from "./polling";
 
 let sseFallback = false;
@@ -89,6 +90,20 @@ export function useStatusStream(enabled: boolean) {
         queryClient.invalidateQueries({ queryKey: ["public-status"] });
         void queryClient.refetchQueries({ queryKey: ["public-status"] });
       }
+    });
+    es.addEventListener("track_change", (ev) => {
+      // D-630: the backend pushes the new song identity directly on a song change -
+      // apply it to the cached status immediately so the playhead switches within one
+      // push (title/artist/track identity from the event), then refetch the full status
+      // for queue/details/duration
+      const d = parse(ev) as TrackChangeEvent;
+      queryClient.setQueryData<PublicStatus>(["public-status"], (old) => {
+        if (!old || !old.current) return old;
+        return { ...old, current: { ...old.current, ...trackChangePatch(d) } };
+      });
+      if (d.observed_at) lastSseObservedAt = d.observed_at;
+      queryClient.invalidateQueries({ queryKey: ["public-status"] });
+      void queryClient.refetchQueries({ queryKey: ["public-status"] });
     });
     es.addEventListener("position", (ev) => {
       const d = parse(ev);

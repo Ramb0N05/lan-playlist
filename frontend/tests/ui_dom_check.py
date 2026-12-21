@@ -491,6 +491,15 @@ def main() -> int:
     if _wl.returncode != 0:
         print(_wl.stderr.strip())
         raise SystemExit("waveform_live_unit_check failed")
+    # D-630: track_change SSE patch (immediate song switch from the event payload) via plain Node
+    _tc = subprocess.run(
+        ["node", str(Path(__file__).parent / "track_change_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_tc.stdout.strip())
+    if _tc.returncode != 0:
+        print(_tc.stderr.strip())
+        raise SystemExit("track_change_unit_check failed")
     # D-572: feature-group unit check (majority exactly 50% -> priority, merge gap == shorter
     # length -> no merge, transitive merge, icon >= 24 px / height-3 / centered on y=50)
     _ff = subprocess.run(

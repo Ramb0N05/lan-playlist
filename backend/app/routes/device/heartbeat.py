@@ -347,6 +347,52 @@ def _immediate_daemon_state(device_id: int) -> dict | None:
     return None
 
 
+def _dispatch_immediate_daemon_state(device_id: int) -> None:
+    """D-630: B3 non-blocking in production - ask the daemon for its current state right
+    away (get_state command, no beat interval) on the main loop as a fire-and-forget
+    background task and merge the fresh report into the device's last_report_json with its
+    own short session, so the NEXT /api/public/status already carries the new song. The
+    heartbeat response and the SSE pushes never wait for it (previously the bounded 2 s
+    wait sat on the request path and delayed the track_change SSE push and the next
+    beats). Tests (no main loop) keep the inline path of _immediate_daemon_state."""
+    import asyncio
+
+    from ...db import get_session_factory
+    from ...scheduler import jobs as jobs_mod
+    from ...services.playback.daemon_client import daemon_action
+
+    loop = jobs_mod.main_loop()
+    session = get_session_factory()()
+
+    async def _bg() -> None:
+        try:
+            result = await daemon_action(session, device_id, "get_state", None)
+            if isinstance(result, dict) and result.get("ok"):
+                state = result.get("state")
+                if isinstance(state, dict) and state.get("title"):
+                    from sqlalchemy import select as _select
+
+                    from ...db import write_txn
+
+                    def _merge(s: Session) -> None:
+                        dev = s.execute(_select(PlaybackDevice).where(PlaybackDevice.id == device_id)).scalar_one_or_none()
+                        if dev is None:
+                            return
+                        try:
+                            prev = json.loads(dev.last_report_json) if dev.last_report_json else {}
+                        except Exception:
+                            prev = {}
+                        dev.last_report_json = json.dumps({**prev, "playback": state}, ensure_ascii=False)
+
+                    write_txn(session, _merge)
+        except Exception:
+            logger.warning("D-630: background immediate get_state failed for device %s", device_id)
+        finally:
+            session.close()
+
+    asyncio.run_coroutine_threadsafe(_bg(), loop)
+
+
 def _dispatch_heartbeat_writes(db: Session, work: dict) -> None:
     """D-567: run the heavy heartbeat writes off the request path with their own short
     session - on the main loop as a background task (the sync DB sections run via
@@ -479,12 +525,20 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     ) != (prev_playback.get("title"), prev_playback.get("artist"), bool(prev_playback.get("playing")))
     # B3: on a song change ask the daemon IMMEDIATELY for its current state (get_state,
     # no beat interval) and merge the fresh report, so the next /api/public/status
-    # already carries the new song instead of waiting for the next beat
+    # already carries the new song instead of waiting for the next beat.
+    # D-630: in production this runs as a fire-and-forget background task - the heartbeat
+    # must not block on it (the track_change SSE push below and the next beats go out
+    # immediately); tests without a main loop keep the inline bounded wait
     if song_changed and device.listener_address:
-        fresh_state = _immediate_daemon_state(device.id)
-        if fresh_state and fresh_state.get("playback"):
-            merged = {**merged, **fresh_state}
-            new_playback = merged.get("playback") or new_playback
+        from ...scheduler import jobs as _jobs_mod
+
+        if _jobs_mod.main_loop_running():
+            _dispatch_immediate_daemon_state(device.id)
+        else:
+            fresh_state = _immediate_daemon_state(device.id)
+            if fresh_state and fresh_state.get("playback"):
+                merged = {**merged, **fresh_state}
+                new_playback = merged.get("playback") or new_playback
     # C1: daemon-primary play counting - the record_play_observation /
     # record_daemon_play_seconds writes move to the background task (D-567)
     hb_event = db.execute(select(Event).where(Event.status == "active")).scalars().first()
@@ -493,6 +547,24 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     hb_song = None
     if hb_event is not None and new_playback.get("title"):
         hb_song = match_daemon_track(db, hb_event.id, new_playback.get("title"), new_playback.get("artist"))
+    if song_changed:
+        # D-630: push the new song identity to the SSE stream immediately (not only with
+        # the next beat's waveform_events) so the frontend switches the playhead within one
+        # push instead of waiting for the next status poll/refetch round trip
+        from ...services import live as _live_hub
+
+        try:
+            _live_hub.publish("track_change", {
+                "title": new_playback.get("title"),
+                "artist": new_playback.get("artist"),
+                "playing": bool(new_playback.get("playing")),
+                "position_ms": new_playback.get("position_ms"),
+                "spotify_track_id": hb_song.spotify_track_id if hb_song is not None else None,
+                "song_id": hb_song.id if hb_song is not None else None,
+                "observed_at": utcnow_iso(),
+            })
+        except Exception:
+            pass  # never let the live stream break the heartbeat
     # D-472/D-612: response-side waveform values - record_request is read from the
     # recording row - in production BEFORE the background merge runs (the response must
     # not wait for it), in tests AFTER the inline merge (same order as the old

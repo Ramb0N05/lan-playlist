@@ -3226,3 +3226,46 @@ def test_d629_analysis_stored_without_open_session(db, event, song, device, monk
     assert row.track_key == 5 and row.track_mode == 1 and abs(row.bpm - 111.0) < 1e-6  # unchanged
     device_routes._wf_sessions.clear()
 
+
+
+def test_d630_song_change_publishes_track_change_sse(db, event, song, device, monkeypatch):
+    # D-630: on a song change the heartbeat pushes a dedicated "track_change" SSE event
+    # (title/artist/playing/position + matched song identity) immediately - the frontend
+    # applies it without waiting for the next poll; no song change -> no event
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    # B3 immediate get_state runs inline in tests - stub the daemon client
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    # second song so the identity match has a track id
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    device.last_report_json = _json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    new_beat = {**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100}
+    device_routes.heartbeat(_beat(new_beat), db=db, x_device_token="tok")
+    db.commit()
+    tc = [d for e, d in events if e == "track_change"]
+    assert len(tc) == 1
+    assert tc[0]["title"] == "Anderer" and tc[0]["artist"] == "Andere"
+    assert tc[0]["playing"] is True and tc[0]["position_ms"] == 100
+    assert tc[0]["spotify_track_id"] == "trk-rec2" and tc[0]["song_id"] is not None
+    # same song again -> no track_change event
+    events.clear()
+    device_routes.heartbeat(_beat({**new_beat, "position_ms": 200}), db=db, x_device_token="tok")
+    assert not [e for e, _d in events if e == "track_change"]
+    device_routes._wf_sessions.clear()
