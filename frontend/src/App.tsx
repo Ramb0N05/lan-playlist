@@ -16,7 +16,7 @@ import { RolesAdmin } from "./pages/admin/RolesAdmin";
 import { PluginsAdmin } from "./pages/admin/PluginsAdmin"; // PLG-ANF-009
 import { Button, Input } from "./components/ui";
 import { Dialog } from "./components/Dialog";
-import { applyTheme } from "./lib/theme";
+import { applyTheme, DEFAULT_THEME } from "./lib/theme";
 import { applyFaviconSet, logoUrl, motifForDayIndex } from "./lib/logos";
 import { NAV_STATUS_POLL_MS } from "./hooks/polling";
 import { useFeatureCatalog } from "./hooks/featureCatalog"; // PLG-ANF-011
@@ -45,8 +45,8 @@ export default function App() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [adminTab, setAdminTab] = useState<string>(() => localStorage.getItem(ADMIN_TAB_KEY) || "events");
-  // PLG-ANF-011 (MOD-F2/F4): merged feature catalog + theme plugin tokens from the backend
-  useFeatureCatalog();
+  // PLG-ANF-011 (MOD-F2/F4): merged feature catalog + theme plugins from the backend
+  const featureCatalog = useFeatureCatalog();
   // PLG-ANF-011 (MOD-F1): plugin admin tabs whose JS bundle loads as a static asset
   const [pluginComponents, setPluginComponents] = useState<Record<string, any>>({});
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -59,10 +59,11 @@ export default function App() {
     localStorage.setItem(VIEW_KEY, view);
   }, [view]);
 
-  // D-452: apply the per-user theme as a class on <html>; without login it stays dark
+  // D-452 + D-622: apply the per-user theme plugin (tokens on :root, data-theme on
+  // <html>, optional overrides.css); without login the :root fallback (dark) applies
   useEffect(() => {
-    applyTheme(me.data?.theme ?? "dark");
-  }, [me.data?.theme]);
+    applyTheme(me.data?.theme ?? DEFAULT_THEME, featureCatalog.data?.themes ?? []);
+  }, [me.data?.theme, featureCatalog.data?.themes]);
 
   const login = useMutation({
     mutationFn: (body: { username: string; password: string }) => api.post<Me>("/api/auth/login", body),

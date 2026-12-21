@@ -2,14 +2,14 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* D-452: theme tokens - the three themes are classes on <html>; dark keeps the
-   previous hardcoded neutral values, black uses real black tones, light uses light
-   surfaces with sufficient contrast */
+/* D-452 + D-622/THEME-1: theme tokens - the active theme is a theme plugin whose
+   tokens (theme/tokens.json via GET /api/features) are set on :root at runtime.
+   The :root block below stays as the fallback when no theme plugin is active
+   (unknown/disabled theme id): the previous dark values (NFR-008 dark default). */
 :root {
   color-scheme: dark;
-}
-
-html.dark {
+  background-color: var(--bg-page);
+  color: var(--text);
   --bg-page: #0b0f19;
   --bg-card: #171717; /* neutral-900 */
   --bg-input: #0a0a0a; /* neutral-950 */
@@ -24,90 +24,6 @@ html.dark {
   --chart-tick: #a3a3a3;
   --chart-axis: #404040;
   --bg-row-alt: rgb(255 255 255 / 0.04); /* D-467: alternating table row background */
-  background-color: var(--bg-page);
-  color: var(--text);
-}
-
-html.black {
-  --bg-page: #000000;
-  --bg-card: #050505;
-  --bg-input: #000000;
-  --bg-ghost: #0a0a0a;
-  --bg-ghost-hover: #1a1a1a;
-  --border: #1a1a1a;
-  --border-strong: #262626;
-  --text: #e5e5e5;
-  --text-strong: #fafafa;
-  --text-muted: #8a8a8a;
-  --text-faint: #5c5c5c;
-  --chart-tick: #8a8a8a;
-  --chart-axis: #262626;
-  --bg-row-alt: rgb(255 255 255 / 0.05); /* D-467: alternating table row background */
-  background-color: var(--bg-page);
-  color: var(--text);
-}
-
-html.light {
-  color-scheme: light;
-  --bg-page: #f5f5f4; /* stone-100 */
-  --bg-card: #ffffff;
-  --bg-input: #fafaf9; /* stone-50 */
-  --bg-ghost: #e7e5e4; /* stone-200 */
-  --bg-ghost-hover: #d6d3d1; /* stone-300 */
-  --border: #d6d3d1; /* stone-300 */
-  --border-strong: #a8a29e; /* stone-400 */
-  --text: #1c1917; /* stone-900 */
-  --text-strong: #0c0a09; /* stone-950 */
-  --text-muted: #57534e; /* stone-600 */
-  --text-faint: #78716c; /* stone-500 */
-  --chart-tick: #57534e;
-  --chart-axis: #a8a29e;
-  --bg-row-alt: rgb(0 0 0 / 0.045); /* D-467: alternating table row background */
-  background-color: var(--bg-page);
-  color: var(--text);
-}
-
-/* D-463: in the light design every cover image gets a subtle, symmetric shadow
-   (no offset, even on all sides, low opacity); dark and black stay unchanged */
-html.light .cover-img {
-  box-shadow: 0 0 8px 2px rgb(0 0 0 / 0.18);
-}
-
-/* B7: fixed dark background utilities keep their dark fill in the light theme - force a
-   light text color on them so badges/buttons stay readable (dark text on dark bg) */
-html.light .bg-indigo-800 {
-  color: #c7d2fe; /* indigo-200 */
-}
-html.light .bg-red-900,
-html.light .bg-red-900\/60,
-html.light .bg-red-800,
-html.light .bg-red-700,
-html.light .bg-red-600 {
-  color: #fecaca; /* red-200 */
-}
-html.light .bg-teal-900,
-html.light .bg-teal-900\/60 {
-  color: #99f6e4; /* teal-200 */
-}
-html.light .bg-emerald-800,
-html.light .bg-emerald-800\/40 {
-  color: #a7f3d0; /* emerald-200 */
-}
-html.light .bg-emerald-600,
-html.light .bg-emerald-500,
-html.light .bg-emerald-400 {
-  color: #ecfdf5; /* emerald-50 */
-}
-html.light .bg-amber-800 {
-  color: #fde68a; /* amber-200 */
-}
-html.light .bg-neutral-700,
-html.light .bg-neutral-800,
-html.light .bg-neutral-800\/80,
-html.light .bg-neutral-900,
-html.light .bg-neutral-900\/60,
-html.light .bg-neutral-950 {
-  color: #f5f5f4; /* neutral-100 */
 }
 
 /* D-464: from md the plays chart's plot area is exactly 15% wider than the

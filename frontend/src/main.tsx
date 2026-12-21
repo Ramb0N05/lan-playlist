@@ -4,8 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
 import "./index.css";
 
-// NFR-008: dark mode is the default (html class="dark" in index.html)
-document.documentElement.classList.add("dark");
+// NFR-008: dark is the default theme - the :root fallback tokens in index.css are
+// the dark values; the active theme plugin is applied by App via data-theme on <html>
+// (D-452 + D-622)
 
 const queryClient = new QueryClient();
 

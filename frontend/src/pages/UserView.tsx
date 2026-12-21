@@ -13,7 +13,8 @@ import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attrib
 import { cardCoverage } from "../lib/coverage";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
-import { THEMES, THEME_LABELS, applyTheme, type Theme } from "../lib/theme";
+import { applyTheme, DEFAULT_THEME, type ThemePlugin } from "../lib/theme";
+import { useFeatureCatalog } from "../hooks/featureCatalog";
 import { QueueSongCard, useQueueWipe, type QueueSongItem } from "../components/QueueSongCard";
 import { SongDetailDialog, type SongDetail } from "../components/SongDetailDialog";
 import { Button, Card, IconBtn, Input, formatDuration, formatSec } from "../components/ui";
@@ -153,10 +154,13 @@ export function UserView() {
     onError: (e: any) => setMessage(e.message),
   });
 
-  // D-452: per-user theme - switch applies immediately (no reload), then persists via PUT
-  const [theme, setTheme] = useState<Theme>("dark");
+  // D-452 + D-622: per-user theme as a theme plugin id - switch applies immediately
+  // (no reload), then persists via PUT; the buttons come from the enabled theme plugins
+  const featureCatalog = useFeatureCatalog();
+  const catalogThemes: ThemePlugin[] = featureCatalog.data?.themes ?? [];
+  const [theme, setTheme] = useState<string>(DEFAULT_THEME);
   useEffect(() => {
-    if (me.data?.theme) setTheme(me.data.theme as Theme);
+    if (me.data?.theme) setTheme(me.data.theme);
   }, [me.data?.theme]);
   const setThemeMutation = useMutation({
     mutationFn: (t: string) => api.put("/api/me/theme", { theme: t }),
@@ -196,9 +200,9 @@ export function UserView() {
     return m;
   }, [overview.data?.songs, removeSong]);
   const openDetailCb = useCallback((item: QueueSongItem) => openDetail(item as NonNullable<MeOverview["songs"]>[number]), []);
-  const selectTheme = (t: Theme) => {
+  const selectTheme = (t: string) => {
     setTheme(t);
-    applyTheme(t); // immediate effect without reload
+    applyTheme(t, catalogThemes); // immediate effect without reload
     setThemeMutation.mutate(t);
   };
 
@@ -395,11 +399,12 @@ export function UserView() {
 
       <Card>
         <h2 className="mb-2 text-lg font-semibold">Design</h2>
-        {/* D-452: three theme buttons, the active theme highlighted; switch is immediate */}
+        {/* D-452 + D-622: one button per enabled theme plugin, the active theme
+            highlighted; switch is immediate */}
         <div className="flex flex-wrap gap-2" data-testid="design-box">
-          {THEMES.map((t) => (
-            <Button key={t} variant={theme === t ? "primary" : "ghost"} onClick={() => selectTheme(t)} testId={`theme-${t}`}>
-              {THEME_LABELS[t]}
+          {catalogThemes.map((t) => (
+            <Button key={t.plugin} variant={theme === t.plugin ? "primary" : "ghost"} onClick={() => selectTheme(t.plugin)} testId={`theme-${t.plugin}`}>
+              {t.name ?? t.plugin}
             </Button>
           ))}
         </div>

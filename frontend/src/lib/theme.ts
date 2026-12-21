@@ -1,29 +1,21 @@
-// D-452: per-user theme (light|dark|black, default dark). The theme lives as a class
-// on the <html> element; the color tokens are defined in index.css.
-export const THEMES = ["light", "dark", "black"] as const;
-export type Theme = (typeof THEMES)[number];
+// D-452 + D-622: per-user theme as a builtin theme plugin (theme-light|theme-dark|
+// theme-black, default theme-dark). The active theme plugin contributes its CSS
+// custom properties (theme/tokens.json via GET /api/features) on :root and its
+// optional theme/overrides.css as a <link> (served via /plugins-static, THEME-3).
+// The :root fallback tokens in index.css stay as the fallback for unknown or
+// disabled theme ids (THEME-1); the theme is marked via data-theme on <html>.
 
-export const THEME_LABELS: Record<Theme, string> = {
-  light: "Hell",
-  dark: "Dunkel",
-  black: "Schwarz",
-};
-
-export function normalizeTheme(value: string | null | undefined): Theme {
-  return (THEMES as readonly string[]).includes(value ?? "") ? (value as Theme) : "dark";
+export interface ThemePlugin {
+  plugin: string;
+  name: string | null;
+  tokens?: Record<string, string>;
+  css?: string;
 }
 
-export function applyTheme(theme: string) {
-  const t = normalizeTheme(theme);
-  const el = document.documentElement;
-  el.classList.remove("light", "dark", "black");
-  el.classList.add(t);
-}
+export const DEFAULT_THEME = "theme-dark";
 
-// PLG-ANF-011 (MOD-F4): theme plugins contribute CSS custom properties on :root
-// (tokens from theme/tokens.json, served via GET /api/features). The per-user theme
-// class above stays in charge of light/dark/black.
 let pluginTokenKeys: string[] = [];
+let overridesLink: HTMLLinkElement | null = null;
 
 export function applyPluginThemeTokens(tokens: Record<string, string> | null): void {
   const el = document.documentElement;
@@ -34,5 +26,36 @@ export function applyPluginThemeTokens(tokens: Record<string, string> | null): v
       el.style.setProperty(k, v);
       pluginTokenKeys.push(k);
     }
+  }
+}
+
+function setOverridesCss(cssPath: string | null, pluginId: string): void {
+  if (overridesLink) {
+    overridesLink.remove();
+    overridesLink = null;
+  }
+  if (!cssPath) return;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = `/plugins-static/${pluginId}/${cssPath}`;
+  link.dataset.themeOverrides = pluginId;
+  document.head.appendChild(link);
+  overridesLink = link;
+}
+
+// Apply a theme plugin by id: tokens on :root, data-theme on <html>, optional
+// overrides.css <link>. Unknown/disabled id -> fallback :root tokens (THEME-1),
+// data-theme removed, no overrides.
+export function applyTheme(pluginId: string, themes: ThemePlugin[]): void {
+  const el = document.documentElement;
+  const active = themes.find((t) => t.plugin === pluginId);
+  if (active) {
+    applyPluginThemeTokens(active.tokens ?? null);
+    el.dataset.theme = active.plugin;
+    setOverridesCss(active.css ?? null, active.plugin);
+  } else {
+    applyPluginThemeTokens(null);
+    delete el.dataset.theme;
+    setOverridesCss(null, pluginId);
   }
 }

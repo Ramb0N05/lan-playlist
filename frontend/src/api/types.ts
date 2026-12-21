@@ -106,7 +106,7 @@ export interface Me {
   display_name?: string;
   role: string;
   role_display_name?: string;
-  theme?: string; // D-452: light|dark|black, default dark
+  theme?: string; // D-452 + D-622: theme plugin id (theme-light|theme-dark|theme-black), default theme-dark
   features_visible?: boolean; // D-603: feature-group icons on queue/my-songs cards, default true
   permissions: Record<string, boolean>; // T2: effective permission matrix from the backend
 }
@@ -236,7 +236,9 @@ export interface FeatureCatalogEntry {
 
 export interface FeaturesResponse {
   features: FeatureCatalogEntry[];
-  themes: { plugin: string; name: string | null; tokens?: Record<string, string> }[];
+  // D-622: theme plugins; css = relative path of overrides.css inside the package,
+  // served via /plugins-static/{plugin}/...
+  themes: { plugin: string; name: string | null; tokens?: Record<string, string>; css?: string }[];
 }
 
 export interface PluginTabDescriptor {
