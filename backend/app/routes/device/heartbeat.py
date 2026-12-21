@@ -234,7 +234,9 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     # deletes confirmed samples (full_revalidation previously held everything
                     # in the session only: no merge, no ack, no delta until play end)
                     waveform_recording.merge_samples(s, wf_event_id, wf_track, wf_duration, waveform_samples)
-                    delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"])}
+                    # D-636: the delta carries the track identity - the frontend must never
+                    # merge blocks of the previous song into the new current song's live wave
+                    delta = {"samples": waveform_samples, "blocks_collected": int(sess["frontier"]), "spotify_track_id": wf_track}
             if isinstance(feature_flags, list) and feature_flags:
                 # D-570/D-592: live per-block feature flags - only with an active recording
                 # session (D-591 sends flags whenever playing; unrequested ones are discarded
@@ -254,6 +256,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                         delta = {
                             "samples": waveform_samples if isinstance(waveform_samples, list) else [],
                             "blocks_collected": int(sess["frontier"]),
+                            "spotify_track_id": wf_track,  # D-636: track identity of the delta
                         }
                     delta["feature_flags"] = feature_flags
             if hb_track_key is not None or hb_track_mode is not None or hb_bpm is not None:
@@ -271,6 +274,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     delta = {
                         "samples": waveform_samples if isinstance(waveform_samples, list) else [],
                         "blocks_collected": int(sess["frontier"]) if sess is not None else 0,
+                        "spotify_track_id": wf_track,  # D-636: track identity of the delta
                         "track_key": hb_track_key,
                         "track_mode": hb_track_mode,
                         "bpm": hb_bpm,
@@ -283,6 +287,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                         delta = {
                             "samples": waveform_samples if isinstance(waveform_samples, list) else [],
                             "blocks_collected": int(sess["frontier"]),
+                            "spotify_track_id": wf_track,  # D-636: track identity of the delta
                         }
                 if delta is not None and isinstance(feature_flags, list) and feature_flags:
                     delta["feature_flags"] = feature_flags  # D-570: keep the flags in the delta
@@ -558,6 +563,19 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         # below so that wait can never delay it
         from ...services import live as _live_hub
 
+        # D-636: the event also carries the NEW song's record mode / row status (same
+        # session-else-row logic as /api/public/status), so the frontend can mark the new
+        # song as recording immediately - without waiting for the next status poll - and a
+        # stale poll answer can never re-import the OLD song's mode/live blocks over it
+        wf_mode_now = None
+        wf_status_now = None
+        if get_settings().waveform_source == "daemon" and hb_event is not None and hb_song is not None:
+            from ...services import waveform_recording as _wr
+
+            _sess = _wf_sessions.get((hb_event.id, hb_song.spotify_track_id))
+            _row = _wr.get_recording(db, hb_event.id, hb_song.spotify_track_id)
+            wf_mode_now = _sess["mode"] if _sess is not None else _wr.recording_mode(_row)
+            wf_status_now = _row.status if _row is not None else None
         try:
             _live_hub.publish("track_change", {
                 "title": new_playback.get("title"),
@@ -567,6 +585,8 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
                 "spotify_track_id": hb_song.spotify_track_id if hb_song is not None else None,
                 "song_id": hb_song.id if hb_song is not None else None,
                 "observed_at": utcnow_iso(),
+                "waveform_record_mode": wf_mode_now,  # D-636: record mode of the NEW song (None outside daemon mode)
+                "waveform_recording_status": wf_status_now,  # D-636: row status of the NEW song
             })
         except Exception:
             pass  # never let the live stream break the heartbeat
