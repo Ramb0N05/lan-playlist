@@ -39,7 +39,7 @@ All runtime configuration happens through environment variables: copy `.env.exam
 - `DATABASE_URL` - defaults to a SQLite file inside the container volume
 - `APP_HOST` / `APP_PORT` - listen address, default `0.0.0.0:8000`
 
-Optional variables (session lifetime and idle timeout, login rate limiting, Spotify rate-limit guards, waveform source and ack mode, play-confirmation threshold) are documented as comments at the end of `.env.example` and all have built-in defaults. The daemon has its own TOML config file with `DAEMON_*` environment variables as fallback.
+Optional variables (session lifetime and idle timeout, login rate limiting, Spotify rate-limit guards, waveform source and ack mode, play-confirmation threshold) are documented as comments at the end of `.env.example` and all have built-in defaults. The daemon on the playback PC has its own TOML config file and reads no environment variables - see the daemon section below.
 
 ## Prerequisites
 
@@ -102,16 +102,17 @@ Linux (systemd):
 #    restart_on_exit = true
 #    listener_port = 9753
 #    heartbeat_interval_sec = 1  # float, allowed range 0.5..30 (default 1)
+#    (all other keys are optional and commented in the generated template)
 # then start the service:
 #    sudo systemctl enable --now lan-playlist-daemon
 # Uninstall: ./daemon/install.sh uninstall
 ```
 
-The daemon reads its config as TOML (path from the `DAEMON_CONFIG` environment variable, `./lan-playlist-daemon.toml`, or `~/.config/lan-playlist-daemon/config.toml`); `DAEMON_*` environment variables still work as a fallback. It sends a heartbeat (default every 1 s) to `POST /api/device/heartbeat` and listens for commands on the listener port (default 9753), both authenticated with the device token. On Linux the loopback waveform capture needs `pulseaudio-utils` (PulseAudio) or `pipewire-pulse` (PipeWire); on Windows it uses WASAPI loopback.
+The daemon reads its configuration exclusively from a TOML file - no environment variables. Fixed search order (first existing file wins): `./lan-playlist-daemon.toml` (working directory), `/etc/lan-playlist-daemon/config.toml`, `~/.config/lan-playlist-daemon/config.toml`. All keys with their defaults: `app_url` and `device_token` (required), `spotify_executable_path`, `restart_on_exit` (default true), `listener_port` (default 9753), `heartbeat_interval_sec` (float, 0.5..30, default 1), `waveform_latency_compensation_ms` (0..5000, default 0), `alsa_ring_buffer_latency_factor` (0.05..1.0, default: measured once, else 0.5), `waveform_latency_mode` (`click`|`passive`|`lazy`|`hybrid`|`active`, default `active`), `waveform_auto_latency` (bool, default true), `plugins_dir`, `plugins_enabled` (default true), `allow_unsigned` (default: false when `signing_pubkey` is set, otherwise true), `signing_pubkey`. It sends a heartbeat (default every 1 s) to `POST /api/device/heartbeat` and listens for commands on the listener port (default 9753), both authenticated with the device token. On Linux the loopback waveform capture needs `pulseaudio-utils` (PulseAudio) or `pipewire-pulse` (PipeWire); on Windows it uses WASAPI loopback.
 
 The daemon supervises the Spotify desktop client (starts and restarts it in the active graphical session, opens the playlist) and exposes OS-level controls to the backend over its listener port: `play`, `pause`, `volume` (Spotify app volume), `device_volume` (output device volume), `open_playlist`, `client_start`, `client_restart`, `list_devices`, `set_device`. Commands are authenticated with the `X-Device-Token` header. Its logs travel to the admin UI via the heartbeat, so the daemon log tab in the admin UI shows them without any extra setup.
 
-Windows: build the onefile executable with PyInstaller (`pyinstaller daemon/daemon.spec` in `daemon/`), then run `lan-playlist-daemon.exe` with the same environment variables (or a `.env` file).
+Windows: build the onefile executable with PyInstaller (`pyinstaller daemon/daemon.spec` in `daemon/`), then run `lan-playlist-daemon.exe` with a TOML config at one of the fixed search paths above (on Windows the working-directory file `lan-playlist-daemon.toml` is the natural choice).
 
 ## Waveform sources
 

@@ -1,6 +1,9 @@
 # systemd unit template for the LAN-playlist daemon on Linux playback PCs (ANF-100).
-# install.sh rewrites ExecStart/User/DAEMON_CONFIG for the local machine - do not
-# install this template unchanged. Manual alternative:
+# install.sh rewrites ExecStart/User for the local machine - do not
+# install this template unchanged. The daemon reads its TOML config from fixed
+# search paths (./lan-playlist-daemon.toml, /etc/lan-playlist-daemon/config.toml,
+# ~/.config/lan-playlist-daemon/config.toml) - no EnvironmentFile/DAEMON_* needed.
+# Manual alternative:
 #   sudo cp lan-playlist-daemon.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now lan-playlist-daemon
 [Unit]
@@ -9,8 +12,6 @@ After=network.target sound.target
 
 [Service]
 Type=simple
-# install.sh replaces this with: Environment=DAEMON_CONFIG=<path to config.toml>
-EnvironmentFile=/etc/lan-playlist-daemon.env
 ExecStart=/usr/local/bin/lan-playlist-daemon
 Restart=always
 RestartSec=5

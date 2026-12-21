@@ -190,14 +190,25 @@ install() {
   if [ ! -f "$CONFIG_FILE" ]; then
     mkdir -p "$(dirname "$CONFIG_FILE")" 2>/dev/null || sudo mkdir -p "$(dirname "$CONFIG_FILE")"
     cat > "$CONFIG_FILE.tmp" <<'TOML'
-# lan-playlist daemon configuration (TOML)
-app_url = "http://192.168.1.10:8000"   # LAN address of the app server
-device_token = "CHANGE_ME"            # from AdminUI -> Monitoring -> Device-Tokens
+# lan-playlist daemon configuration (TOML) - the daemon reads NO environment
+# variables; this file is the only configuration source. Search order:
+#   ./lan-playlist-daemon.toml, /etc/lan-playlist-daemon/config.toml,
+#   ~/.config/lan-playlist-daemon/config.toml (first existing file wins)
+app_url = "http://192.168.1.10:8000"   # LAN address of the app server (required)
+device_token = "CHANGE_ME"            # from AdminUI -> Monitoring -> Device-Tokens (required)
 spotify_executable_path = "/usr/bin/spotify"
 restart_on_exit = true
 listener_port = 9753
 # heartbeat interval in seconds, float, allowed range 0.5..30 (default 1)
 heartbeat_interval_sec = 1
+# waveform_latency_compensation_ms = 0        # surcharge on the estimated sink latency, 0..5000
+# alsa_ring_buffer_latency_factor = 0.5       # Linux ring-buffer damping, 0.05..1.0 (default: measured, else 0.5)
+# waveform_latency_mode = "active"            # click|passive|lazy|hybrid|active
+# waveform_auto_latency = true                # apply the measured loopback latency automatically
+# plugins_dir = "~/.config/lan-playlist-daemon/plugins"
+# plugins_enabled = true
+# allow_unsigned = true                       # default: false when signing_pubkey is set
+# signing_pubkey = ""                         # optional ed25519 public key (hex)
 TOML
     if mv "$CONFIG_FILE.tmp" "$CONFIG_FILE" 2>/dev/null; then
       echo "[install] config template written to $CONFIG_FILE - EDIT IT (app_url, device_token)"
@@ -209,18 +220,18 @@ TOML
     echo "[install] config already exists: $CONFIG_FILE"
   fi
 
-  # systemd unit: ExecStart/User/DAEMON_CONFIG injected into [Service]
+  # systemd unit: ExecStart/User injected into [Service]; the daemon reads its TOML
+  # config from the fixed search paths, so no DAEMON_CONFIG environment is set
   UNIT_TMP="$(mktemp)"
   sed -e "s|^ExecStart=.*|ExecStart=$ENTRY|" \
       -e "s|^User=.*|User=$DESKTOP_USER|" \
-      -e "s|^EnvironmentFile=.*|Environment=DAEMON_CONFIG=$CONFIG_FILE|" \
       -e "s|^RestartSec=.*|RestartSec=5\nEnvironment=XDG_RUNTIME_DIR=/run/user/$DESKTOP_UID\nEnvironment=PULSE_SERVER=unix:/run/user/$DESKTOP_UID/pulse/native\nEnvironment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$DESKTOP_UID/bus\nEnvironment=DISPLAY=:0\nEnvironment=WAYLAND_DISPLAY=wayland-0|" \
       "$UNIT_SRC" > "$UNIT_TMP"
 
   if [ "$(id -u)" = "0" ] || sudo -n true 2>/dev/null; then
     sudo cp "$UNIT_TMP" "$UNIT_DST"
     sudo systemctl daemon-reload
-    echo "[install] systemd unit written to $UNIT_DST + daemon-reload done (User=$DESKTOP_USER, DAEMON_CONFIG=$CONFIG_FILE)"
+    echo "[install] systemd unit written to $UNIT_DST + daemon-reload done (User=$DESKTOP_USER, config: $CONFIG_FILE)"
   else
     cp "$UNIT_TMP" "$HOME/lan-playlist-daemon.service"
     echo "[install] not root: unit written to $HOME/lan-playlist-daemon.service"
