@@ -470,7 +470,12 @@ def test_plg_anf_013_builtin_plugins_listed(builtin_client):
         "feature-detector-reverse-bass",
         "feature-detector-metal-wall",
         "feature-detector-microwave",
+        "theme-light",  # D-622: builtin theme plugins
+        "theme-dark",
+        "theme-black",
     }
+    assert plugins["theme-light"]["kind"] == "theme"
+    assert plugins["theme-light"]["targets"] == ["frontend"]  # THEME-4
     mw = plugins["feature-detector-microwave"]
     assert mw["enabled"] is True
     assert mw["ui"]["flag"] == "microwave" and mw["ui"]["color"] == "#2dd4bf"
@@ -588,6 +593,32 @@ def test_plg_anf_013_features_endpoint_lists_builtin_ui(builtin_client):
     client.put("/api/admin/plugins/feature-detector-microwave", json={"enabled": False})
     flags2 = {f["flag"] for f in client.get("/api/features").json()["features"]}
     assert "microwave" not in flags2
+
+
+def test_d622_theme_plugins_in_features_and_plugins_static(builtin_client):
+    """D-622/THEME-3: enabled theme plugins appear in GET /api/features with tokens and
+    the overrides.css path; GET /plugins-static also serves builtin plugin files."""
+    client, _ = builtin_client
+    r = client.get("/api/features")
+    assert r.status_code == 200
+    themes = {t["plugin"]: t for t in r.json()["themes"]}
+    assert set(themes) >= {"theme-light", "theme-dark", "theme-black"}
+    assert themes["theme-light"]["name"] == "Hell"
+    assert themes["theme-light"]["tokens"]["--bg-page"] == "#f5f5f4"
+    assert themes["theme-light"]["tokens"]["color-scheme"] == "light"
+    assert themes["theme-light"]["css"] == "theme/overrides.css"
+    assert themes["theme-dark"]["tokens"]["--bg-page"] == "#0b0f19"
+    assert "css" not in themes["theme-dark"]  # no overrides.css in the dark plugin
+    # builtin plugin files are served via /plugins-static (THEME-3)
+    r = client.get("/plugins-static/theme-light/theme/overrides.css")
+    assert r.status_code == 200 and "html[data-theme=\"theme-light\"]" in r.text
+    r = client.get("/plugins-static/theme-light/theme/tokens.json")
+    assert r.status_code == 200 and '"--bg-page"' in r.text
+    # path traversal still rejected (encoded dots survive client-side normalization)
+    r = client.get("/plugins-static/theme-light/%2e%2e/theme-dark/plugin.toml")
+    assert r.status_code == 404
+    # unknown plugin -> 404
+    assert client.get("/plugins-static/nope/x.css").status_code == 404
 
 
 def test_plg_anf_013_features_ui_config_overrides(builtin_client):

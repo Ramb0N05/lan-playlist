@@ -658,26 +658,77 @@ def test_audit_override_filter_and_is_override_flag(client, api_db, seeded):
     assert e1.id in {e["id"] for e in r.json()["entries"]}
 
 
-# --- D-452: per-user theme ---
+# --- D-452 + D-622: per-user theme as an enabled theme plugin id ---
+
+REPO_BUILTIN_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "plugins", "builtin"))
 
 
-def test_theme_endpoint_validation_and_me(client, seeded):
+@pytest.fixture()
+def builtin_themes(monkeypatch):
+    """D-622: point the plugin storage at the repo's builtin plugins (theme-*)."""
+    from app.config import get_settings
+    from app.plugins import admin_routes
+
+    monkeypatch.setenv("PLUGINS_BUILTIN_DIR", REPO_BUILTIN_DIR)
+    get_settings.cache_clear()
+    admin_routes.reset_loader()
+    yield
+    get_settings.cache_clear()
+    admin_routes.reset_loader()
+
+
+def test_theme_endpoint_validation_and_me(client, seeded, builtin_themes):
     _login(client, "bob", "bob-password-123")
-    # default is dark
-    assert client.get("/api/auth/me").json()["theme"] == "dark"
-    r = client.put("/api/me/theme", json={"theme": "light"})
-    assert r.status_code == 200 and r.json()["theme"] == "light"
-    assert client.get("/api/auth/me").json()["theme"] == "light"
-    r = client.put("/api/me/theme", json={"theme": "black"})
-    assert r.status_code == 200 and client.get("/api/auth/me").json()["theme"] == "black"
+    # default is the theme-dark plugin
+    assert client.get("/api/auth/me").json()["theme"] == "theme-dark"
+    r = client.put("/api/me/theme", json={"theme": "theme-light"})
+    assert r.status_code == 200 and r.json()["theme"] == "theme-light"
+    assert client.get("/api/auth/me").json()["theme"] == "theme-light"
+    r = client.put("/api/me/theme", json={"theme": "theme-black"})
+    assert r.status_code == 200 and client.get("/api/auth/me").json()["theme"] == "theme-black"
     # invalid values are a 422 and leave the stored theme unchanged
     r = client.put("/api/me/theme", json={"theme": "blue"})
     assert r.status_code == 422
-    assert client.get("/api/auth/me").json()["theme"] == "black"
+    # legacy names are rejected now (migration moved them to plugin ids)
+    r = client.put("/api/me/theme", json={"theme": "light"})
+    assert r.status_code == 422
+    assert client.get("/api/auth/me").json()["theme"] == "theme-black"
+
+
+def test_theme_fallback_without_builtin_dir(client, seeded):
+    """D-622: without the builtin plugins only the theme-dark fallback is valid."""
+    _login(client, "bob", "bob-password-123")
+    r = client.put("/api/me/theme", json={"theme": "theme-dark"})
+    assert r.status_code == 200
+    assert client.put("/api/me/theme", json={"theme": "theme-light"}).status_code == 422
 
 
 def test_theme_requires_login(client, seeded):
-    assert client.put("/api/me/theme", json={"theme": "dark"}).status_code == 401
+    assert client.put("/api/me/theme", json={"theme": "theme-dark"}).status_code == 401
+
+
+def test_d622_theme_migration_legacy_names(api_db):
+    """D-622/THEME-2: legacy users.theme values light|dark|black become theme-*."""
+    from app.db import _migrate
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with engine.connect() as conn:
+        conn.execute(text(
+            "INSERT INTO users (username, role, password_hash, login_disabled, display_name, theme, features_visible, created_at) "
+            "VALUES ('a', 'user', 'x', 0, NULL, 'light', 1, 'now'), ('b', 'user', 'x', 0, NULL, 'dark', 1, 'now'), "
+            "('c', 'user', 'x', 0, NULL, 'black', 1, 'now'), ('d', 'user', 'x', 0, NULL, 'theme-dark', 1, 'now')"
+        ))
+        conn.commit()
+    _migrate(engine)
+    with engine.connect() as conn:
+        rows = dict(conn.execute(text("SELECT username, theme FROM users")).all())
+    assert rows == {"a": "theme-light", "b": "theme-dark", "c": "theme-black", "d": "theme-dark"}
+    _migrate(engine)  # idempotent
+    with engine.connect() as conn:
+        rows = dict(conn.execute(text("SELECT username, theme FROM users")).all())
+    assert rows["a"] == "theme-light"
 
 
 # --- D-603: per-user feature-icon visibility (persisted like the theme) ---

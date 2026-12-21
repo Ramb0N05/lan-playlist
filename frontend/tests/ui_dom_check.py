@@ -524,8 +524,8 @@ def main() -> int:
     if _sp.returncode != 0:
         print(_sp.stderr.strip())
         raise SystemExit("status_poll_unit_check failed")
-    # B7: light-theme contrast guard - every dark bg utility class in src must have a
-    # matching html.light text-color rule in index.css
+    # B7 + D-622: light-theme contrast guard - every dark bg utility class in src must have
+    # a matching html[data-theme="theme-light"] text-color rule in the theme-light plugin
     _lt = subprocess.run(
         ["node", str(Path(__file__).parent / "light_theme_unit_check.mjs")],
         capture_output=True, text=True,
@@ -534,6 +534,15 @@ def main() -> int:
     if _lt.returncode != 0:
         print(_lt.stderr.strip())
         raise SystemExit("light_theme_unit_check failed")
+    # D-622: plugin theme application (tokens, data-theme, overrides.css link, fallback)
+    _th = subprocess.run(
+        ["node", str(Path(__file__).parent / "theme_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_th.stdout.strip())
+    if _th.returncode != 0:
+        print(_th.stderr.strip())
+        raise SystemExit("theme_unit_check failed")
     # volume schedule helpers unit check (interpolatePercent incl. wrap-around, snapMinute,
     # validatePoints, x/y mapping) via plain Node
     _vs = subprocess.run(
@@ -862,7 +871,11 @@ def main() -> int:
         check("nav-version-stacked", c_nav_version_stacked)
 
         def c_dark_default():
-            assert "dark" in driver.execute_script("return document.documentElement.className")
+            # D-622: dark is the default - :root fallback tokens are the dark values
+            # (NFR-008); once the catalog loads, data-theme="theme-dark" is set
+            bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
+            theme = driver.execute_script("return document.documentElement.dataset.theme || '';")
+            assert bg == "rgb(11, 15, 25)" and theme in ("", "theme-dark"), f"dark-default: bg={bg!r} data-theme={theme!r}"
 
         check("dark-default", c_dark_default)
 
@@ -1886,8 +1899,9 @@ def main() -> int:
 
         check("user-view-gap-2", c_userview_gap2)
 
-        # --- D-452: per-user theme - design card switches the html class + background at
-        #     once, persists via PUT /api/me/theme and survives a reload ---
+        # --- D-452 + D-622: per-user theme as a theme plugin - the design card switches
+        #     data-theme on <html> + the background at once, persists via PUT /api/me/theme
+        #     and survives a reload ---
         def c_d452_theme():
             driver.get(BACKEND_URL)  # pristine state, full reload required
             has("nav-user")  # wait for nav-user instead of fixed sleep
@@ -1896,32 +1910,40 @@ def main() -> int:
             while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='design-box']"):
                 _settle(0.25)
             assert driver.find_elements(By.CSS_SELECTOR, "[data-testid='design-box']"), "design-box missing"
-            assert has("theme-light") and has("theme-dark") and has("theme-black"), "D-452: three theme buttons"
-            # active theme (dark by default) is highlighted
-            assert "bg-emerald-600" in (has("theme-dark").get_attribute("class") or ""), "D-452: dark must be active by default"
+            assert has("theme-theme-light") and has("theme-theme-dark") and has("theme-theme-black"), "D-452/D-622: three theme plugin buttons"
+            # active theme (theme-dark by default) is highlighted
+            assert "bg-emerald-600" in (has("theme-theme-dark").get_attribute("class") or ""), "D-452: theme-dark must be active by default"
             dark_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
-            # switch to light: html class + background change immediately
-            has("theme-light").click()
+            # switch to light: data-theme + background change immediately
+            has("theme-theme-light").click()
             _settle(0.8)
-            cls = driver.execute_script("return document.documentElement.className;")
+            dt = driver.execute_script("return document.documentElement.dataset.theme || '';")
             light_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
-            assert "light" in cls and "dark" not in cls, f"D-452: html class after light: {cls!r}"
+            assert dt == "theme-light", f"D-622: data-theme after light: {dt!r}"
             assert light_bg != dark_bg and light_bg == "rgb(245, 245, 244)", f"D-452: light bg: {light_bg!r} (dark was {dark_bg!r})"
-            assert "bg-emerald-600" in (has("theme-light").get_attribute("class") or ""), "D-452: light must be active now"
-            # persisted via PUT: /api/auth/me carries the theme
+            assert "bg-emerald-600" in (has("theme-theme-light").get_attribute("class") or ""), "D-452: theme-light must be active now"
+            # the theme plugin's overrides.css is loaded as a <link> from /plugins-static
+            link_href = driver.execute_script("const l = document.querySelector('link[data-theme-overrides]'); return l ? l.getAttribute('href') : null;")
+            assert link_href == "/plugins-static/theme-light/theme/overrides.css", f"D-622: overrides link: {link_href!r}"
+            # persisted via PUT: /api/auth/me carries the theme plugin id
             me_theme = driver.execute_script("return fetch('/api/auth/me').then(r => r.json()).then(b => b.theme);")
-            assert me_theme == "light", f"D-452: persisted theme: {me_theme!r}"
+            assert me_theme == "theme-light", f"D-452: persisted theme: {me_theme!r}"
             # black theme: real black tones
-            has("theme-black").click()
+            has("theme-theme-black").click()
             _settle(0.8)
-            cls = driver.execute_script("return document.documentElement.className;")
+            dt = driver.execute_script("return document.documentElement.dataset.theme || '';")
             black_bg = driver.execute_script("return getComputedStyle(document.documentElement).backgroundColor;")
-            assert "black" in cls and black_bg == "rgb(0, 0, 0)", f"D-452: black theme: cls={cls!r} bg={black_bg!r}"
+            assert dt == "theme-black" and black_bg == "rgb(0, 0, 0)", f"D-452: black theme: data-theme={dt!r} bg={black_bg!r}"
             # reload: theme comes from the backend again (persistence across reloads)
             driver.get(BACKEND_URL)  # pristine state, full reload required
             has("nav-logo")  # wait for nav-logo instead of fixed sleep
-            cls = driver.execute_script("return document.documentElement.className;")
-            assert "black" in cls, f"D-452: theme must survive reload: {cls!r}"
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if driver.execute_script("return document.documentElement.dataset.theme || '';") == "theme-black":
+                    break
+                _settle(0.25)
+            dt = driver.execute_script("return document.documentElement.dataset.theme || '';")
+            assert dt == "theme-black", f"D-452: theme must survive reload: {dt!r}"
             # go to the public home for the chart tick assertion (view persisted as user view)
             has("nav-public").click()
             deadline = time.time() + 8
@@ -1939,12 +1961,12 @@ def main() -> int:
             has("nav-user").click()
             _settle(0.8)
             deadline = time.time() + 8
-            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-theme-dark']"):
                 _settle(0.25)
-            has("theme-dark").click()
+            has("theme-theme-dark").click()
             _settle(0.8)
-            cls = driver.execute_script("return document.documentElement.className;")
-            assert "dark" in cls, f"D-452: reset to dark: {cls!r}"
+            dt = driver.execute_script("return document.documentElement.dataset.theme || '';")
+            assert dt == "theme-dark", f"D-452: reset to dark: {dt!r}"
 
         check("d452-user-theme", c_d452_theme)
 
@@ -1966,9 +1988,9 @@ def main() -> int:
                 has("nav-user")  # wait for nav-user instead of fixed sleep
                 has("nav-user").click()
                 deadline = time.time() + 8
-                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-light']"):
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-theme-light']"):
                     _settle(0.25)
-                has("theme-light").click()
+                has("theme-theme-light").click()
                 _settle(0.8)
                 has("nav-public").click()
                 deadline = time.time() + 8
@@ -1990,7 +2012,7 @@ def main() -> int:
                 sh2 = cover_shadows(["my-song-cover-1"])
                 assert sh2["my-song-cover-1"] and sh2["my-song-cover-1"] != "none" and "0px 0px" in sh2["my-song-cover-1"], f"D-463: my-song cover shadow in light: {sh2!r}"
                 # dark and black: no shadow at all (theme buttons live on the user view)
-                for theme in ("theme-dark", "theme-black"):
+                for theme in ("theme-theme-dark", "theme-theme-black"):
                     has("nav-user").click()
                     deadline = time.time() + 8
                     while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, f"[data-testid='{theme}']"):
@@ -2011,11 +2033,11 @@ def main() -> int:
                     has("nav-user")  # wait for nav-user instead of fixed sleep
                     has("nav-user").click()
                     deadline = time.time() + 8
-                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-dark']"):
+                    while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='theme-theme-dark']"):
                         _settle(0.25)
-                    has("theme-dark").click()
+                    has("theme-theme-dark").click()
                     _settle(0.8)
-                    assert "dark" in driver.execute_script("return document.documentElement.className")
+                    assert driver.execute_script("return document.documentElement.dataset.theme || '';") == "theme-dark"
                 except Exception as exc:
                     raise AssertionError(f"D-463: could not restore user view + dark theme: {exc}")
 
