@@ -26,6 +26,7 @@ import { exportWaveformJson } from "../lib/export";
 import { formatDateTime } from "../lib/datetime";
 import { catalogPriority, catalogColor } from "../lib/featureCatalog"; // PLG-ANF-011: dynamic catalog
 import type { Tonality } from "../lib/tonality";
+import { isRecordingActive } from "../lib/waveformLive";
 
 export interface SongDetail {
   song_id: number | null;
@@ -132,7 +133,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     invalidated: waveformMode === "daemon" ? (waveforms.data?.invalidated?.[song.spotify_track_id ?? ""] ?? false) : false, // D-623
     recordMode: isCurrent ? (statusData?.current?.waveform_record_mode ?? null) : null,
     // B2: while the current song records, coverage follows the play frontier
-    recordingActive: isCurrent && statusData?.current?.waveform_recording_status === "growing",
+    recordingActive: isCurrent && isRecordingActive(statusData?.current ?? null),
     blocksCollected: isCurrent ? (statusData?.current?.waveform_blocks_collected ?? null) : null,
   });
   // D-549: energy score - live value of the current song, else the energies map (daemon mode only)
@@ -201,7 +202,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 loading={wfLoading}
                 testId="song-detail-waveform-bars"
                 totalBlocks={wf?.totalBlocks}
-                live={isCurrent && statusData?.current?.waveform_recording_status === "growing"}
+                live={isCurrent && isRecordingActive(statusData?.current ?? null)}
                 tonality={key}
                 bpm={bpm}
                 energy={wfEnergy}

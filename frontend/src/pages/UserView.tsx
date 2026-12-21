@@ -181,7 +181,8 @@ export function UserView() {
     return m;
   }, [waveformMode, waveforms.data, status.data?.current, overview.data?.songs]);
   // D-629: "recording active" = a record mode is reported, independent of the row status
-  const liveTrackId = isRecordingActive(status.data?.current ?? null) ? status.data.current.spotify_track_id : null;
+  const currentSong = status.data?.current ?? null;
+  const liveTrackId = currentSong && isRecordingActive(currentSong) ? currentSong.spotify_track_id : null;
   const testIdsById = useMemo(() => {
     const m = new Map<number, { row: string; cover: string; progress: string; bar: string }>();
     for (const song of overview.data?.songs ?? []) {
@@ -350,7 +351,7 @@ export function UserView() {
                 invalidated: waveforms.data?.invalidated?.[s.spotify_track_id ?? ""] ?? false, // D-623
                 recordMode: isCurrent ? (status.data?.current?.waveform_record_mode ?? null) : null,
                 // B2: while the current song records, coverage follows the play frontier
-                recordingActive: isCurrent && status.data?.current?.waveform_recording_status === "growing",
+                recordingActive: isCurrent && isRecordingActive(status.data?.current ?? null),
                 blocksCollected: isCurrent ? (status.data?.current?.waveform_blocks_collected ?? null) : null,
               });
               return (

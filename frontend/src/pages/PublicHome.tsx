@@ -262,7 +262,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   }, [waveformMode, waveforms.data, s?.current, s?.queue]);
   // the currently recording card is the only "live" one (individual rects, bar-in keyframes)
   // D-629: "recording active" = a record mode is reported, independent of the row status
-  const liveTrackId = isRecordingActive(s?.current ?? null) ? s.current.spotify_track_id : null;
+  const currentSong = s?.current ?? null;
+  const liveTrackId = currentSong && isRecordingActive(currentSong) ? currentSong.spotify_track_id : null;
   // stable testIds per queue position (memoized -> memo() on the card sees stable props);
   // B4: removed entries have position null and get song-id-based ids instead
   const testIdsByPos = useMemo(() => {
@@ -508,7 +509,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 invalidated: waveforms.data?.invalidated?.[q.spotify_track_id ?? ""] ?? false, // D-623
                 recordMode: isCurrent ? (s?.current?.waveform_record_mode ?? null) : null,
                 // B2: while the current song records, coverage follows the play frontier
-                recordingActive: isCurrent && s?.current?.waveform_recording_status === "growing",
+                recordingActive: isCurrent && isRecordingActive(s?.current ?? null),
                 blocksCollected: isCurrent ? (s?.current?.waveform_blocks_collected ?? null) : null,
               });
               // B4: removed entries have position null -> key and testids fall back to the song id

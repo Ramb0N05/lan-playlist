@@ -1126,7 +1126,9 @@ def test_d506_heartbeat_without_samples_publishes_only_position(db, event, song,
     monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
     device_routes.heartbeat(_beat(PLAYING), db=db, x_device_token="tok")
     db.commit()
-    assert [e for e, _ in events] == ["position"]  # no waveform delta without samples
+    # no waveform delta without samples; D-630: the first beat is a song change, so the
+    # dedicated track_change SSE event is published in addition to the position event
+    assert [e for e, _ in events] == ["track_change", "position"]
     device_routes._wf_sessions.clear()
 
 
