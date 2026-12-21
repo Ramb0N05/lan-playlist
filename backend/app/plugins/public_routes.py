@@ -96,8 +96,9 @@ def get_features():
                 entry["icon"] = sanitize_svg(cfg["ui_icon"])
         if pkg.get("kind") == "theme":
             theme = {"plugin": pkg["id"], "name": pkg.get("name")}
-            tokens_path = Path(pkg["path"]) / "theme" / "tokens.json" if pkg.get("path") else None
-            if tokens_path is not None:
+            if pkg.get("path"):
+                pkg_path = Path(pkg["path"])
+                tokens_path = pkg_path / "theme" / "tokens.json"
                 try:
                     if tokens_path.is_file():
                         data = json.loads(tokens_path.read_text(encoding="utf-8"))
@@ -105,6 +106,10 @@ def get_features():
                             theme["tokens"] = {str(k): str(v) for k, v in data.items()}
                 except (OSError, ValueError):
                     pass
+                # D-622/THEME-3: optional overrides.css, served via /plugins-static
+                overrides = pkg_path / "theme" / "overrides.css"
+                if overrides.is_file():
+                    theme["css"] = "theme/overrides.css"
             themes.append(theme)
     return {
         "features": sorted(features.values(), key=lambda f: f.get("priority", 100)),
@@ -114,9 +119,10 @@ def get_features():
 
 @router.get("/plugins-static/{plugin_id}/{file_path:path}")
 def plugin_static(plugin_id: str, file_path: str):
-    """Serve a file of an installed plugin package (JS bundles, icons) - path
-    traversal is rejected; only installed packages are readable."""
-    pkg_dir = get_storage().installed_dir_for(plugin_id)
+    """Serve a file of a plugin package (JS bundles, icons, theme CSS) - path
+    traversal is rejected; installed AND builtin packages are readable (D-622/THEME-3)."""
+    storage = get_storage()
+    pkg_dir = storage.installed_dir_for(plugin_id) or storage.builtin_dir_for(plugin_id)
     if pkg_dir is None:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "unbekanntes Plugin"}})
     target = (pkg_dir / file_path).resolve()

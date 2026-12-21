@@ -99,7 +99,7 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         "display_name": display_name_of(user),
         "role": user.role,
         "role_display_name": role.display_name if role else user.role,
-        "theme": user.theme or "dark",  # D-452
+        "theme": user.theme or "theme-dark",  # D-452 + D-622: theme plugin id
         "features_visible": bool(user.features_visible if user.features_visible is not None else 1),  # D-603
         "permissions": permissions,
     }

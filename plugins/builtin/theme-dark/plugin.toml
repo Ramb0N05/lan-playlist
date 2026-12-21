@@ -1,0 +1,6 @@
+[plugin]
+id = "theme-dark"
+name = "Dunkel"
+version = "1.0.0"
+kind = "theme"
+targets = ["frontend"]

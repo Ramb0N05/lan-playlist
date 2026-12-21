@@ -98,16 +98,34 @@ def update_profile(payload: dict, user: User = Depends(require_any_user), db: Se
     return {"display_name": display_name_of(user)}
 
 
-# D-452: allowed per-user themes
-THEMES = ("light", "dark", "black")
+# D-622/THEME-2: the per-user theme is the plugin id of an enabled theme plugin
+# (theme-light|theme-dark|theme-black); the fallback is theme-dark
+DEFAULT_THEME = "theme-dark"
+
+
+def valid_theme_ids() -> set:
+    """D-622: ids of all enabled theme plugins (builtin + installed), fallback theme-dark."""
+    from ..plugins.admin_routes import get_storage
+
+    try:
+        ids = {
+            pkg["id"]
+            for pkg in get_storage().list_packages()
+            if pkg.get("kind") == "theme" and pkg.get("enabled", True)
+        }
+    except Exception:
+        ids = set()
+    ids.add(DEFAULT_THEME)
+    return ids
 
 
 @router.put("/theme")
 def update_theme(payload: dict, user: User = Depends(require_any_user), db: Session = Depends(get_db)):
-    """D-452: user sets their own theme (light|dark|black); anything else is a 422."""
+    """D-452 + D-622: user sets their own theme (plugin id of an enabled theme plugin);
+    anything else is a 422."""
     theme = payload.get("theme")
-    if theme not in THEMES:
-        raise HTTPException(422, {"error": {"code": "bad_theme", "message": "theme muss light, dark oder black sein"}})
+    if theme not in valid_theme_ids():
+        raise HTTPException(422, {"error": {"code": "bad_theme", "message": "unbekanntes oder deaktiviertes Theme"}})
     user.theme = theme
     db.commit()
     return {"theme": user.theme}

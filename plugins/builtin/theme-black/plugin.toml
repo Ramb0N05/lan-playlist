@@ -1,0 +1,6 @@
+[plugin]
+id = "theme-black"
+name = "Schwarz"
+version = "1.0.0"
+kind = "theme"
+targets = ["frontend"]

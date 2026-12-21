@@ -36,7 +36,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String, nullable=False)
     login_disabled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     display_name: Mapped[str | None] = mapped_column(String, nullable=True)
-    theme: Mapped[str] = mapped_column(String, nullable=False, default="dark")  # D-452: light|dark|black
+    theme: Mapped[str] = mapped_column(String, nullable=False, default="theme-dark")  # D-452 + D-622: theme plugin id (theme-light|theme-dark|theme-black)
     features_visible: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # D-603: feature-group icons on queue/my-songs cards (1|0)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
 

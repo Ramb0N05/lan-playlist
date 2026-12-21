@@ -1,0 +1,43 @@
+/* D-463: in the light design every cover image gets a subtle, symmetric shadow
+   (no offset, even on all sides, low opacity); dark and black stay unchanged */
+html[data-theme="theme-light"] .cover-img {
+  box-shadow: 0 0 8px 2px rgb(0 0 0 / 0.18);
+}
+
+/* B7: fixed dark background utilities keep their dark fill in the light theme - force a
+   light text color on them so badges/buttons stay readable (dark text on dark bg) */
+html[data-theme="theme-light"] .bg-indigo-800 {
+  color: #c7d2fe; /* indigo-200 */
+}
+html[data-theme="theme-light"] .bg-red-900,
+html[data-theme="theme-light"] .bg-red-900\/60,
+html[data-theme="theme-light"] .bg-red-800,
+html[data-theme="theme-light"] .bg-red-700,
+html[data-theme="theme-light"] .bg-red-600 {
+  color: #fecaca; /* red-200 */
+}
+html[data-theme="theme-light"] .bg-teal-900,
+html[data-theme="theme-light"] .bg-teal-900\/60 {
+  color: #99f6e4; /* teal-200 */
+}
+html[data-theme="theme-light"] .bg-emerald-800,
+html[data-theme="theme-light"] .bg-emerald-800\/40 {
+  color: #a7f3d0; /* emerald-200 */
+}
+html[data-theme="theme-light"] .bg-emerald-600,
+html[data-theme="theme-light"] .bg-emerald-500,
+html[data-theme="theme-light"] .bg-emerald-400 {
+  color: #ecfdf5; /* emerald-50 */
+}
+html[data-theme="theme-light"] .bg-amber-800 {
+  color: #fde68a; /* amber-200 */
+}
+html[data-theme="theme-light"] .bg-neutral-700,
+html[data-theme="theme-light"] .bg-neutral-800,
+html[data-theme="theme-light"] .bg-neutral-800\/80,
+html[data-theme="theme-light"] .bg-neutral-900,
+html[data-theme="theme-light"] .bg-neutral-900\/60,
+html[data-theme="theme-light"] .bg-neutral-950 {
+  color: #f5f5f4; /* neutral-100 */
+}
+

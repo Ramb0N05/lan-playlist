@@ -71,7 +71,7 @@ def _migrate(engine) -> None:
         cols = [r[1] for r in conn.execute(text("PRAGMA table_info(users)"))]
         if "display_name" not in cols:
             conn.execute(text("ALTER TABLE users ADD COLUMN display_name TEXT"))
-        # D-452: per-user theme (light|dark|black), default dark
+        # D-452: per-user theme, default dark
         if "theme" not in cols:
             conn.execute(text("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'dark'"))
         # D-603: per-user feature-icon visibility on the queue/my-songs cards, default on
@@ -297,7 +297,7 @@ def _migrate(engine) -> None:
             conn.execute(text(
                 "CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, "
                 "role TEXT NOT NULL, password_hash TEXT NOT NULL, login_disabled INTEGER NOT NULL DEFAULT 0, "
-                "display_name TEXT, theme TEXT NOT NULL DEFAULT 'dark', created_at TEXT NOT NULL)"
+                "display_name TEXT, theme TEXT NOT NULL DEFAULT 'theme-dark', created_at TEXT NOT NULL)"
             ))
             conn.execute(text(
                 "INSERT INTO users_new (id, username, role, password_hash, login_disabled, display_name, theme, created_at) "
@@ -366,6 +366,14 @@ def _migrate(engine) -> None:
                     text("INSERT INTO roles (name, display_name, permissions, is_default, is_admin_role) VALUES (:n,:d,:p,:df,:a)"),
                     {"n": name, "d": dn, "p": _json.dumps(perms), "df": is_default, "a": is_admin},
                 )
+        # D-622/THEME-2: migrate legacy theme names to theme plugin ids (idempotent -
+        # after the first run no row matches the legacy values anymore). Runs last,
+        # right before commit: as the first DML in this migration it would open the
+        # transaction and make the PRAGMA foreign_keys=OFF of the table rebuilds above
+        # a no-op (SQLite ignores that pragma inside an open transaction).
+        conn.execute(
+            text("UPDATE users SET theme = 'theme-' || theme WHERE theme IN ('light', 'dark', 'black')")
+        )
         conn.commit()
 
 
