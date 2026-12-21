@@ -175,7 +175,7 @@ export function useStatusStream(enabled: boolean) {
       const samples: [string | number, [number, number]][] = Array.isArray(d.samples) ? d.samples : Object.entries(d.samples ?? {});
       // D-572: the blocks delta also carries the per-block feature flags [block_index, [flags]]
       const flagEntries: [string | number, string[]][] = Array.isArray(d.feature_flags) ? d.feature_flags : [];
-      let patch: CurrentPatch | null = null;
+      const holder: { patch: CurrentPatch | null } = { patch: null };
       queryClient.setQueryData<PublicStatus>(["public-status"], (old) => {
         if (!old || !old.current) return old;
         const live = { ...(old.current.waveform_live ?? {}) };
@@ -183,7 +183,7 @@ export function useStatusStream(enabled: boolean) {
         const flags = { ...(old.current.waveform_flags ?? {}) };
         for (const [k, v] of flagEntries) flags[String(k)] = v;
         // D-519: the blocks delta also carries the daemon-evaluated values (key/mode/bpm)
-        patch = { waveform_live: live, waveform_blocks_collected: d.blocks_collected };
+        const patch: CurrentPatch = { waveform_live: live, waveform_blocks_collected: d.blocks_collected };
         if (flagEntries.length > 0) patch.waveform_flags = flags;
         if (d.bpm !== undefined && d.bpm !== null) patch.waveform_bpm = d.bpm;
         // D-573: the blocks delta also carries the live energy score (recomputed by the
@@ -192,11 +192,12 @@ export function useStatusStream(enabled: boolean) {
         if (d.track_key !== undefined && d.track_key !== null && d.track_mode !== undefined && d.track_mode !== null) {
           patch.waveform_key = { key: d.track_key, mode: d.track_mode };
         }
+        holder.patch = patch;
         return { ...old, current: { ...old.current, ...patch } };
       });
       // D-632: keep the guard patch in sync - a stale poll answer must not wipe blocks
       // that arrived after the track_change event (the guard replays lastSsePatch)
-      if (patch) lastSsePatch = { ...(lastSsePatch ?? {}), ...patch };
+      if (holder.patch) lastSsePatch = { ...(lastSsePatch ?? {}), ...holder.patch };
     });
     es.onerror = () => {
       if (es.readyState === EventSource.CLOSED) {
