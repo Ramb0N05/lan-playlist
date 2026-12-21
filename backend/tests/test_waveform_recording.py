@@ -3388,3 +3388,93 @@ def test_d634_session_opens_on_change_beat_without_playing(db, event, song, devi
     db.commit()
     assert (event.id, "trk-rec") in device_routes._wf_sessions, "D-634: session must be open after the change beat even without playing"
     device_routes._wf_sessions.clear()
+
+
+def test_d636_track_change_sse_carries_new_song_record_fields_and_blocks_delta_track_id(db, event, song, device, monkeypatch):
+    # D-636: the "track_change" SSE event carries the NEW song's waveform_record_mode /
+    # waveform_recording_status (session-else-row, same as /api/public/status), so the
+    # frontend marks the new song as recording immediately and a stale poll answer cannot
+    # re-import the old song's live fields; every "blocks" delta carries its
+    # spotify_track_id so the frontend can skip deltas of another song
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    # old song has a growing row (status visible in the event of the NEW song? no - the new
+    # song has NO row -> mode "initial", status None)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(10)])
+    device.last_report_json = _json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100},
+                                  samples=[[0, [0.4, 0.4]], [1, [0.4, 0.4]]]), db=db, x_device_token="tok")
+    db.commit()
+    tc = [d for e, d in events if e == "track_change"]
+    assert len(tc) == 1
+    # D-636: record mode of the NEW song (no row -> "initial"), not the old song's mode
+    assert tc[0]["waveform_record_mode"] == "initial", f"D-636: track_change must carry the new song's record mode: {tc[0]}"
+    assert tc[0]["waveform_recording_status"] is None, f"D-636: new song without row has status None: {tc[0]}"
+    blocks = [d for e, d in events if e == "blocks"]
+    assert blocks, "D-636: a blocks delta must be published on the change beat"
+    assert all(d.get("spotify_track_id") == "trk-rec2" for d in blocks), f"D-636: blocks delta must carry the new track id: {blocks}"
+    # a second beat of the new song: delta identity stays the new track
+    events.clear()
+    device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 300},
+                                  samples=[[2, [0.4, 0.4]]]), db=db, x_device_token="tok")
+    db.commit()
+    blocks = [d for e, d in events if e == "blocks"]
+    assert blocks and all(d.get("spotify_track_id") == "trk-rec2" for d in blocks), f"D-636: later deltas keep the track id: {blocks}"
+    device_routes._wf_sessions.clear()
+
+
+def test_d636_track_change_sse_record_mode_of_complete_new_song_is_none(db, event, song, device, monkeypatch):
+    # D-636: a song change to a COMPLETE song (full raster -> mode None) must publish
+    # waveform_record_mode None - the frontend must not mark it as recording
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=10000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    # complete row for the new song: 100 blocks of 10 s -> coverage 1.0 -> mode None
+    wr.merge_samples(db, event.id, "trk-rec2", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec2", 10000)
+    db.commit()
+    device.last_report_json = _json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100}), db=db, x_device_token="tok")
+    db.commit()
+    tc = [d for e, d in events if e == "track_change"]
+    assert len(tc) == 1
+    assert tc[0]["waveform_record_mode"] is None, f"D-636: complete new song -> record mode None: {tc[0]}"
+    assert tc[0]["waveform_recording_status"] == "complete", f"D-636: complete new song -> status complete: {tc[0]}"
+    device_routes._wf_sessions.clear()
