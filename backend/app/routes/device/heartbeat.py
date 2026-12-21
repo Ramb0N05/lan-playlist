@@ -150,10 +150,16 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     except (TypeError, ValueError):
                         jump_back = 0.0
                     repeat_play = jump_back > REPEAT_JUMP_BACK_MS
-            if song_changed or repeat_play:
-                # D-634: the session opens on the change beat even when playing=false
-                # (transition phase at song end), so D-592 samples merge from the first
-                # playing beat on; the mode comes from the row as before
+            # D-634: a REAL track change (title/artist differ - not a mere playing flip,
+            # which also sets song_changed because playing is part of the beat key) opens
+            # the session even when playing=false (transition phase at song end), so
+            # D-592 samples merge from the first playing beat on; the mode comes from the
+            # row as before
+            title_changed = bool(new_playback.get("title")) and (
+                (prev_playback.get("title"), prev_playback.get("artist"))
+                != (new_playback.get("title"), new_playback.get("artist"))
+            )
+            if ((song_changed or repeat_play) and new_playback.get("playing")) or title_changed:
                 if repeat_play:
                     # D-508: the previous play of this track ends before the repeat starts
                     _end_wf_play(s, wf_event_id, wf_track, wf_duration, final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
@@ -315,10 +321,10 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     for stale_row in stale_rows:
                         waveform_recording.finalize_recording(s, wf_event_id, stale_row.spotify_track_id)
                         finalized.append({"spotify_track_id": stale_row.spotify_track_id, "status": stale_row.status})
-                if not new_playback.get("playing") and not song_changed:
-                    # D-634: on the change beat itself (song_changed, possibly not playing)
-                    # the just-opened session of the new track stays open; only a real stop
-                    # (same song, not playing) ends it
+                if not new_playback.get("playing") and not title_changed:
+                    # D-634: only a real stop/pause of the SAME song ends its play - on a
+                    # real track change (title_changed, possibly playing=false in the
+                    # transition phase) the just-opened session of the new track stays open
                     _end_wf_play(s, wf_event_id, wf_song.spotify_track_id, wf_duration,
                                  final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
                     ended_row = waveform_recording.get_recording(s, wf_event_id, wf_song.spotify_track_id)
