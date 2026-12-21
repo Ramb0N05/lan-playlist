@@ -5522,6 +5522,49 @@ def main() -> int:
 
             check("d536-complete-marker-card-dialog-admin", c_d536_complete_marker_card_dialog_admin)
 
+            def c_d623_invalidated_marker_card_dialog():
+                # D-623: an invalidated recording at 100% coverage shows an amber "!"
+                # (not the emerald check mark) on the queue card and in the detail dialog;
+                # below 100% coverage the plain percentage stays
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "invalidated", 60000)  # 600/600 -> 100% + invalidated
+                driver.get(daemon_url)  # full reload required
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
+                    _settle(0.25)
+                cov3 = has("queue-item-3-waveform-coverage")
+                assert cov3.text.strip() == "!", f"D-623: invalidated + 100% -> amber ! on the card: {cov3.text!r}"
+                assert "bg-amber-600" in (cov3.get_attribute("class") or ""), "D-623: invalidated card circle amber"
+                assert "bg-emerald-600" not in (cov3.get_attribute("class") or ""), "D-623: invalidated must not be emerald"
+                title = cov3.get_attribute("title") or ""
+                assert "invalidiert" in title, f"D-623: tooltip mentions invalidiert: {title!r}"
+                # detail dialog of t3 -> same amber "!"
+                has("cover-3").click()
+                has("song-detail-dialog")
+                _settle(0.8)
+                cov3d = has("song-detail-waveform-coverage")
+                assert cov3d.text.strip() == "!" and "bg-amber-600" in (cov3d.get_attribute("class") or ""), f"D-623: dialog shows amber !: {cov3d.text!r}"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                _settle(0.5)
+                # below 100% an invalidated recording keeps the plain percentage
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(300)}, "invalidated", 60000)  # 300/600 -> 50
+                driver.get(daemon_url)
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-3-waveform']"):
+                    _settle(0.25)
+                cov3b = has("queue-item-3-waveform-coverage")
+                assert cov3b.text.strip() == "50", f"D-623: invalidated below 100% -> percentage 50: {cov3b.text!r}"
+                assert "bg-amber-600" not in (cov3b.get_attribute("class") or ""), "D-623: below 100% not amber"
+                # restore the seeded state for later checks
+                set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
+
+            check("d623-invalidated-marker-card-dialog", c_d623_invalidated_marker_card_dialog)
+
             def c_d574_per_block_tint_gradient_tooltip():
                 # D-574: every flagged block is tinted individually - single flag -> solid
                 # color-mix fill with the flag color, multi flag -> linearGradient fill over

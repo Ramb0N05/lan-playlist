@@ -462,6 +462,25 @@ def recordings_complete(db: Session, event_id: int, track_ids: list[str]) -> dic
     return out
 
 
+def recordings_invalidated(db: Session, event_id: int, track_ids: list[str]) -> dict[str, bool]:
+    """D-623: map track_id -> True when the track has a recording row with status
+    "invalidated" (re-record pending); no row or other status -> False."""
+    out: dict[str, bool] = {}
+    if not track_ids:
+        return out
+    rows = db.execute(
+        select(TrackWaveformRecording.spotify_track_id).where(
+            TrackWaveformRecording.event_id == event_id,
+            TrackWaveformRecording.spotify_track_id.in_(track_ids),
+            TrackWaveformRecording.status == "invalidated",
+        )
+    ).scalars().all()
+    invalidated = set(rows)
+    for tid in track_ids:
+        out[tid] = tid in invalidated
+    return out
+
+
 def recordings_map(db: Session, event_id: int, track_ids: list[str]) -> dict[str, list[list[float] | None]]:
     """Complete read path for mode "daemon": 100 ms-normalized stereo values
     (None-padded up to the highest recorded block, D-481) for every track with a

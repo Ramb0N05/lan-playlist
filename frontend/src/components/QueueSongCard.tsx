@@ -95,6 +95,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformKey,
   waveformCoverage,
   waveformCoverageDone = false,
+  waveformCoverageInvalidated = false, // D-623: done + invalidated -> amber "!"
   waveformCoveragePulsing = false,
   waveformEnergy = null,
   waveformPulse = false,
@@ -118,6 +119,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformKey?: Tonality | null; // D-515: daemon mode - Camelot key badge before the BPM badge, desktop only
   waveformCoverage?: number; // D-575: coverage in percent 0..100 (replaces the D-536 complete marker); undefined -> no circle
   waveformCoverageDone?: boolean; // D-575: 100% or completed -> check mark, emerald, no pulse
+  waveformCoverageInvalidated?: boolean; // D-623: done + invalidated -> amber "!" (re-record pending)
   waveformCoveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
   waveformEnergy?: number | null; // D-549: daemon mode - energy score 0..100 (null -> no badge)
   waveformPulse?: boolean; // D-544: badges of the current song pulse while initial/full_revalidation recording
@@ -169,6 +171,7 @@ export const QueueSongCard = memo(function QueueSongCard({
           // md:flex) - replaces the former D-536 complete marker of this card
           coverage={waveformCoverage}
           coverageDone={waveformCoverageDone}
+          coverageInvalidated={waveformCoverageInvalidated}
           coveragePulsing={waveformCoveragePulsing}
           coverageTestId={waveformCoverage != null ? `${testIds.row}-waveform-coverage` : undefined}
           coverageDesktopOnly

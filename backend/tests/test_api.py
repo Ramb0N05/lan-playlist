@@ -796,6 +796,29 @@ def test_d536_public_waveforms_complete_map(client, api_db, seeded):
     assert body["complete"] == {"t-full": True, "t-gap": False, "t-unknown": False}  # D-536: daemon mode (default)
 
 
+def test_d623_public_waveforms_invalidated_map(client, api_db, seeded):
+    """D-623: the waveforms endpoint carries an invalidated map (status == "invalidated");
+    an invalidated row at 100% coverage is still complete=true, so the frontend "!" branch
+    (done && invalidated) can trigger."""
+    from app.models import Song
+
+    event = seeded["event"]
+    now = to_iso(datetime.now(timezone.utc))
+    api_db.add(Song(event_id=event.id, spotify_track_id="t-inv", title="Inv", artist="A", duration_ms=10000,
+                    added_by_user_id=None, added_at=now, position_in_playlist=1))
+    api_db.add(Song(event_id=event.id, spotify_track_id="t-ok", title="Ok", artist="B", duration_ms=10000,
+                    added_by_user_id=None, added_at=now, position_in_playlist=2))
+    api_db.commit()
+    _seed_recording(api_db, event, "t-inv", range(100), 10000, status="invalidated")  # full coverage, invalidated
+    _seed_recording(api_db, event, "t-ok", range(100), 10000)  # complete
+    r = client.get("/api/public/waveforms?ids=t-inv,t-ok,t-unknown")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["invalidated"] == {"t-inv": True, "t-ok": False, "t-unknown": False}
+    # VERIFY: done must be true for invalidated + 100% so the "!" branch triggers
+    assert body["complete"]["t-inv"] is True
+
+
 def test_d536_admin_playlist_waveform_complete(client, api_db, seeded, monkeypatch):
     from app.models import Song
 

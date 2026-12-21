@@ -80,6 +80,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   featuresVisible = true, // D-603: false hides ONLY the feature-group icon overlay (per-block tints/tooltips stay)
   coverage,
   coverageDone = false,
+  coverageInvalidated = false, // D-623: done + invalidated -> amber "!" instead of the check mark
   coveragePulsing = false,
   coverageTestId,
   coverageDesktopOnly = false,
@@ -103,6 +104,7 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   featuresVisible?: boolean; // D-603: false -> the feature-group icon overlay scales to 0 (per-block tints/tooltips stay visible)
   coverage?: number; // D-575: coverage in percent 0..100 (undefined -> no circle)
   coverageDone?: boolean; // D-575: 100% or completed -> check mark, emerald, no pulse
+  coverageInvalidated?: boolean; // D-623: done + invalidated -> amber "!" (re-record pending)
   coveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
   coverageTestId?: string; // D-575: data-testid of the circle (undefined -> no circle)
   coverageDesktopOnly?: boolean; // D-575: true on the cards (hidden md:flex), false in the dialog (all viewports)
@@ -239,8 +241,11 @@ export const WaveformDisplay = memo(function WaveformDisplay({
   // D-584: hover title of the coverage circle lists the still missing blocks
   // (expected raster minus present blocks of the effectively stored wave)
   const coverageMissing = showCoverage ? missingBlocks(totalBlocks ?? null, values) : 0;
+  // D-623: invalidated + 100% coverage -> amber "!" with its own tooltip (only when done)
   const coverageTitle = coverageDone
-    ? "Coverage 100 % – vollständig"
+    ? coverageInvalidated
+      ? "Coverage 100 % – invalidiert, wird beim nächsten Play neu aufgenommen"
+      : "Coverage 100 % – vollständig"
     : coverageMissing === 1
       ? `Coverage ${coverage} % – 1 Block fehlt`
       : `Coverage ${coverage} % – ${coverageMissing} Blöcke fehlen`;
@@ -297,7 +302,9 @@ export const WaveformDisplay = memo(function WaveformDisplay({
         <span
           aria-hidden="true"
           data-testid={`${testId}-feature-overlay`}
-          className={`pointer-events-none absolute inset-0 z-0 origin-center transition-transform duration-150 ease-in-out ${featuresVisible ? "scale-100" : "scale-0"}`}
+          // D-624: the icon overlay shares the 3px top/bottom inset of the bars svg
+          // (waveform-svg-inset), so its css-px viewBox still maps 1 unit = 1 px
+          className={`pointer-events-none absolute inset-x-0 z-0 waveform-svg-inset origin-center transition-transform duration-150 ease-in-out ${featuresVisible ? "scale-100" : "scale-0"}`}
         >
           <svg viewBox={`0 0 ${size.cssWidth} ${size.cssHeight}`} preserveAspectRatio="none" className="h-full w-full">
             {iconGeos.map((geo) => (
@@ -371,9 +378,15 @@ export const WaveformDisplay = memo(function WaveformDisplay({
           // also fires when the pointer is over the text
           className={`waveform-text-shadow absolute bottom-1 right-1 z-20 flex h-6 w-6 cursor-default items-center justify-center rounded-full text-[10px] font-semibold ${
             coverageDesktopOnly ? "hidden md:flex" : ""
-          } ${coverageDone ? "bg-emerald-600 text-emerald-50" : "bg-neutral-800/80 text-neutral-200"} ${coveragePulsing ? "coverage-pulse" : ""}`}
+          } ${
+            coverageDone
+              ? coverageInvalidated
+                ? "bg-amber-600 text-amber-50"
+                : "bg-emerald-600 text-emerald-50"
+              : "bg-neutral-800/80 text-neutral-200"
+          } ${coveragePulsing ? "coverage-pulse" : ""}`}
         >
-          {coverageDone ? "✓" : coverage}
+          {coverageDone ? (coverageInvalidated ? "!" : "✓") : coverage}
         </span>
       )}
       {/* D-584: export button directly left of the coverage circle - same size (h-6 w-6),
@@ -461,40 +474,55 @@ function WaveformBars({
   // D-533: static cards (no active recording) always render the memoized path pair;
   // the live card renders rects, falling back to the same path geometry beyond the node
   // budget (D-504/D-526: identical device-pixel geometry in both render paths)
+  // D-624: inset design - the engraved frame spans the whole waveform area, the bars
+  // svg keeps 3px distance top/bottom (waveform-svg-inset); spanRef measures the INNER
+  // wrapper so computeWaveformLayout sees the reduced height (cssHeight - 6px)
+  const frame = (
+    <span
+      aria-hidden="true"
+      data-testid={`${testId}-frame`}
+      className="waveform-inset-frame pointer-events-none absolute inset-0 z-0"
+    />
+  );
   if (!live || nodeBudget) {
     return (
+      <>
+        {frame}
+        <span
+          ref={spanRef}
+          aria-hidden="true"
+          data-testid={testId}
+          // D-520: contrast raised from opacity-25 to opacity-50 (40..60%) so the wave is
+          // clearly visible in every design; still z-0 behind the text, text colors unchanged
+          // R4: waveform-live marks the currently playing song - its bars run the standalone
+          // waveform-bar-live-in keyframe animation (always to completion, never paused)
+          className={`waveform-active pointer-events-none absolute inset-x-0 z-0 waveform-svg-inset text-neutral-500 opacity-50${live ? " waveform-live" : ""}`}
+        >
+          {layout && (
+          <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
+            {defs}
+            {pathDs.top.map((s, i) => segPath(s, "waveform-bar waveform-bar-top", `t${i}`))}
+            {pathDs.bottom.map((s, i) => segPath(s, "waveform-bar waveform-bar-bottom", `b${i}`))}
+          </svg>
+          )}
+        </span>
+      </>
+    );
+  }
+  return (
+    <>
+      {frame}
       <span
         ref={spanRef}
         aria-hidden="true"
         data-testid={testId}
-        // D-520: contrast raised from opacity-25 to opacity-50 (40..60%) so the wave is
-        // clearly visible in every design; still z-0 behind the text, text colors unchanged
+        // D-520: opacity-50 (40..60%) - clearly visible in every design, still behind the text
         // R4: waveform-live marks the currently playing song - its bars run the standalone
         // waveform-bar-live-in keyframe animation (always to completion, never paused)
-        className={`waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50${live ? " waveform-live" : ""}`}
+        className={`waveform-active pointer-events-none absolute inset-x-0 z-0 waveform-svg-inset text-neutral-500 opacity-50${live ? " waveform-live" : ""}`}
       >
         {layout && (
         <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
-          {defs}
-          {pathDs.top.map((s, i) => segPath(s, "waveform-bar waveform-bar-top", `t${i}`))}
-          {pathDs.bottom.map((s, i) => segPath(s, "waveform-bar waveform-bar-bottom", `b${i}`))}
-        </svg>
-        )}
-      </span>
-    );
-  }
-  return (
-    <span
-      ref={spanRef}
-      aria-hidden="true"
-      data-testid={testId}
-      // D-520: opacity-50 (40..60%) - clearly visible in every design, still behind the text
-      // R4: waveform-live marks the currently playing song - its bars run the standalone
-      // waveform-bar-live-in keyframe animation (always to completion, never paused)
-      className={`waveform-active pointer-events-none absolute inset-0 z-0 text-neutral-500 opacity-50${live ? " waveform-live" : ""}`}
-    >
-      {layout && (
-      <svg viewBox={`0 0 ${layout.viewBoxWidth} 100`} preserveAspectRatio="none" className="h-full w-full">
         {defs}
         {cols.map((col) => {
           const v = col.value;
@@ -517,6 +545,7 @@ function WaveformBars({
         })}
       </svg>
       )}
-    </span>
+      </span>
+    </>
   );
 }

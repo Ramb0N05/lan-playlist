@@ -52,6 +52,7 @@ export interface CardCoverageInput {
   values?: readonly (unknown | null)[] | null;
   isCurrent: boolean;
   complete?: boolean; // completes[track] fallback
+  invalidated?: boolean; // D-623: recording row invalidated (re-record pending) - only effective at 100% coverage
   recordMode?: string | null; // waveform_record_mode of the current song
   recordingActive?: boolean; // B2: an active recording of the current song (status "growing")
   blocksCollected?: number | null; // B2: play frontier waveform_blocks_collected (recording progress while recordingActive)
@@ -60,6 +61,7 @@ export interface CardCoverageInput {
 export interface CardCoverage {
   coverage: number; // 0..100
   done: boolean; // 100% or completed -> check mark, emerald, no pulse
+  invalidated: boolean; // D-623: done && invalidated -> amber "!" instead of the check mark
   pulsing: boolean; // active recording of the current song, not done
 }
 
@@ -74,9 +76,12 @@ export function cardCoverage(input: CardCoverageInput): CardCoverage {
     input.recordingActive && input.blocksCollected != null ? input.blocksCollected : countPresentBlocks(input.values);
   const coverage = coveragePercent(present, expected);
   const done = coverage >= 100 || input.complete === true;
+  // D-623: the invalidated marker only shows at 100% coverage (done) - below 100%
+  // the plain percentage stays
+  const invalidated = done && input.invalidated === true;
   const pulsing =
     input.isCurrent &&
     !done &&
     (input.recordMode === "initial" || input.recordMode === "partial_refetch" || input.recordMode === "full_revalidation");
-  return { coverage, done, pulsing };
+  return { coverage, done, invalidated, pulsing };
 }

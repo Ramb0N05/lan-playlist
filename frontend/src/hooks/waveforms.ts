@@ -31,16 +31,17 @@ export interface WaveformBatchData {
   bpms: Record<string, number | null>; // D-499
   keys: Record<string, Tonality | null>; // D-515
   completes: Record<string, boolean>; // D-536 (daemon mode only)
+  invalidated: Record<string, boolean>; // D-623: re-record pending (daemon mode only)
   energies: Record<string, number | null>; // D-549 (daemon mode only)
   flags: Record<string, Record<string, string[]> | null>; // D-572 (daemon mode only)
 }
 
-const EMPTY_BATCH_DATA: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, energies: {}, flags: {} };
+const EMPTY_BATCH_DATA: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, invalidated: {}, energies: {}, flags: {} };
 
 async function fetchWaveformBatch(batch: string[]): Promise<WaveformBatchData> {
-  const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null>; complete?: Record<string, boolean>; energies?: Record<string, number | null>; flags?: Record<string, Record<string, string[]> | null> }>(`/api/public/waveforms?ids=${batch.map(encodeURIComponent).join(",")}`);
+  const res = await api.get<{ waveforms: Record<string, RawWaveValue[]>; bpms?: Record<string, number | null>; keys?: Record<string, Tonality | null>; complete?: Record<string, boolean>; invalidated?: Record<string, boolean>; energies?: Record<string, number | null>; flags?: Record<string, Record<string, string[]> | null> }>(`/api/public/waveforms?ids=${batch.map(encodeURIComponent).join(",")}`);
   // D-499: bpms map (daemon mode); D-515: keys map ({key, mode} per track, daemon mode); D-536: completes map (daemon mode only); D-549: energies map (daemon mode only); D-572: flags map (per-block feature flags per track, null = no flag data, daemon mode only)
-  return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {}, completes: res.complete ?? {}, energies: res.energies ?? {}, flags: res.flags ?? {} };
+  return { waveforms: res.waveforms ?? {}, bpms: res.bpms ?? {}, keys: res.keys ?? {}, completes: res.complete ?? {}, invalidated: res.invalidated ?? {}, energies: res.energies ?? {}, flags: res.flags ?? {} };
 }
 
 function mergeBatchData(into: WaveformBatchData, part: WaveformBatchData): void {
@@ -48,6 +49,7 @@ function mergeBatchData(into: WaveformBatchData, part: WaveformBatchData): void 
   Object.assign(into.bpms, part.bpms);
   Object.assign(into.keys, part.keys);
   Object.assign(into.completes, part.completes);
+  Object.assign(into.invalidated, part.invalidated);
   Object.assign(into.energies, part.energies);
   Object.assign(into.flags, part.flags);
 }
@@ -77,7 +79,7 @@ export function useWaveformCacheSlice(trackId: string | null | undefined): Wavef
     () => {
       const cache = queryClient.getQueryCache();
       let sig = "";
-      const merged: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, energies: {}, flags: {} };
+      const merged: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, invalidated: {}, energies: {}, flags: {} };
       let found = false;
       let loading = false;
       for (const q of cache.findAll({ queryKey: ["waveforms"] })) {
@@ -141,7 +143,7 @@ export function useWaveforms(
   });
   const data = useMemo<WaveformBatchData | undefined>(() => {
     if (mode !== "daemon") return single.data;
-    const merged: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, energies: {}, flags: {} };
+    const merged: WaveformBatchData = { waveforms: {}, bpms: {}, keys: {}, completes: {}, invalidated: {}, energies: {}, flags: {} };
     for (const q of batchQueries) if (q.data) mergeBatchData(merged, q.data);
     return merged;
   }, [mode, single.data, batchQueries]);

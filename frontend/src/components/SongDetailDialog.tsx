@@ -119,12 +119,13 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   // helper - present is counted from the effectively stored wave (wf.values carries the
   // live override current.waveform_live for the current song), never from the play
   // frontier waveform_blocks_collected
-  const { coverage, done: coverageDone, pulsing: coveragePulsing } = cardCoverage({
+  const { coverage, done: coverageDone, invalidated: coverageInvalidated, pulsing: coveragePulsing } = cardCoverage({
     totalBlocks: wf?.totalBlocks,
     durationMs: song.duration_ms,
     values: wf?.values ?? null,
     isCurrent,
     complete: wfComplete,
+    invalidated: waveformMode === "daemon" ? (waveforms.data?.invalidated?.[song.spotify_track_id ?? ""] ?? false) : false, // D-623
     recordMode: isCurrent ? (statusData?.current?.waveform_record_mode ?? null) : null,
     // B2: while the current song records, coverage follows the play frontier
     recordingActive: isCurrent && statusData?.current?.waveform_recording_status === "growing",
@@ -216,6 +217,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 // number 0..99, check mark at 100%/completed, red pulse while recording
                 coverage={coverage}
                 coverageDone={coverageDone}
+                coverageInvalidated={coverageInvalidated}
                 coveragePulsing={coveragePulsing}
                 coverageTestId="song-detail-waveform-coverage"
                 // D-584: waveform JSON export button next to the coverage circle (all

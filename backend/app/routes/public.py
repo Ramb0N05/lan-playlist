@@ -403,6 +403,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
     bpms: dict[str, float | None] = {}  # D-499: BPM per daemon recording (daemon mode only)
     keys: dict[str, dict | None] = {}  # D-515/D-518: {key, mode} per track (api mode only)
     complete: dict[str, bool] = {}  # D-536: complete flag per track (daemon mode only)
+    invalidated: dict[str, bool] = {}  # D-623: invalidated flag per track (daemon mode only)
     energies: dict[str, int | None] = {}  # D-549: energy score per daemon recording (daemon mode only)
     flags: dict[str, dict[str, list[str]] | None] = {}  # D-570: per-block feature flags per daemon recording (None = no flag data, daemon mode only)
     track_ids = [t.strip() for t in (ids or "").split(",") if t.strip()][:200]
@@ -427,6 +428,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
             bpms = waveform_recording.recordings_bpm(db, event.id, track_ids)  # D-499/D-519: daemon-reported
             keys = waveform_recording.recordings_keys(db, event.id, track_ids)  # D-519: daemon-reported keys map
             complete = waveform_recording.recordings_complete(db, event.id, track_ids)  # D-536: coverage == 1.0 per track
+            invalidated = waveform_recording.recordings_invalidated(db, event.id, track_ids)  # D-623: re-record pending
             energies = waveform_recording.recordings_energies(db, event.id, track_ids)  # D-549: energy scores
             flags = waveform_recording.recordings_flags(db, event.id, track_ids)  # D-570: feature flags (None per track without flag data)
     # D-515/D-518: in mode "api" the keys map comes from Spotify audio-features
@@ -435,7 +437,7 @@ def public_waveforms(ids: str = "", db: Session = Depends(get_db)):
 
         caches = {c.spotify_track_id: c for c in db.execute(select(TrackCache)).scalars().all()}
         keys = {t: track_key_of(caches.get(t)) for t in track_ids}
-    return {"waveforms": out, "bpms": bpms, "keys": keys, "complete": complete, "energies": energies, "flags": flags}  # D-536/D-549/D-570: maps empty in api/off mode
+    return {"waveforms": out, "bpms": bpms, "keys": keys, "complete": complete, "invalidated": invalidated, "energies": energies, "flags": flags}  # D-536/D-549/D-570/D-623: maps empty in api/off mode
 
 
 @router.get("/waveforms/{track_id}/export")

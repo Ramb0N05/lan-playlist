@@ -493,6 +493,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                 values: wf?.values ?? null,
                 isCurrent,
                 complete: waveforms.data?.completes?.[q.spotify_track_id ?? ""] ?? false,
+                invalidated: waveforms.data?.invalidated?.[q.spotify_track_id ?? ""] ?? false, // D-623
                 recordMode: isCurrent ? (s?.current?.waveform_record_mode ?? null) : null,
                 // B2: while the current song records, coverage follows the play frontier
                 recordingActive: isCurrent && s?.current?.waveform_recording_status === "growing",
@@ -520,6 +521,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   // completes map as the done fallback; pulse while recording
                   waveformCoverage={cov.coverage}
                   waveformCoverageDone={cov.done}
+                  waveformCoverageInvalidated={cov.invalidated}
                   waveformCoveragePulsing={cov.pulsing}
                   waveformEnergy={wfEnergy}
                   waveformFlags={wf?.flags ?? null}

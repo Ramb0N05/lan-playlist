@@ -52,7 +52,7 @@ const wave1990of2000 = new Array(2000).fill(null).map((v, i) => (i < 1990 ? [1, 
 // values fallback: not current -> present = non-null values; 300/600 -> 50, not done
 eq(
   cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isCurrent: false }),
-  { coverage: 50, done: false, pulsing: false },
+  { coverage: 50, done: false, invalidated: false, pulsing: false },
   "card: 300/600 values, not current -> 50, not done",
 );
 
@@ -69,7 +69,7 @@ eq(
 // frontier of the current play
 eq(
   cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: wave1990of2000, isCurrent: true, recordMode: "full_revalidation" }),
-  { coverage: 99, done: false, pulsing: true },
+  { coverage: 99, done: false, invalidated: false, pulsing: true },
   "D-579 card: current song 1990/2000 stored -> 99 (not the play frontier), pulsing in full_revalidation",
 );
 
@@ -77,7 +77,7 @@ eq(
 // (session gone, song no longer current) still shows 99, no drop back to a low value
 eq(
   cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: wave1990of2000, isCurrent: false, recordMode: null }),
-  { coverage: 99, done: false, pulsing: false },
+  { coverage: 99, done: false, invalidated: false, pulsing: false },
   "D-579 card: after play end the same stored wave still shows 99 (no drop)",
 );
 
@@ -92,21 +92,21 @@ eq(
 // a current song with a still-empty wave (fresh recording, nothing stored yet) -> 0
 eq(
   cardCoverage({ totalBlocks: 2000, durationMs: 200000, values: null, isCurrent: true, recordMode: "initial" }),
-  { coverage: 0, done: false, pulsing: true },
+  { coverage: 0, done: false, invalidated: false, pulsing: true },
   "D-579 card: current song without stored blocks yet -> 0, pulsing in initial",
 );
 
 // completes fallback: coverage < 100 but completes[track] -> done, no pulse even in initial mode
 eq(
   cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isCurrent: true, complete: true, recordMode: "initial" }),
-  { coverage: 50, done: true, pulsing: false },
+  { coverage: 50, done: true, invalidated: false, pulsing: false },
   "card: completes fallback -> done, no pulse",
 );
 
 // full coverage -> done via coverage >= 100
 eq(
   cardCoverage({ totalBlocks: 600, durationMs: 60000, values: new Array(600).fill([1, 1]), isCurrent: false }),
-  { coverage: 100, done: true, pulsing: false },
+  { coverage: 100, done: true, invalidated: false, pulsing: false },
   "card: 600/600 -> 100, done",
 );
 
@@ -163,6 +163,31 @@ eq(cardCoverage({ totalBlocks: 600, durationMs: 60000, values: wave300of600, isC
     "B2: frontier == totalBlocks -> 100%",
   );
 }
+
+// D-623: invalidated marker - only effective at done (100% coverage or complete flag);
+// below 100% the plain percentage stays and invalidated is false
+const fullWave = Array.from({ length: 600 }, () => [0.5, 0.5]);
+eq(
+  cardCoverage({ totalBlocks: 600, durationMs: 60000, values: fullWave, isCurrent: false, invalidated: true }),
+  { coverage: 100, done: true, invalidated: true, pulsing: false },
+  "D-623: invalidated + 100% -> done && invalidated (amber ! branch)",
+);
+eq(
+  cardCoverage({ totalBlocks: 600, durationMs: 60000, values: fullWave, isCurrent: false, complete: true, invalidated: true }).invalidated,
+  true,
+  "D-623: complete flag + invalidated -> invalidated true (done via complete)",
+);
+const halfWave = fullWave.slice(0, 300);
+eq(
+  cardCoverage({ totalBlocks: 600, durationMs: 60000, values: halfWave, isCurrent: false, invalidated: true }),
+  { coverage: 50, done: false, invalidated: false, pulsing: false },
+  "D-623: invalidated below 100% -> stays percentage, invalidated false",
+);
+eq(
+  cardCoverage({ totalBlocks: 600, durationMs: 60000, values: fullWave, isCurrent: false, invalidated: false }).invalidated,
+  false,
+  "D-623: not invalidated -> check mark path",
+);
 
 if (failures > 0) {
   console.error(`${failures} coverage_unit_check assertion(s) failed`);

@@ -32,6 +32,9 @@ html[data-theme="theme-light"] .bg-emerald-400 {
 html[data-theme="theme-light"] .bg-amber-800 {
   color: #fde68a; /* amber-200 */
 }
+html[data-theme="theme-light"] .bg-amber-600 {
+  color: #ecfdf5; /* amber-50 */
+}
 html[data-theme="theme-light"] .bg-neutral-700,
 html[data-theme="theme-light"] .bg-neutral-800,
 html[data-theme="theme-light"] .bg-neutral-800\/80,

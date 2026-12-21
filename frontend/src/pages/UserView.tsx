@@ -343,6 +343,7 @@ export function UserView() {
                 values: wf?.values ?? null,
                 isCurrent,
                 complete: waveforms.data?.completes?.[s.spotify_track_id ?? ""] ?? false,
+                invalidated: waveforms.data?.invalidated?.[s.spotify_track_id ?? ""] ?? false, // D-623
                 recordMode: isCurrent ? (status.data?.current?.waveform_record_mode ?? null) : null,
                 // B2: while the current song records, coverage follows the play frontier
                 recordingActive: isCurrent && status.data?.current?.waveform_recording_status === "growing",
@@ -364,6 +365,7 @@ export function UserView() {
                   waveformKey={wfKey}
                   waveformCoverage={cov.coverage}
                   waveformCoverageDone={cov.done}
+                  waveformCoverageInvalidated={cov.invalidated}
                   waveformCoveragePulsing={cov.pulsing}
                   waveformEnergy={wfEnergy}
                   waveformFlags={wf?.flags ?? null}
