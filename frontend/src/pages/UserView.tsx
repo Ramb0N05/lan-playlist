@@ -13,6 +13,7 @@ import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { cardCoverage } from "../lib/coverage";
 import { isRecordingActive } from "../lib/waveformLive";
+import { waveformBatchPredicate } from "../lib/waveformInvalidate";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
 import { applyTheme, DEFAULT_THEME, type ThemePlugin } from "../lib/theme";
@@ -52,13 +53,19 @@ export function UserView() {
   // D-486: on a song change (incl. "song playing" -> "no song") invalidate the shared
   // waveform queries so a finalized daemon recording shows without a reload (same prefix
   // as PublicHome - one invalidation covers both pages)
+  // D-636 (aendert D-486): like PublicHome (D-628) only the batches containing the PREVIOUS
+  // song are invalidated - a global invalidation also refetched the new song's batch while
+  // its live wave is growing, causing visible waveform reloads on every song change
   const prevWaveTrackRef = useRef<string | null>(null);
   useEffect(() => {
     const tid = status.data?.current?.spotify_track_id ?? null;
     const prev = prevWaveTrackRef.current;
     prevWaveTrackRef.current = tid;
     if (prev !== null && prev !== tid) {
-      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+      queryClient.invalidateQueries({
+        queryKey: ["waveforms"],
+        predicate: waveformBatchPredicate(prev),
+      });
     }
   }, [status.data?.current?.spotify_track_id, queryClient]);
   // D-493: controlled waveform refetch while the current song records (same rule as

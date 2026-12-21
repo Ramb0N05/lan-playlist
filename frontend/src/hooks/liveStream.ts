@@ -9,6 +9,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PublicStatus, WaveformEvent } from "../api/types";
 import { trackChangePatch, type TrackChangeEvent } from "../lib/trackChange";
+import { blocksDeltaPatch, type BlocksDelta } from "../lib/liveBlocks";
 import { waveformBatchPredicate } from "../lib/waveformInvalidate";
 import { noteMeasuredLatencyMs } from "./polling";
 
@@ -106,11 +107,14 @@ export function useStatusStream(enabled: boolean) {
       if (d.observed_at) lastSseObservedAt = d.observed_at;
       // D-632: the D-509 guard below must also protect the identity fields - a stale
       // poll answer (older observed_at, e.g. served before the device-row commit landed)
-      // must not restore the OLD song's title/track id over the pushed event. Only the
-      // identity/position fields join the guard; waveform_live & co. stay out so a
-      // replayed guard can never wipe live blocks delivered after the event.
+      // must not restore the OLD song's title/track id over the pushed event.
+      // D-636: the live fields join the guard as well (reset values of the old song / the
+      // new song's record mode from the event) - a stale poll answer for the OLD song must
+      // not re-import the old song's waveform_live/record_mode into the new current. The
+      // blocks handler below merges every applied delta into the guard afterwards, so the
+      // guard always carries the NEWEST live blocks and can never wipe newer ones.
       const guardPatch: CurrentPatch = {};
-      for (const k of ["title", "artist", "spotify_track_id", "song_id", "is_playing", "paused", "position_ms", "progress_ms", "observed_at"] as const) {
+      for (const k of ["title", "artist", "spotify_track_id", "song_id", "is_playing", "paused", "position_ms", "progress_ms", "observed_at", "waveform_live", "waveform_blocks_collected", "waveform_flags", "waveform_record_mode", "waveform_recording_status", "waveform_key", "waveform_bpm", "waveform_energy"] as const) {
         if (k in patch) (guardPatch as Record<string, unknown>)[k] = patch[k];
       }
       lastSsePatch = { ...(lastSsePatch ?? {}), ...guardPatch };
@@ -176,29 +180,23 @@ export function useStatusStream(enabled: boolean) {
       }
     });
     es.addEventListener("blocks", (ev) => {
-      const d = parse(ev);
-      // the backend sends the delta as a list of [block_index, [l, r]] pairs
-      const samples: [string | number, [number, number]][] = Array.isArray(d.samples) ? d.samples : Object.entries(d.samples ?? {});
-      // D-572: the blocks delta also carries the per-block feature flags [block_index, [flags]]
-      const flagEntries: [string | number, string[]][] = Array.isArray(d.feature_flags) ? d.feature_flags : [];
+      const d = parse(ev) as BlocksDelta;
+      // D-636: the delta carries the track it belongs to - a delta of ANOTHER song (e.g.
+      // a late delta of the previous song after a track change) must not be merged into
+      // the current live wave; the pure builder returns null on an identity mismatch.
+      // D-632/D-636: every applied delta is also merged into the D-509 guard patch, so a
+      // stale poll answer can never wipe or replace the newest live blocks either.
+      const applied: { patch: CurrentPatch | null } = { patch: null };
       queryClient.setQueryData<PublicStatus>(["public-status"], (old) => {
         if (!old || !old.current) return old;
-        const live = { ...(old.current.waveform_live ?? {}) };
-        for (const [k, v] of samples) live[String(k)] = v;
-        const flags = { ...(old.current.waveform_flags ?? {}) };
-        for (const [k, v] of flagEntries) flags[String(k)] = v;
-        // D-519: the blocks delta also carries the daemon-evaluated values (key/mode/bpm)
-        const patch: CurrentPatch = { waveform_live: live, waveform_blocks_collected: d.blocks_collected };
-        if (flagEntries.length > 0) patch.waveform_flags = flags;
-        if (d.bpm !== undefined && d.bpm !== null) patch.waveform_bpm = d.bpm;
-        // D-573: the blocks delta also carries the live energy score (recomputed by the
-        // backend after every merge_samples); a missing field changes nothing (backwards compatible)
-        if (d.energy !== undefined) patch.waveform_energy = d.energy ?? null;
-        if (d.track_key !== undefined && d.track_key !== null && d.track_mode !== undefined && d.track_mode !== null) {
-          patch.waveform_key = { key: d.track_key, mode: d.track_mode };
-        }
+        const patch = blocksDeltaPatch(old.current, d);
+        if (patch === null) return old;
+        applied.patch = patch;
         return { ...old, current: { ...old.current, ...patch } };
       });
+      if (applied.patch !== null) {
+        lastSsePatch = { ...(lastSsePatch ?? {}), ...applied.patch };
+      }
     });
     es.onerror = () => {
       if (es.readyState === EventSource.CLOSED) {

@@ -1,9 +1,12 @@
-// D-630/D-634: patch built from a pushed "track_change" SSE event - the new song identity is
-// applied to the cached public-status immediately, so the playhead switches within one
+// D-630/D-634/D-636: patch built from a pushed "track_change" SSE event - the new song identity
+// is applied to the cached public-status immediately, so the playhead switches within one
 // push (the status refetch follows right after for queue/details/duration). The live
 // waveform blocks of the OLD song are reset with the change. D-634: the record/analysis
 // fields of the old song are reset to null as well - until the refetch arrives they must
-// not keep showing the previous song's record mode/status/tonality/BPM/energy.
+// not keep showing the previous song's record mode/status/tonality/BPM/energy. D-636: when
+// the event carries the NEW song's record mode / row status (backend does since 0.44.4),
+// those values are applied instead of null, so the new song is marked as recording right
+// away and no stale poll answer can restore the old song's fields over them.
 export interface TrackChangeEvent {
   title?: string | null;
   artist?: string | null;
@@ -12,6 +15,8 @@ export interface TrackChangeEvent {
   spotify_track_id?: string | null;
   song_id?: number | null;
   observed_at?: string | null;
+  waveform_record_mode?: string | null; // D-636: record mode of the NEW song (absent on old backends)
+  waveform_recording_status?: string | null; // D-636: row status of the NEW song (absent on old backends)
 }
 
 export function trackChangePatch(ev: TrackChangeEvent): Record<string, unknown> {
@@ -19,8 +24,10 @@ export function trackChangePatch(ev: TrackChangeEvent): Record<string, unknown> 
     waveform_live: {},
     waveform_blocks_collected: 0,
     waveform_flags: null,
-    waveform_record_mode: null, // D-634: no stale record mode of the old song
-    waveform_recording_status: null, // D-634: no stale row status of the old song
+    // D-634/D-636: no stale record mode of the old song - the event's own value (new song)
+    // when present, else null until the refetch arrives
+    waveform_record_mode: ev.waveform_record_mode !== undefined ? (ev.waveform_record_mode ?? null) : null,
+    waveform_recording_status: ev.waveform_recording_status !== undefined ? (ev.waveform_recording_status ?? null) : null,
     waveform_key: null, // D-634: no stale tonality of the old song
     waveform_bpm: null, // D-634: no stale BPM of the old song
     waveform_energy: null, // D-634: no stale energy of the old song
