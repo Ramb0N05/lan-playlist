@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { engraveBlocks, type PlayheadEngraveState } from "../lib/playheadEngrave";
+import { engraveBlocks, engraveGeometry, type PlayheadEngraveState } from "../lib/playheadEngrave";
 import { playheadPercent } from "../lib/playhead";
 import { useSmoothProgress } from "./polling";
 import type { PublicStatus } from "../api/types";
 
-// D-626: laser-engraver animation state for the playhead sites (SongDetailDialog,
+// D-626/D-635: laser-engraver animation state for the playhead sites (SongDetailDialog,
 // PublicHome/UserView via QueueSongCard). Tracks the max eligible live block index
 // monotonically (endBlock never shrinks within a play) and derives the overlay
-// geometry: left = playhead percent, width = (endBlock+1)*100ms - progressMs.
+// geometry via engraveGeometry: the strip spans between the playhead and the last
+// new block and always ends at the playhead when the blocks lie left of it.
 export function usePlayheadEngrave(current: PublicStatus["current"] | null | undefined): PlayheadEngraveState | null {
   // D-626: same smoothed rAF progress as the playhead itself (usePlayhead), so the
   // engrave overlay's left edge tracks the rendered line exactly
@@ -36,7 +37,8 @@ export function usePlayheadEngrave(current: PublicStatus["current"] | null | und
     setPaused(current?.paused === true);
   }, [current?.paused]);
   if (!current) return null;
-  const widthMs = Math.max(0, (endBlock + 1) * 100 - progressMs);
-  const widthPercent = durationMs > 0 ? Math.min(100 - percent, (widthMs / durationMs) * 100) : 0;
-  return { active: res.active, paused, percent, widthPercent: Math.max(0, widthPercent) };
+  // D-635: overlay between playhead and last received block (left of the playhead
+  // in the normal case), sparks at the playhead edge
+  const geo = engraveGeometry(percent, endBlock, durationMs);
+  return { active: res.active, paused, percent, ...geo };
 }

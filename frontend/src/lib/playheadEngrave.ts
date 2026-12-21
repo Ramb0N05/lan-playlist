@@ -26,7 +26,25 @@ export interface PlayheadEngraveState {
   active: boolean;
   paused: boolean;
   percent: number; // playhead position in % of the song
-  widthPercent: number; // overlay width in % of the song (playhead -> last new block)
+  leftPercent: number; // D-635: overlay left edge in % (min of playhead and last-block percent)
+  widthPercent: number; // overlay width in % of the song (playhead <-> last new block)
+  sparkEdge: "left" | "right"; // D-635: overlay edge at the playhead (sparks sit there)
+}
+
+// D-635: overlay geometry - the strip spans between the playhead and the last
+// received block. Normally the newest blocks lie LEFT of the playhead (daemon
+// latency compensation), so the strip ends at the playhead and the playhead is its
+// right edge (sparkEdge "right"); when blocks arrive ahead of the playhead (anchor
+// extrapolation at song start) the strip starts at the playhead (sparkEdge "left").
+export function engraveGeometry(
+  percent: number,
+  endBlock: number,
+  durationMs: number,
+): { leftPercent: number; widthPercent: number; sparkEdge: "left" | "right" } {
+  const endPct = durationMs > 0 ? (((endBlock + 1) * 100) / durationMs) * 100 : 0;
+  const leftPercent = Math.min(percent, endPct);
+  const widthPercent = Math.min(Math.abs(percent - endPct), 100 - leftPercent);
+  return { leftPercent, widthPercent, sparkEdge: endPct <= percent ? "right" : "left" };
 }
 
 // longest run of consecutive indices in a sorted list of eligible blocks

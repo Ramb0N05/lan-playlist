@@ -4251,11 +4251,17 @@ def main() -> int:
                     "const en = li.querySelector(\"[data-testid='progress-bar-engrave']\");"
                     "const line = li.querySelector(\"[data-testid='progress-bar-line']\");"
                     "const bar = li.querySelector(\"[data-testid='progress-bar']\");"
-                    "return {enL: parseFloat(en.style.left), enW: parseFloat(en.style.width), lineL: line ? parseFloat(line.style.left) : null, barW: bar ? parseFloat(bar.style.width) : null, sparks: en.querySelectorAll('.playhead-engrave-spark').length};"
+                    "return {enL: parseFloat(en.style.left), enW: parseFloat(en.style.width), lineL: line ? parseFloat(line.style.left) : null, barW: bar ? parseFloat(bar.style.width) : null, edge: en.getAttribute('data-spark-edge'), sparks: en.querySelectorAll('.playhead-engrave-spark').length};"
                 )
-                assert geo["lineL"] is not None and abs(geo["lineL"] - geo["enL"]) < 1.0, f"D-625/D-626: line and engrave share the playhead position: {geo}"
-                # 13 s of 200 s = 6.5% playhead; last new block 129 -> (130*100ms - 13000ms) = 0 -> width clamps >= 0; use an earlier playhead for a positive width check
-                assert geo["enW"] >= 0, f"D-626: engrave width clamped >= 0: {geo}"
+                # D-635: the overlay spans between the playhead and the last received block;
+                # here the last block (129 -> end 13000 ms = 6.5 %) lies at/behind the 13 s
+                # playhead of 200 s, so the overlay must lie LEFT of the line and its right
+                # edge must be the playhead position (sparks at the playhead edge)
+                assert geo["lineL"] is not None, f"D-625/D-635: playhead line present: {geo}"
+                assert abs(geo["enL"] + geo["enW"] - geo["lineL"]) < 1.0, f"D-635: engrave right edge == playhead (overlay left of the line): {geo}"
+                assert geo["enL"] <= geo["lineL"] + 1.0, f"D-635: overlay starts at/left of the playhead: {geo}"
+                assert geo["enW"] >= 0, f"D-635: engrave width clamped >= 0: {geo}"
+                assert geo["edge"] == "right", f"D-635: sparks at the right (playhead) edge: {geo}"
                 assert geo["sparks"] == 3, f"D-626: three sparks at the playhead edge: {geo}"
                 # dialog: line + engrave inside the waveform container
                 has("cover-1").click()
