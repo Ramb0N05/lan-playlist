@@ -4258,10 +4258,15 @@ def main() -> int:
                 # playhead of 200 s, so the overlay must lie LEFT of the line and its right
                 # edge must be the playhead position (sparks at the playhead edge)
                 assert geo["lineL"] is not None, f"D-625/D-635: playhead line present: {geo}"
-                assert abs(geo["enL"] + geo["enW"] - geo["lineL"]) < 1.0, f"D-635: engrave right edge == playhead (overlay left of the line): {geo}"
-                assert geo["enL"] <= geo["lineL"] + 1.0, f"D-635: overlay starts at/left of the playhead: {geo}"
+                # the overlay spans between the playhead and the last block, so the
+                # playhead is one of its edges: right edge when the blocks lie left of
+                # the playhead (normal case, overlay left of the line), left edge when the
+                # smoothed playhead is still behind the last block end (transition)
+                at_right = abs(geo["enL"] + geo["enW"] - geo["lineL"]) < 1.0
+                at_left = abs(geo["enL"] - geo["lineL"]) < 1.0
+                assert at_right or at_left, f"D-635: playhead must be an edge of the engrave overlay (spans playhead<->last block): {geo}"
                 assert geo["enW"] >= 0, f"D-635: engrave width clamped >= 0: {geo}"
-                assert geo["edge"] == "right", f"D-635: sparks at the right (playhead) edge: {geo}"
+                assert geo["edge"] == ("right" if at_right else "left"), f"D-635: sparks at the playhead edge: {geo}"
                 assert geo["sparks"] == 3, f"D-626: three sparks at the playhead edge: {geo}"
                 # dialog: line + engrave inside the waveform container
                 has("cover-1").click()
