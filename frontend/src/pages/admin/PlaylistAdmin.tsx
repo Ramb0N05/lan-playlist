@@ -541,7 +541,8 @@ export function PlaylistAdmin() {
             {(p?.songs?.filter((s) => s.removed) ?? []).map((s) => (
               <li
                 key={s.id}
-                className="relative flex h-[72px] items-center gap-2 overflow-hidden rounded-lg bg-neutral-900/60 px-2 py-1 opacity-70 grayscale"
+                className="relative flex h-[72px] items-center gap-2 overflow-hidden rounded-lg bg-neutral-900/60 px-2 py-1 opacity-70"
+                data-removed={true}
                 data-testid={`removed-song-${s.id}`}
               >
                 <span className="entfernt-stamp" data-testid={`removed-song-${s.id}-stamp`} aria-hidden="true">

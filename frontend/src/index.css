@@ -310,8 +310,9 @@ body {
 
 /* R5: a removed card grays its whole content EXCEPT the ENTFERNT stamp - a filter on the
    li would gray the stamp too (a parent's filter cannot be undone by a child), so the
-   grayscale applies per child element and skips the stamp */
-li[data-removed="true"] > :not(.entfernt-stamp) {
+   grayscale applies per child element and skips the stamp; D-627: buttons (re-add /
+   hard-delete on the admin page) stay full color too, only cover/title/artist/duration gray */
+li[data-removed="true"] > :not(.entfernt-stamp):not(button) {
   filter: grayscale(1);
 }
 

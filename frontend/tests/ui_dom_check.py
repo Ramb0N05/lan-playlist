@@ -472,6 +472,16 @@ def main() -> int:
     if _pe.returncode != 0:
         print(_pe.stderr.strip())
         raise SystemExit("playhead_engrave_unit_check failed")
+    # D-628: targeted waveform invalidation on song change (only batches containing the
+    # previous track are matched) via plain Node
+    _wi = subprocess.run(
+        ["node", str(Path(__file__).parent / "waveform_invalidate_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_wi.stdout.strip())
+    if _wi.returncode != 0:
+        print(_wi.stderr.strip())
+        raise SystemExit("waveform_invalidate_unit_check failed")
     # D-572: feature-group unit check (majority exactly 50% -> priority, merge gap == shorter
     # length -> no merge, transitive merge, icon >= 24 px / height-3 / centered on y=50)
     _ff = subprocess.run(
@@ -2385,6 +2395,56 @@ def main() -> int:
             assert any("bob" in o for o in opts), f"user option missing: {opts}"
 
         check("admin-playlist", c_playlist)
+
+        def c_d627_admin_removed_stamp_buttons_color():
+            # D-627: on the admin page a removed song keeps the full-color red ENTFERNT
+            # stamp and normal colored re-add/hard-delete buttons; only the card content
+            # (cover/title/artist/duration) is grayscale. The li itself must not carry a
+            # grayscale class (a parent filter cannot be undone by children).
+            from sqlalchemy import select as _sel
+
+            def _mark(db):
+                song = db.execute(_sel(Song).where(Song.id == 2)).scalar_one()
+                song.removed_at = to_iso(datetime.now(timezone.utc))
+
+            def _unmark(db):
+                song = db.execute(_sel(Song).where(Song.id == 2)).scalar_one()
+                song.removed_at = None
+
+            _with_db("ui-test.db", _mark)
+            try:
+                driver.get(BACKEND_URL)  # full reload so the playlist query refetches
+                has("nav-logo")
+                has("nav-admin").click()
+                _settle(0.8)
+                has("tab-playlist").click()
+                li = has("removed-song-2")
+                cls = li.get_attribute("class") or ""
+                assert "grayscale" not in cls, f"D-627: li must not carry grayscale itself: {cls!r}"
+                assert "opacity-70" in cls, f"D-627: li keeps opacity-70: {cls!r}"
+                assert li.get_attribute("data-removed") == "true", "D-627: li must carry data-removed=true"
+                res = driver.execute_script(
+                    "const li = document.querySelector(\"[data-testid='removed-song-2']\");"
+                    "const cs = (el) => el ? getComputedStyle(el).filter : null;"
+                    "return {"
+                    " stamp: cs(li.querySelector(\"[data-testid='removed-song-2-stamp']\")),"
+                    " cover: cs(li.querySelector(\"[data-testid='removed-cover-2']\")),"
+                    " text: cs(li.querySelector(':scope > span:not(.entfernt-stamp)')),"
+                    " readd: cs(li.querySelector(\"[data-testid='readd-2']\")),"
+                    " hard: cs(li.querySelector(\"[data-testid='hard-delete-2']\"))"
+                    "};"
+                )
+                assert res["stamp"] == "none", f"D-627: stamp stays full color (filter none): {res['stamp']!r}"
+                assert res["readd"] == "none", f"D-627: re-add button not grayscale: {res['readd']!r}"
+                assert res["hard"] == "none", f"D-627: hard-delete button not grayscale: {res['hard']!r}"
+                assert res["cover"] == "grayscale(1)", f"D-627: cover grayscale: {res['cover']!r}"
+                assert res["text"] == "grayscale(1)", f"D-627: title/artist/duration grayscale: {res['text']!r}"
+            finally:
+                _with_db("ui-test.db", _unmark)
+                driver.get(BACKEND_URL)
+                has("nav-logo")
+
+        check("d627-admin-removed-stamp-buttons-color", c_d627_admin_removed_stamp_buttons_color)
 
         def c_d605_play_stats_clear_button():
             # D-605: clear-play-stats sits in the Songs heading row (softDanger, stats
