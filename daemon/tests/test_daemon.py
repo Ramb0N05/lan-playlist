@@ -141,19 +141,56 @@ def test_supervision_leaves_client_stopped_without_flag(monkeypatch):
     assert supervisor.supervise_tick(config) == "stopped"
 
 
-def test_config_requires_env(monkeypatch):
-    monkeypatch.delenv("DAEMON_APP_URL", raising=False)
-    monkeypatch.delenv("DAEMON_DEVICE_TOKEN", raising=False)
+def _isolated_cwd(monkeypatch, tmp_path):
+    """D-621: config comes from ./lan-playlist-daemon.toml in the cwd; isolate the
+    fixed search paths by chdir-ing into an empty tmp dir and pointing HOME there."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+def _write_toml(monkeypatch, tmp_path, extra: str = "") -> None:
+    """D-621: TOML-only config - write ./lan-playlist-daemon.toml into the cwd."""
+    _isolated_cwd(monkeypatch, tmp_path)
+    (tmp_path / "lan-playlist-daemon.toml").write_text(
+        'app_url = "http://app.test:8000"\ndevice_token = "toml-token"\n' + extra
+    )
+
+
+def test_config_requires_toml(monkeypatch, tmp_path):
+    _isolated_cwd(monkeypatch, tmp_path)
     with pytest.raises(SystemExit):
-        DaemonConfig.from_env()  # ANF-108: clear red error
+        DaemonConfig.from_toml()  # ANF-108: clear red error
 
 
-def test_config_from_env(monkeypatch):
-    monkeypatch.setenv("DAEMON_APP_URL", "http://192.168.1.10:8000")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    cfg = DaemonConfig.from_env()
+def test_config_from_toml_defaults(monkeypatch, tmp_path):
+    _isolated_cwd(monkeypatch, tmp_path)
+    (tmp_path / "lan-playlist-daemon.toml").write_text(
+        'app_url = "http://192.168.1.10:8000"\ndevice_token = "tok"\n'
+    )
+    cfg = DaemonConfig.from_toml()
     assert cfg.listener_port == 9753
     assert cfg.heartbeat_interval_sec == 1.0  # NFR-006: default 1 s (PLA-010)
+
+
+def test_config_env_vars_are_ignored(monkeypatch, tmp_path):
+    """D-621/ENV-1: DAEMON_* environment variables are never read - neither as
+    fallback for missing keys nor as an override of TOML values."""
+    _isolated_cwd(monkeypatch, tmp_path)
+    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
+    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "env-token")
+    monkeypatch.setenv("DAEMON_LISTENER_PORT", "1111")
+    # no TOML file -> env vars do not rescue the startup
+    with pytest.raises(SystemExit):
+        DaemonConfig.from_toml()
+    # TOML file present -> env vars do not override it
+    (tmp_path / "lan-playlist-daemon.toml").write_text(
+        'app_url = "http://toml.test"\ndevice_token = "toml-token"\n'
+    )
+    cfg = DaemonConfig.from_toml()
+    assert cfg.app_url == "http://toml.test"
+    assert cfg.device_token == "toml-token"
+    assert cfg.listener_port == 9753  # not 1111 from the env var
 
 
 async def test_heartbeat_posts_to_app_with_token():
@@ -189,8 +226,8 @@ async def test_heartbeat_posts_to_app_with_token():
 
 
 def test_config_from_toml(tmp_path, monkeypatch):
-    cfg_file = tmp_path / "config.toml"
-    cfg_file.write_text(
+    _isolated_cwd(monkeypatch, tmp_path)
+    (tmp_path / "lan-playlist-daemon.toml").write_text(
         'app_url = "http://app.test:8000"\n'
         'device_token = "toml-token"\n'
         'spotify_executable_path = "/usr/bin/spotify"\n'
@@ -198,10 +235,7 @@ def test_config_from_toml(tmp_path, monkeypatch):
         'listener_port = 9999\n'
         'heartbeat_interval_sec = 15\n'
     )
-    monkeypatch.setenv("DAEMON_CONFIG", str(cfg_file))
-    monkeypatch.delenv("DAEMON_APP_URL", raising=False)
-    monkeypatch.delenv("DAEMON_DEVICE_TOKEN", raising=False)
-    cfg = DaemonConfig.from_env()
+    cfg = DaemonConfig.from_toml()
     assert cfg.app_url == "http://app.test:8000"
     assert cfg.device_token == "toml-token"
     assert cfg.listener_port == 9999
@@ -209,12 +243,17 @@ def test_config_from_toml(tmp_path, monkeypatch):
     assert cfg.restart_on_exit is True
 
 
-def test_config_env_fallback_still_works(monkeypatch):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "env-token")
-    cfg = DaemonConfig.from_env()
-    assert cfg.device_token == "env-token"
+def test_config_search_order_cwd_first(tmp_path, monkeypatch):
+    """D-621/ENV-2: ./lan-playlist-daemon.toml in the cwd wins over the user config
+    path (~/.config/lan-playlist-daemon/config.toml)."""
+    _isolated_cwd(monkeypatch, tmp_path)
+    user_cfg = tmp_path / ".config" / "lan-playlist-daemon"
+    user_cfg.mkdir(parents=True)
+    (user_cfg / "config.toml").write_text('app_url = "http://user.test"\ndevice_token = "user"\n')
+    (tmp_path / "lan-playlist-daemon.toml").write_text('app_url = "http://cwd.test"\ndevice_token = "cwd"\n')
+    cfg = DaemonConfig.from_toml()
+    assert cfg.app_url == "http://cwd.test"
+    assert cfg.device_token == "cwd"
 
 
 class FakeControlOpenUri:
@@ -410,47 +449,35 @@ def test_mpris_call_raises_without_any_binding(monkeypatch):
 # --- PLA-010: heartbeat_interval_sec default 1 s, range 0.5..30, float ---
 
 
-def test_config_heartbeat_default_is_one_second(monkeypatch):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    monkeypatch.delenv("DAEMON_HEARTBEAT_INTERVAL_SEC", raising=False)
-    cfg = DaemonConfig.from_env()
+def test_config_heartbeat_default_is_one_second(monkeypatch, tmp_path):
+    _write_toml(monkeypatch, tmp_path)
+    cfg = DaemonConfig.from_toml()
     assert cfg.heartbeat_interval_sec == 1.0
 
 
-def test_config_heartbeat_rejects_out_of_range(monkeypatch):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "0.3")
+def test_config_heartbeat_rejects_out_of_range(monkeypatch, tmp_path):
+    _write_toml(monkeypatch, tmp_path, "heartbeat_interval_sec = 0.3\n")
     with pytest.raises(SystemExit) as exc:
-        DaemonConfig.from_env()
+        DaemonConfig.from_toml()
     assert exc.value.code == 2
-    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "31")
+    _write_toml(monkeypatch, tmp_path, "heartbeat_interval_sec = 31\n")
     with pytest.raises(SystemExit):
-        DaemonConfig.from_env()
+        DaemonConfig.from_toml()
 
 
-def test_config_heartbeat_accepts_float_boundaries(monkeypatch):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "0.5")
-    assert DaemonConfig.from_env().heartbeat_interval_sec == 0.5
-    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "30")
-    assert DaemonConfig.from_env().heartbeat_interval_sec == 30.0
-    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "2.5")
-    assert DaemonConfig.from_env().heartbeat_interval_sec == 2.5
+def test_config_heartbeat_accepts_float_boundaries(monkeypatch, tmp_path):
+    _write_toml(monkeypatch, tmp_path, "heartbeat_interval_sec = 0.5\n")
+    assert DaemonConfig.from_toml().heartbeat_interval_sec == 0.5
+    _write_toml(monkeypatch, tmp_path, "heartbeat_interval_sec = 30\n")
+    assert DaemonConfig.from_toml().heartbeat_interval_sec == 30.0
+    _write_toml(monkeypatch, tmp_path, "heartbeat_interval_sec = 2.5\n")
+    assert DaemonConfig.from_toml().heartbeat_interval_sec == 2.5
 
 
-def test_config_heartbeat_rejects_non_numeric(monkeypatch):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    monkeypatch.setenv("DAEMON_HEARTBEAT_INTERVAL_SEC", "abc")
+def test_config_heartbeat_rejects_non_numeric(monkeypatch, tmp_path):
+    _write_toml(monkeypatch, tmp_path, 'heartbeat_interval_sec = "abc"\n')
     with pytest.raises(SystemExit) as exc:
-        DaemonConfig.from_env()
+        DaemonConfig.from_toml()
     assert exc.value.code == 2
 
 
@@ -3120,42 +3147,25 @@ async def test_d516_listener_waveform_record_command():
 # --- D-538: output latency compensation (config, providers, heartbeat wiring) ---
 
 
-def _d538_env(monkeypatch):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", raising=False)
+def test_config_waveform_latency_default_zero(monkeypatch, tmp_path):
+    _write_toml(monkeypatch, tmp_path)
+    assert DaemonConfig.from_toml().waveform_latency_compensation_ms == 0.0
 
 
-def test_config_waveform_latency_default_zero(monkeypatch):
-    _d538_env(monkeypatch)
-    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 0.0
-
-
-def test_config_waveform_latency_env_float_and_clamp(monkeypatch):
-    _d538_env(monkeypatch)
-    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "123.5")
-    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 123.5
-    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "-10")
-    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 0.0  # clamped to 0
-    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "99999")
-    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 5000.0  # clamped to 5000
-    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", "abc")
-    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 0.0  # non-numeric -> default
+def test_config_waveform_latency_toml_float_and_clamp(monkeypatch, tmp_path):
+    _write_toml(monkeypatch, tmp_path, "waveform_latency_compensation_ms = 123.5\n")
+    assert DaemonConfig.from_toml().waveform_latency_compensation_ms == 123.5
+    _write_toml(monkeypatch, tmp_path, "waveform_latency_compensation_ms = -10\n")
+    assert DaemonConfig.from_toml().waveform_latency_compensation_ms == 0.0  # clamped to 0
+    _write_toml(monkeypatch, tmp_path, "waveform_latency_compensation_ms = 99999\n")
+    assert DaemonConfig.from_toml().waveform_latency_compensation_ms == 5000.0  # clamped to 5000
+    _write_toml(monkeypatch, tmp_path, 'waveform_latency_compensation_ms = "abc"\n')
+    assert DaemonConfig.from_toml().waveform_latency_compensation_ms == 0.0  # non-numeric -> default
 
 
 def test_config_waveform_latency_from_toml(tmp_path, monkeypatch):
-    cfg_file = tmp_path / "config.toml"
-    cfg_file.write_text(
-        'app_url = "http://app.test:8000"\n'
-        'device_token = "toml-token"\n'
-        'waveform_latency_compensation_ms = 250.5\n'
-    )
-    monkeypatch.setenv("DAEMON_CONFIG", str(cfg_file))
-    monkeypatch.delenv("DAEMON_APP_URL", raising=False)
-    monkeypatch.delenv("DAEMON_DEVICE_TOKEN", raising=False)
-    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_COMPENSATION_MS", raising=False)
-    assert DaemonConfig.from_env().waveform_latency_compensation_ms == 250.5
+    _write_toml(monkeypatch, tmp_path, "waveform_latency_compensation_ms = 250.5\n")
+    assert DaemonConfig.from_toml().waveform_latency_compensation_ms == 250.5
 
 
 # pactl list sinks fixture of the user's Logitech G933 dongle under PipeWire:
@@ -3241,7 +3251,7 @@ def test_linux_default_output_latency_alsa_ringbuffer_fallback(monkeypatch, tmp_
     from daemon.devices import linux as devices
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))  # isolate the D-596 state file
-    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
+    monkeypatch.setattr(devices, "_alsa_factor_override", None)  # restored at teardown
     _patch_pactl_sinks(monkeypatch, devices, PACTL_SINKS_RINGBUFFER_ONLY, "alsa_output.usb-Generic-00.analog-stereo")
     info = devices.default_output_latency()
     # D-596: damped by the calibrated factor 0.5 (raw 682.67 ms -> 341.33 ms)
@@ -3254,16 +3264,17 @@ def test_linux_default_output_latency_alsa_ringbuffer_fallback(monkeypatch, tmp_
 # --- D-596: alsa-ring-buffer damping factor (calibrated, cached in the state file) ---
 
 
-def test_d596_alsa_factor_env_override_and_cache(tmp_path, monkeypatch):
+def test_d596_alsa_factor_config_override_and_cache(tmp_path, monkeypatch):
     from daemon.devices import linux as devices
 
+    monkeypatch.setattr(devices, "_alsa_factor_override", None)  # restored at teardown
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", "0.25")
+    devices.set_alsa_ring_buffer_latency_factor(0.25)
     assert devices._alsa_factor() == pytest.approx(0.25)
-    # env wins over cache
+    # explicit override wins over cache
     devices.save_cached_alsa_factor(0.9, "test")
     assert devices._alsa_factor() == pytest.approx(0.25)
-    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR")
+    devices.set_alsa_ring_buffer_latency_factor(None)
     assert devices._alsa_factor() == pytest.approx(0.9)  # cached value from the state file
     # clamped on load
     devices.save_cached_alsa_factor(99.0, "test")
@@ -3275,8 +3286,8 @@ def test_d596_alsa_factor_env_override_and_cache(tmp_path, monkeypatch):
 def test_d596_factor_measured_once_against_pactl_latency_transient(tmp_path, monkeypatch, caplog):
     from daemon.devices import linux as devices
 
+    monkeypatch.setattr(devices, "_alsa_factor_override", None)  # restored at teardown
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
     # PulseAudio sink WITH ring-buffer properties (rate 44100 Hz): pactl latency
     # 123456 usec = 123.456 ms, ring raw = 512*64/44100*1000 = 742.04 ms
     # -> measured factor = 123.456/742.04 ~ 0.1664
@@ -3297,19 +3308,15 @@ def test_d596_factor_measured_once_against_pactl_latency_transient(tmp_path, mon
     assert not any("factor measured" in r.message for r in caplog.records)
 
 
-def test_d596_config_alsa_factor_toml_and_env(monkeypatch, tmp_path):
-    _d538_env(monkeypatch)
-    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
-    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor is None
-    monkeypatch.setenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", "0.33")
-    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor == pytest.approx(0.33)
-    monkeypatch.setenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", "abc")
-    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor is None  # non-numeric -> None
-    cfg_file = tmp_path / "config.toml"
-    cfg_file.write_text('app_url = "http://app.test"\ndevice_token = "t"\nalsa_ring_buffer_latency_factor = 0.42\n')
-    monkeypatch.setenv("DAEMON_CONFIG", str(cfg_file))
-    monkeypatch.delenv("DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR", raising=False)
-    assert DaemonConfig.from_env().alsa_ring_buffer_latency_factor == pytest.approx(0.42)
+def test_d596_config_alsa_factor_toml_only(monkeypatch, tmp_path):
+    _write_toml(monkeypatch, tmp_path)
+    assert DaemonConfig.from_toml().alsa_ring_buffer_latency_factor is None
+    _write_toml(monkeypatch, tmp_path, "alsa_ring_buffer_latency_factor = 0.33\n")
+    assert DaemonConfig.from_toml().alsa_ring_buffer_latency_factor == pytest.approx(0.33)
+    _write_toml(monkeypatch, tmp_path, 'alsa_ring_buffer_latency_factor = "abc"\n')
+    assert DaemonConfig.from_toml().alsa_ring_buffer_latency_factor is None  # non-numeric -> None
+    _write_toml(monkeypatch, tmp_path, "alsa_ring_buffer_latency_factor = 0.42\n")
+    assert DaemonConfig.from_toml().alsa_ring_buffer_latency_factor == pytest.approx(0.42)
 
 
 def test_linux_default_output_latency_empty_block_is_zero_none_source(monkeypatch):
@@ -3604,26 +3611,17 @@ def test_d610_normalize_mode_and_invalid_fallback():
     assert probe.mode == "active"
 
 
-def test_d610_config_latency_mode_toml_env_and_invalid(monkeypatch, tmp_path):
+def test_d610_config_latency_mode_toml_and_invalid(monkeypatch, tmp_path):
     from daemon.config import DaemonConfig
 
-    base_env = {
-        "DAEMON_APP_URL": "http://app.test",
-        "DAEMON_DEVICE_TOKEN": "tok",
-        "DAEMON_CONFIG": str(tmp_path / "cfg.toml"),
-    }
-    for k, v in base_env.items():
-        monkeypatch.setenv(k, v)
-    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_MODE", raising=False)
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_latency_mode='hybrid'\n")
-    assert DaemonConfig.from_env().waveform_latency_mode == "hybrid"
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_latency_mode='bogus'\n")
-    assert DaemonConfig.from_env().waveform_latency_mode == "active"  # invalid -> default
-    monkeypatch.setenv("DAEMON_WAVEFORM_LATENCY_MODE", "click")
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\n")
-    assert DaemonConfig.from_env().waveform_latency_mode == "click"  # env fallback
-    monkeypatch.delenv("DAEMON_WAVEFORM_LATENCY_MODE", raising=False)
-    assert DaemonConfig.from_env().waveform_latency_mode == "active"  # default
+    _write_toml(monkeypatch, tmp_path, "waveform_latency_mode = 'hybrid'\n")
+    assert DaemonConfig.from_toml().waveform_latency_mode == "hybrid"
+    _write_toml(monkeypatch, tmp_path, "waveform_latency_mode = 'bogus'\n")
+    assert DaemonConfig.from_toml().waveform_latency_mode == "active"  # invalid -> default
+    _write_toml(monkeypatch, tmp_path, "waveform_latency_mode = 'click'\n")
+    assert DaemonConfig.from_toml().waveform_latency_mode == "click"
+    _write_toml(monkeypatch, tmp_path)
+    assert DaemonConfig.from_toml().waveform_latency_mode == "active"  # default
 
 
 def test_d610_ttfb_measurement_logs_and_caches(tmp_path, caplog):
@@ -3848,24 +3846,17 @@ async def test_d610_heartbeat_measures_at_start_uses_measured_for_drain_and_reme
 # --- D-611 (P5): waveform_auto_latency - auto-apply of the measured loopback latency ---
 
 
-def test_d611_config_auto_latency_toml_env_invalid(monkeypatch, tmp_path):
+def test_d611_config_auto_latency_toml_and_invalid(monkeypatch, tmp_path):
     from daemon.config import DaemonConfig
 
-    monkeypatch.setenv("DAEMON_APP_URL", "http://app.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    monkeypatch.setenv("DAEMON_CONFIG", str(tmp_path / "cfg.toml"))
-    monkeypatch.delenv("DAEMON_WAVEFORM_AUTO_LATENCY", raising=False)
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\n")
-    assert DaemonConfig.from_env().waveform_auto_latency is True  # default
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_auto_latency=false\n")
-    assert DaemonConfig.from_env().waveform_auto_latency is False
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_auto_latency=true\n")
-    assert DaemonConfig.from_env().waveform_auto_latency is True
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\nwaveform_auto_latency='bogus'\n")
-    assert DaemonConfig.from_env().waveform_auto_latency is True  # invalid -> default true
-    (tmp_path / "cfg.toml").write_text("app_url='http://app.test'\ndevice_token='tok'\n")
-    monkeypatch.setenv("DAEMON_WAVEFORM_AUTO_LATENCY", "0")
-    assert DaemonConfig.from_env().waveform_auto_latency is False  # env fallback
+    _write_toml(monkeypatch, tmp_path)
+    assert DaemonConfig.from_toml().waveform_auto_latency is True  # default
+    _write_toml(monkeypatch, tmp_path, "waveform_auto_latency = false\n")
+    assert DaemonConfig.from_toml().waveform_auto_latency is False
+    _write_toml(monkeypatch, tmp_path, "waveform_auto_latency = true\n")
+    assert DaemonConfig.from_toml().waveform_auto_latency is True
+    _write_toml(monkeypatch, tmp_path, "waveform_auto_latency = 'bogus'\n")
+    assert DaemonConfig.from_toml().waveform_auto_latency is True  # invalid -> default true
 
 
 class _D611Capture(_D610Capture):

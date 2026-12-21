@@ -216,3 +216,22 @@ def test_b10_unit_template_killmode_mixed(harness):
     assert r.returncode == 0, r.stderr
     installed = (harness["system_dir"] / "lan-playlist-daemon.service").read_text()
     assert re.search(r"^KillMode=mixed$", installed, re.M), installed
+
+
+def test_d621_installed_unit_has_no_daemon_env_or_environmentfile(harness):
+    """D-621/ENV-1: the daemon reads its TOML config from fixed search paths - the
+    generated systemd unit must not set DAEMON_CONFIG or an EnvironmentFile for it."""
+    r = run_install(harness, "inactive")
+    assert r.returncode == 0, r.stderr
+    installed = (harness["system_dir"] / "lan-playlist-daemon.service").read_text()
+    assert "DAEMON_CONFIG" not in installed, installed
+    assert not re.search(r"^EnvironmentFile=", installed, re.M), installed
+    # config template contains all documented keys and no env-based comments
+    cfg = (harness["tmp"] / "config.toml").read_text()
+    for key in (
+        "app_url", "device_token", "spotify_executable_path", "restart_on_exit",
+        "listener_port", "heartbeat_interval_sec", "waveform_latency_compensation_ms",
+        "alsa_ring_buffer_latency_factor", "waveform_latency_mode", "waveform_auto_latency",
+        "plugins_dir", "plugins_enabled", "allow_unsigned", "signing_pubkey",
+    ):
+        assert key in cfg, key

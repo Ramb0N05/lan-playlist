@@ -358,55 +358,71 @@ def test_heartbeat_loop_sends_plugin_status(tmp_path):
 # --- PLG-ANF-006: config keys --------------------------------------------------
 
 
-def test_config_plugin_keys_env_fallback(monkeypatch, tmp_path):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
-    monkeypatch.setenv("DAEMON_PLUGINS_DIR", str(tmp_path / "plugs"))
+def _toml_cwd(monkeypatch, tmp_path, body: str):
+    """D-621: write ./lan-playlist-daemon.toml into an isolated cwd (HOME redirected)."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "lan-playlist-daemon.toml").write_text(body)
+
+
+def test_config_plugin_keys_env_ignored(monkeypatch, tmp_path):
+    """D-621/ENV-1: DAEMON_* env vars are ignored; plugin keys come from the TOML."""
+    monkeypatch.setenv("DAEMON_PLUGINS_DIR", str(tmp_path / "env-plugs"))
     monkeypatch.setenv("DAEMON_PLUGINS_ENABLED", "false")
-    monkeypatch.delenv("DAEMON_ALLOW_UNSIGNED", raising=False)
-    monkeypatch.delenv("DAEMON_SIGNING_PUBKEY", raising=False)
-    cfg = DaemonConfig.from_env()
-    assert cfg.plugins_dir == str(tmp_path / "plugs")
+    monkeypatch.setenv("DAEMON_ALLOW_UNSIGNED", "false")
+    monkeypatch.setenv("DAEMON_SIGNING_PUBKEY", "ab" * 32)
+    _toml_cwd(
+        monkeypatch,
+        tmp_path,
+        'app_url = "http://app.test"\n'
+        'device_token = "tok"\n'
+        f'plugins_dir = "{tmp_path}/plugs"\n'
+        "plugins_enabled = false\n",
+    )
+    cfg = DaemonConfig.from_toml()
+    assert cfg.plugins_dir == f"{tmp_path}/plugs"  # TOML wins over DAEMON_PLUGINS_DIR
     assert cfg.plugins_enabled is False
-    assert cfg.signing_pubkey is None
-    assert cfg.allow_unsigned is True  # no pubkey -> unsigned allowed (DEC-4)
+    assert cfg.signing_pubkey is None  # env pubkey ignored
+    assert cfg.allow_unsigned is True  # no pubkey in TOML -> unsigned allowed (DEC-4)
 
 
-def test_config_allow_unsigned_default_derives_from_pubkey(monkeypatch):
-    monkeypatch.delenv("DAEMON_CONFIG", raising=False)
-    monkeypatch.setenv("DAEMON_APP_URL", "http://env.test")
-    monkeypatch.setenv("DAEMON_DEVICE_TOKEN", "tok")
+def test_config_allow_unsigned_default_derives_from_pubkey(monkeypatch, tmp_path):
     key = make_key()
     pub_hex = key.public_key().public_bytes_raw().hex()
-    monkeypatch.setenv("DAEMON_SIGNING_PUBKEY", pub_hex)
-    monkeypatch.delenv("DAEMON_ALLOW_UNSIGNED", raising=False)
-    cfg = DaemonConfig.from_env()
+    _toml_cwd(
+        monkeypatch,
+        tmp_path,
+        'app_url = "http://app.test"\n'
+        'device_token = "tok"\n'
+        f'signing_pubkey = "{pub_hex}"\n',
+    )
+    cfg = DaemonConfig.from_toml()
     assert cfg.signing_pubkey == pub_hex
     assert cfg.allow_unsigned is False  # pubkey set -> unsigned rejected by default
-    monkeypatch.setenv("DAEMON_ALLOW_UNSIGNED", "true")
-    cfg = DaemonConfig.from_env()
+    _toml_cwd(
+        monkeypatch,
+        tmp_path,
+        'app_url = "http://app.test"\n'
+        'device_token = "tok"\n'
+        f'signing_pubkey = "{pub_hex}"\n'
+        "allow_unsigned = true\n",
+    )
+    cfg = DaemonConfig.from_toml()
     assert cfg.allow_unsigned is True
 
 
 def test_config_plugin_keys_from_toml(monkeypatch, tmp_path):
-    cfg_file = tmp_path / "cfg.toml"
-    nl = chr(10)
-    cfg_file.write_text(
-        nl.join(
-            [
-                'app_url = "http://app.test"',
-                'device_token = "tok"',
-                'plugins_dir = "/tmp/plugs"',
-                "plugins_enabled = true",
-                "allow_unsigned = true",
-                'signing_pubkey = "' + "ab" * 32 + '"',
-            ]
-        )
-        + nl
+    _toml_cwd(
+        monkeypatch,
+        tmp_path,
+        'app_url = "http://app.test"\n'
+        'device_token = "tok"\n'
+        'plugins_dir = "/tmp/plugs"\n'
+        "plugins_enabled = true\n"
+        "allow_unsigned = true\n"
+        'signing_pubkey = "' + "ab" * 32 + '"\n',
     )
-    monkeypatch.setenv("DAEMON_CONFIG", str(cfg_file))
-    cfg = DaemonConfig.from_env()
+    cfg = DaemonConfig.from_toml()
     assert cfg.plugins_dir == "/tmp/plugs"
     assert cfg.plugins_enabled is True
     assert cfg.allow_unsigned is True
