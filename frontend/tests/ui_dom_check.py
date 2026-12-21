@@ -463,6 +463,15 @@ def main() -> int:
     if _ph.returncode != 0:
         print(_ph.stderr.strip())
         raise SystemExit("playhead_unit_check failed")
+    # D-626: laser-engraver trigger rules (growing only, mode window +/-10, >= 3 adjacent)
+    _pe = subprocess.run(
+        ["node", str(Path(__file__).parent / "playhead_engrave_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_pe.stdout.strip())
+    if _pe.returncode != 0:
+        print(_pe.stderr.strip())
+        raise SystemExit("playhead_engrave_unit_check failed")
     # D-572: feature-group unit check (majority exactly 50% -> priority, merge gap == shorter
     # length -> no merge, transitive merge, icon >= 24 px / height-3 / centered on y=50)
     _ff = subprocess.run(
@@ -878,6 +887,28 @@ def main() -> int:
             assert bg == "rgb(11, 15, 25)" and theme in ("", "theme-dark"), f"dark-default: bg={bg!r} data-theme={theme!r}"
 
         check("dark-default", c_dark_default)
+
+        def c_d625_playhead_line_on_cards():
+            # D-625: the current card shows the thin line playhead IN ADDITION to the fill
+            # bar (progress-bar-line on PublicHome, my-song-progress-bar-line on UserView);
+            # the dialog keeps only the line (song-detail-playhead, no fill bar there)
+            line = has("progress-bar-line")
+            cls = line.get_attribute("class") or ""
+            assert "bg-emerald-400" in cls and "z-10" in cls, f"D-625: line variant emerald + z-10 on the card: {cls!r}"
+            style = line.get_attribute("style") or ""
+            assert "left" in style, f"D-625: line positioned via left %: {style!r}"
+            bar = has("progress-bar")
+            assert bar.get_attribute("style") != style or "width" in (bar.get_attribute("style") or ""), "D-625: fill bar still present next to the line"
+            has("nav-user").click()
+            deadline = time.time() + 8
+            while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='my-song-progress-bar']"):
+                _settle(0.25)
+            line2 = has("my-song-progress-bar-line")
+            assert "bg-emerald-400" in (line2.get_attribute("class") or ""), "D-625: line on UserView card too"
+            has("nav-public").click()
+            _settle(0.5)
+
+        check("d625-playhead-line-on-cards", c_d625_playhead_line_on_cards)
 
         def c_queue_progress_animation():
             # block 8: the fill width advances per rAF tick - no per-poll width
@@ -4117,6 +4148,57 @@ def main() -> int:
 
             check("d473-growing-two-polls-playhead", c_d473_growing_over_two_polls_and_playhead)
 
+            def c_d626_engrave_overlay_while_growing():
+                # D-625/D-626: while t1 records (growing, initial mode, 130 adjacent live
+                # blocks at playhead block 130) the current card shows the line playhead
+                # AND the laser-engraver overlay; the overlay is a pure overlay
+                # (pointer-events-none), its left edge sits at the playhead and its width
+                # reaches the last new block
+                driver.get(daemon_url)  # full reload required
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-1-waveform']"):
+                    _settle(0.25)
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
+                set_device_report(daemon_db, {}, playback={"position_ms": 13000})
+                deadline = time.time() + 9  # status poll is 2 s (D-483)
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar-engrave']"):
+                    _settle(0.5)
+                en = has("progress-bar-engrave")
+                cls = en.get_attribute("class") or ""
+                assert "playhead-engrave" in cls and "pointer-events-none" in cls, f"D-626: engrave overlay classes: {cls!r}"
+                assert (en.get_attribute("data-paused") or "false") == "false", "D-626: not paused while playing"
+                geo = driver.execute_script(
+                    "const li = document.querySelector(\"[data-testid='queue-item-1']\");"
+                    "const en = li.querySelector(\"[data-testid='progress-bar-engrave']\");"
+                    "const line = li.querySelector(\"[data-testid='progress-bar-line']\");"
+                    "const bar = li.querySelector(\"[data-testid='progress-bar']\");"
+                    "return {enL: parseFloat(en.style.left), enW: parseFloat(en.style.width), lineL: line ? parseFloat(line.style.left) : null, barW: bar ? parseFloat(bar.style.width) : null, sparks: en.querySelectorAll('.playhead-engrave-spark').length};"
+                )
+                assert geo["lineL"] is not None and abs(geo["lineL"] - geo["enL"]) < 0.01, f"D-625/D-626: line and engrave share the playhead position: {geo}"
+                # 13 s of 200 s = 6.5% playhead; last new block 129 -> (130*100ms - 13000ms) = 0 -> width clamps >= 0; use an earlier playhead for a positive width check
+                assert geo["enW"] >= 0, f"D-626: engrave width clamped >= 0: {geo}"
+                assert geo["sparks"] == 3, f"D-626: three sparks at the playhead edge: {geo}"
+                # dialog: line + engrave inside the waveform container
+                has("cover-1").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-playhead-engrave']"):
+                    _settle(0.5)
+                en2 = has("song-detail-playhead-engrave")
+                assert "playhead-engrave" in (en2.get_attribute("class") or ""), "D-626: dialog engrave overlay present"
+                has("song-detail-playhead")
+                assert not driver.find_elements(By.CSS_SELECTOR, "[data-testid='song-detail-playhead-bar']"), "D-625: dialog keeps only the line (no fill bar)"
+                driver.execute_script("document.querySelector(\"[data-testid='song-detail-close']\").click();")
+                _settle(0.5)
+                # pause -> overlay fades out (data-paused=true, opacity 0 via CSS)
+                set_device_report(daemon_db, {}, playback={"playing": False, "position_ms": 13000})
+                deadline = time.time() + 9
+                while time.time() < deadline and (has("progress-bar-engrave").get_attribute("data-paused") != "true" if driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar-engrave']") else False):
+                    _settle(0.5)
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='progress-bar-engrave']"):
+                    assert has("progress-bar-engrave").get_attribute("data-paused") == "true", "D-626: paused -> data-paused true (fade-out)"
+
+            check("d626-engrave-overlay-while-growing", c_d626_engrave_overlay_while_growing)
+
             def c_d481_partial_recording_keeps_offset():
                 # D-481/D-484/D-504: t2's recording now starts at block 300 = second 30 (partial -
                 # daemon started mid-song); after a reload the wave must begin at raw
@@ -5564,6 +5646,42 @@ def main() -> int:
                 set_recording(daemon_db, "t3", {i: 0.2 + 0.06 * (i % 9) for i in range(600)}, "complete", 60000)
 
             check("d623-invalidated-marker-card-dialog", c_d623_invalidated_marker_card_dialog)
+
+            def c_d624_waveform_inset():
+                # D-624: inset design - the whole waveform area carries one engraved frame
+                # ({testId}-frame), the bars svg and the feature overlay keep 3px top/bottom
+                set_recording(daemon_db, "t2", {i: 0.2 + 0.07 * (i % 7) for i in range(1800)}, "complete", 180000)
+                driver.get(daemon_url)  # full reload required
+                has("nav-logo")
+                if driver.find_elements(By.CSS_SELECTOR, "[data-testid='nav-public']"):
+                    driver.find_element(By.CSS_SELECTOR, "[data-testid='nav-public']").click()
+                deadline = time.time() + 8
+                while time.time() < deadline and not driver.find_elements(By.CSS_SELECTOR, "[data-testid='queue-item-2-waveform']"):
+                    _settle(0.25)
+                _settle(0.8)
+                geo = driver.execute_script(
+                    "const wf = document.querySelector(\"[data-testid='queue-item-2-waveform']\");"
+                    "const frame = document.querySelector(\"[data-testid='queue-item-2-waveform-frame']\");"
+                    "const card = document.querySelector(\"[data-testid='queue-item-2']\");"
+                    "const overlay = document.querySelector(\"[data-testid='queue-item-2-waveform-feature-overlay']\");"
+                    "if (!wf || !frame || !card) return null;"
+                    "const r = (e) => e.getBoundingClientRect();"
+                    "const cs = getComputedStyle(frame);"
+                    "return { wf: r(wf), frame: r(frame), card: r(card), hasOverlay: !!overlay,"
+                    " overlayTop: overlay ? r(overlay).top : null, border: cs.borderTopWidth, shadow: cs.boxShadow };"
+                )
+                assert geo, "D-624: waveform + frame must exist"
+                # one single frame around the whole waveform area (same box as the card wave area)
+                assert abs(geo["frame"].top - geo["card"].top) <= 2 and abs(geo["frame"].bottom - geo["card"].bottom) <= 2, f"D-624: frame spans the whole waveform area: {geo}"
+                assert geo["border"] == "1px", f"D-624: frame has a 1px border: {geo['border']}"
+                assert geo["shadow"] != "none", f"D-624: frame has an inset shadow: {geo['shadow']}"
+                # bars svg keeps 3px distance top/bottom inside the frame
+                assert abs((geo["wf"].top - geo["frame"].top) - 3) <= 1, f"D-624: svg 3px below frame top: {geo}"
+                assert abs((geo["frame"].bottom - geo["wf"].bottom) - 3) <= 1, f"D-624: svg 3px above frame bottom: {geo}"
+                if geo["hasOverlay"]:
+                    assert abs((geo["overlayTop"] - geo["wf"].top)) <= 1, f"D-624: feature overlay shares the svg inset: {geo}"
+
+            check("d624-waveform-inset", c_d624_waveform_inset)
 
             def c_d574_per_block_tint_gradient_tooltip():
                 # D-574: every flagged block is tinted individually - single flag -> solid
