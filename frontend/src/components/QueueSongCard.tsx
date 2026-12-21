@@ -6,6 +6,8 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { formatDuration } from "./ui";
 import { Playhead } from "./Playhead";
+import { PlayheadEngrave } from "./PlayheadEngrave";
+import type { PlayheadEngraveState } from "../lib/playheadEngrave";
 import { WaveformDisplay } from "./WaveformDisplay";
 import type { Tonality } from "../lib/tonality";
 import { exportWaveformJson } from "../lib/export";
@@ -97,6 +99,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformCoverageDone = false,
   waveformCoverageInvalidated = false, // D-623: done + invalidated -> amber "!"
   waveformCoveragePulsing = false,
+  engrave = null, // D-626: laser-engraver overlay state for the current song
   waveformEnergy = null,
   waveformPulse = false,
   waveformFlags = null,
@@ -121,6 +124,7 @@ export const QueueSongCard = memo(function QueueSongCard({
   waveformCoverageDone?: boolean; // D-575: 100% or completed -> check mark, emerald, no pulse
   waveformCoverageInvalidated?: boolean; // D-623: done + invalidated -> amber "!" (re-record pending)
   waveformCoveragePulsing?: boolean; // D-575: red shadow pulse while the current song records
+  engrave?: PlayheadEngraveState | null; // D-626: laser-engraver overlay at the playhead while recording
   waveformEnergy?: number | null; // D-549: daemon mode - energy score 0..100 (null -> no badge)
   waveformPulse?: boolean; // D-544: badges of the current song pulse while initial/full_revalidation recording
   waveformFlags?: Record<string, string[]> | null; // D-572: daemon mode - per-block feature flags (null -> no flag data)
@@ -183,6 +187,10 @@ export const QueueSongCard = memo(function QueueSongCard({
       )}
       {/* D-565: the current row's fill bar is the shared "bar" playhead variant */}
       {isCurrent && <Playhead variant="bar" percent={qProgress} testId={testIds.bar} />}
+      {/* D-625: additionally the thin "line" playhead on the card (above waveform and
+          fill bar); D-626: the laser-engraver overlay while contiguous blocks record */}
+      {isCurrent && <Playhead variant="line" percent={qProgress} testId={`${testIds.bar}-line`} />}
+      {isCurrent && engrave?.active && <PlayheadEngrave state={engrave} testId={`${testIds.bar}-engrave`} />}
       {/* block 8: wipe-out copy of the previous current row's fill for 300 ms after a song change */}
       {wipeOutWidthPct !== null && !isCurrent && (
         <span

@@ -8,6 +8,7 @@ import { cardWaveform, useWaveforms, WAVEFORM_GROW_REFETCH_MIN_MS } from "../hoo
 import { useStatusStream } from "../hooks/liveStream";
 import { statusRefetchInterval, usePollingQuery, useSongChangePrewarm } from "../hooks/polling";
 import { usePlayhead } from "../hooks/playhead";
+import { usePlayheadEngrave } from "../hooks/playheadEngrave";
 import type { MeOverview, PublicStatus, SearchResult } from "../api/types";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
 import { cardCoverage } from "../lib/coverage";
@@ -41,6 +42,7 @@ export function UserView() {
   // W1: daemon mode loads waveforms in batches (current song first); loadingIds feeds the per-card placeholder
   const waveforms = useWaveforms(overview.data?.songs?.map((s) => s.spotify_track_id) ?? [], waveformMode !== "off", waveformMode, status.data?.current?.spotify_track_id ?? null);
   // D-565: shared playhead hook (same rAF animation as PublicHome and the dialog)
+  const engrave = usePlayheadEngrave(status.data?.current ?? null); // D-626
   const { progressMs } = usePlayhead(status.data?.current ?? null);
   // D-585: same early song-change prewarm as PublicHome (one-shot refetch at the expected
   // song end + safety net) so the playhead switches without a visible pause here too
@@ -355,6 +357,7 @@ export function UserView() {
                   item={s}
                   isCurrent={isCurrent}
                   progressMs={isCurrent ? progressMs : 0}
+                  engrave={isCurrent ? engrave : null}
                   wipeOutWidthPct={exitingBar && exitingBar.position === s.position ? exitingBar.widthPct : null}
                   showWaveform={waveformMode !== "off"}
                   waveform={wf?.values ?? null}

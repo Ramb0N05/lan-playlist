@@ -14,7 +14,8 @@ export const Playhead = memo(function Playhead({
   testId: string;
 }) {
   if (variant === "line") {
-    return <span className="absolute inset-y-0 w-0.5 bg-emerald-400" style={{ left: `${percent}%` }} data-testid={testId} />;
+    // D-625: z-10 keeps the line above the waveform (z-0) and the fill bar on the cards
+    return <span className="absolute inset-y-0 z-10 w-0.5 bg-emerald-400" style={{ left: `${percent}%` }} data-testid={testId} />;
   }
   return (
     <span

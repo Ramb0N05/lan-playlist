@@ -12,10 +12,12 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { PublicStatus } from "../api/types";
 import { usePlayhead } from "../hooks/playhead";
+import { usePlayheadEngrave } from "../hooks/playheadEngrave";
 import { cardWaveform, useWaveformCacheSlice, useWaveforms } from "../hooks/waveforms";
 import { Button, formatDuration } from "./ui";
 import { Dialog } from "./Dialog";
 import { Playhead } from "./Playhead";
+import { PlayheadEngrave } from "./PlayheadEngrave";
 import { WaveformDisplay } from "./WaveformDisplay";
 import { FeatureIcon } from "./FeatureIcon";
 import { copyText } from "../lib/clipboard";
@@ -99,6 +101,8 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
   // D-565: shared playhead hook - same rAF animation as the queue cards (useSmoothProgress inside)
   const { progressMs, percent: playheadPercentValue } = usePlayhead(statusData?.current ?? null);
   const isCurrent = !!statusData?.current && statusData.current.spotify_track_id === song.spotify_track_id;
+  // D-626: laser-engraver overlay state (rendered next to the line in the waveform container)
+  const engrave = usePlayheadEngrave(isCurrent ? statusData?.current ?? null : null);
   // D-499: total BPM of the song - live value for the currently playing song, else the
   // stored BPM from the waveforms endpoint's bpms map (daemon mode)
   const bpm =
@@ -226,6 +230,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
                 exportTestId={wf?.values && song.spotify_track_id ? "song-detail-waveform-export" : undefined}
               />
               {playheadPct !== null && <Playhead variant="line" percent={playheadPct} testId="song-detail-playhead" />}
+              {isCurrent && engrave?.active && <PlayheadEngrave state={engrave} testId="song-detail-playhead-engrave" />}
             </div>
           )}
           {/* D-578: centered horizontal legend of the song's feature flags directly under

@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { statusRefetchInterval, usePollingQuery, useSongChangePrewarm } from "../hooks/polling";
 import { usePlayhead } from "../hooks/playhead";
+import { usePlayheadEngrave } from "../hooks/playheadEngrave";
 import type { Me, PublicStats, PublicStatus } from "../api/types";
 import { VolumeSlider } from "../components/VolumeSlider";
 import { ResetSourceAttribution, SpotifyAttribution } from "../components/Attribution";
@@ -178,6 +179,8 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // block 8 + D-565: frame-accurate local progress (rAF) via the shared usePlayhead hook -
   // polls only correct the base value; progressMs stays available for the time display
   const { progressMs } = usePlayhead(s?.current ?? null);
+  // D-626: laser-engraver overlay state for the current song (rendered on its card)
+  const engrave = usePlayheadEngrave(s?.current ?? null);
 
   // D-585: one-shot refetch at the expected song end (or after 30 s at the latest) plus a
   // safety-net refetch right after the boundary when the next queue song is known - shared
@@ -507,6 +510,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
                   item={q}
                   isCurrent={isCurrent}
                   progressMs={isCurrent && s.current ? progressMs : 0}
+                  engrave={isCurrent && s.current ? engrave : null}
                   wipeOutWidthPct={exitingBar && exitingBar.position === q.position ? exitingBar.widthPct : null}
                   onCoverClick={openDetailCb}
                   showWaveform={waveformMode !== "off"}
