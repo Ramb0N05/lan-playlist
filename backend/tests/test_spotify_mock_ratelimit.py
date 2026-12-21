@@ -199,31 +199,36 @@ async def test_both_rate_limit_kinds_in_one_run(no_sleep):
     assert mock.call_count == 5  # cooldown short-circuits without a mock call
 
 
-# --- T1: DELETE /v1/playlists/{id}/items speaks the "uris" body format ---
+# --- D-631: DELETE /v1/playlists/{id}/items speaks the "items" body format ---
 
 
-async def test_remove_items_uris_body_accepted_by_mock():
-    """The central mock accepts the current uris wire format and records the body."""
+async def test_remove_items_items_body_accepted_by_mock():
+    """The central mock accepts the current items wire format and records the body."""
     mock = SpotifyApiMock()
     client = mock.make_client()
     resp = await client.remove_items("playlist123", ["spotify:track:t1", "spotify:track:t2"], "snap-1", token="tok")
     assert resp["snapshot_id"].startswith("snap-")
     delete_bodies = [b for c, b in zip(mock.calls, mock.bodies) if c.startswith("DELETE")]
-    assert delete_bodies == [{"uris": ["spotify:track:t1", "spotify:track:t2"], "snapshot_id": "snap-1"}]
+    assert delete_bodies == [{"items": [{"uri": "spotify:track:t1"}, {"uri": "spotify:track:t2"}], "snapshot_id": "snap-1"}]
 
 
-async def test_remove_items_legacy_tracks_body_rejected_like_spotify():
-    """The legacy {"tracks": [{"uri": ...}]} body gets the real 400 "No uris provided"."""
+async def test_remove_items_legacy_bodies_rejected_like_spotify():
+    """The legacy {"tracks": [{"uri": ...}]} body and a top-level "uris" array both
+    get the real 400 "No uris provided" (D-631 wire format is {"items": [...]})."""
     import httpx
 
     from tests.spotify_mock import API_BASE
 
     mock = SpotifyApiMock()
     async with httpx.AsyncClient(transport=mock.transport) as http:
-        r = await http.request(
-            "DELETE",
-            f"{API_BASE}/playlists/playlist123/items",
-            json={"tracks": [{"uri": "spotify:track:t1"}], "snapshot_id": "snap-1"},
-        )
-    assert r.status_code == 400
-    assert r.json()["error"]["message"] == "No uris provided"
+        for legacy_body in (
+            {"tracks": [{"uri": "spotify:track:t1"}], "snapshot_id": "snap-1"},
+            {"uris": ["spotify:track:t1"], "snapshot_id": "snap-1"},
+        ):
+            r = await http.request(
+                "DELETE",
+                f"{API_BASE}/playlists/playlist123/items",
+                json=legacy_body,
+            )
+            assert r.status_code == 400
+            assert r.json()["error"]["message"] == "No uris provided"

@@ -240,6 +240,14 @@ class SpotifyClient:
             if response.status_code == 204 or not response.content:
                 return None
             if response.status_code >= 400:
+                # D-631: log method, path and request body keys on any >=400 so future
+                # wire-format regressions are visible without a reproduction
+                logger.warning(
+                    "Spotify error %s on %s %s, body keys: %s, response: %s",
+                    response.status_code, method, path,
+                    sorted(json.keys()) if isinstance(json, dict) else json,
+                    response.text[:200],
+                )
                 raise SpotifyError(
                     f"Spotify error {response.status_code}: {response.text[:200]}",
                     status=response.status_code,
@@ -299,11 +307,11 @@ class SpotifyClient:
         return await self._request("POST", f"/playlists/{playlist_id}/items", token=token, json=body)
 
     async def remove_items(self, playlist_id: str, uris: list[str], snapshot_id: str, token: str) -> dict[str, Any]:
-        # ANF-156: DELETE /v1/playlists/{id}/items takes a top-level "uris" array
-        # (max 100, wire format per the current Web API - the legacy
-        # "tracks": [{"uri": ...}] body is rejected with 400 "No uris provided")
-        # plus the top-level snapshot_id when known.
-        body: dict[str, Any] = {"uris": uris[:100]}
+        # ANF-156/D-631: DELETE /v1/playlists/{id}/items takes a top-level "items"
+        # array of {"uri": ...} objects (max 100, wire format per the current Web
+        # API docs - a top-level "uris" array or the legacy "tracks" body is rejected
+        # with 400 "No uris provided") plus the top-level snapshot_id when known.
+        body: dict[str, Any] = {"items": [{"uri": u} for u in uris[:100]]}
         if snapshot_id:
             body["snapshot_id"] = snapshot_id
         return await self._request(

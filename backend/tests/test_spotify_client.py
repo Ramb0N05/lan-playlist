@@ -128,8 +128,10 @@ async def test_remove_items_carries_uris_and_snapshot():
     await client.remove_items("pl1", ["spotify:track:abc"], "snap-1", token="tok")
     assert seen["method"] == "DELETE"
     assert seen["url"] == "https://api.spotify.com/v1/playlists/pl1/items"
-    # ANF-156: top-level "uris" array + snapshot_id (fixes Spotify 400 "No uris provided")
-    assert seen["body"]["uris"] == ["spotify:track:abc"]
+    # ANF-156/D-631: top-level "items" array of {"uri": ...} + snapshot_id (a top-level
+    # "uris" array is rejected by Spotify with 400 "No uris provided")
+    assert seen["body"]["items"] == [{"uri": "spotify:track:abc"}]
+    assert "uris" not in seen["body"]
     assert seen["body"]["snapshot_id"] == "snap-1"
 
 
@@ -142,7 +144,7 @@ async def test_remove_items_omits_empty_snapshot():
 
     client = make_client(handler)
     await client.remove_items("pl1", ["spotify:track:abc"], "", token="tok")
-    assert seen["body"] == {"uris": ["spotify:track:abc"]}  # no empty snapshot_id key
+    assert seen["body"] == {"items": [{"uri": "spotify:track:abc"}]}  # no empty snapshot_id key
 
 
 async def test_add_items_appends_without_position_by_default():
