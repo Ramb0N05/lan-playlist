@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
 
 def get_version() -> str:
+    # D-621/ENV-1: no environment variables - fixed candidates only
     candidates: list[Path] = []
-    env_file = os.environ.get("DAEMON_VERSION_FILE")
-    if env_file:
-        candidates.append(Path(env_file))
     here = Path(__file__).resolve()
     candidates.append(here.parent.parent / "VERSION")  # repo layout: daemon/VERSION
     meipass = getattr(sys, "_MEIPASS", None)  # PyInstaller onefile bundle

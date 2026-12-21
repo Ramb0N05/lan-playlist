@@ -3,8 +3,8 @@
 The loopback PCM reaches the monitor L seconds after the player clock (player
 buffer + sink buffer + device-internal latency), so the block mapping needs the
 REAL latency L, not only the queryable sink estimate. This module measures L
-directly, with a configurable method (config key `waveform_latency_mode`,
-env DAEMON_WAVEFORM_LATENCY_MODE, default "active"):
+directly, with a configurable method (TOML config key `waveform_latency_mode`,
+default "active"):
 
 - active (default): time-to-first-byte when opening the monitor stream; shortly
   before the song end (last SONG_END_REMEASURE_WINDOW_MS = 5 s before

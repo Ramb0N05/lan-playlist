@@ -17,11 +17,22 @@ logger = logging.getLogger(__name__)
 # against the pactl-latency transient (source a) on a calibration sink, the ratio
 # pactl-latency / alsa-ring-buffer settles at 0.5, so the fallback is damped by this
 # fixed factor; the measured value is cached once in the daemon state file
-# (latency_state.json) and can be overridden via config/env (see below).
+# (latency_state.json) and can be overridden via the TOML config key
+# alsa_ring_buffer_latency_factor, handed in through the setter below (D-621: no env).
 DEFAULT_ALSA_RING_BUFFER_LATENCY_FACTOR = 0.5
 MIN_ALSA_RING_BUFFER_LATENCY_FACTOR = 0.05
 MAX_ALSA_RING_BUFFER_LATENCY_FACTOR = 1.0
-ALSA_RING_BUFFER_FACTOR_ENV = "DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR"
+
+_alsa_factor_override: float | None = None
+
+
+def set_alsa_ring_buffer_latency_factor(factor) -> None:
+    """D-621: explicit override from the TOML config (called by main.py); None clears it."""
+    global _alsa_factor_override
+    if factor is None or str(factor) == "":
+        _alsa_factor_override = None
+        return
+    _alsa_factor_override = _clamp_factor(factor)
 
 
 def _clamp_factor(value) -> float:
@@ -75,12 +86,11 @@ def save_cached_alsa_factor(factor: float, method: str) -> None:
 
 
 def _alsa_factor() -> float:
-    """D-596: resolution order of the damping factor - env/config override
-    (DAEMON_ALSA_RING_BUFFER_LATENCY_FACTOR, set from the TOML key by main.py) ->
+    """D-596 + D-621: resolution order of the damping factor - explicit override
+    from the TOML config (set via set_alsa_ring_buffer_latency_factor by main.py) ->
     cached measured value in the state file -> DEFAULT (0.5, calibrated)."""
-    raw = os.environ.get(ALSA_RING_BUFFER_FACTOR_ENV)
-    if raw:
-        return _clamp_factor(raw)
+    if _alsa_factor_override is not None:
+        return _alsa_factor_override
     cached = load_cached_alsa_factor()
     if cached is not None:
         return cached
@@ -252,7 +262,7 @@ def _measure_alsa_factor(pactl_latency_ms: float, sink: dict) -> None:
     field (a real measurement, source "pactl-latency") and the raw ALSA ring buffer
     are both available, factor = pactl_latency_ms / ring_raw_ms (clamped); cached in
     the state file so later runs reuse it. Best effort, never raises."""
-    if os.environ.get(ALSA_RING_BUFFER_FACTOR_ENV) or load_cached_alsa_factor() is not None:
+    if _alsa_factor_override is not None or load_cached_alsa_factor() is not None:
         return  # explicit override or already measured -> no re-measurement
     try:
         period_size = int(sink.get("_period_size"))
