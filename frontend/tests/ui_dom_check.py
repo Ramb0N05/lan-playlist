@@ -4674,7 +4674,9 @@ def main() -> int:
                     _settle(0.25)
                 calls1 = driver.execute_script("return window.__statusCalls")
                 assert n1 == 2 * len(cols130), f"D-526/D-533/D-506: SSE blocks delta must grow the wave to 2 x {len(cols130)} bars (130 blocks in the 2000-block grid): {n1}"
-                assert calls1 - calls0 <= 1, f"D-506: growth must come from SSE, not the 5 s poll: {calls0} -> {calls1}"
+                # at most one 5 s poll PLUS the one track_change-triggered refetch may
+                # fire in the 4 s window; a 1 s fallback poll would show ~4+ calls here
+                assert calls1 - calls0 <= 2, f"D-506: growth must come from SSE, not the 5 s poll: {calls0} -> {calls1}"
                 # restore the d493 seed state (t1 growing with 130 blocks at 8 s)
                 set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(130)}, "growing", 200000)
                 set_device_report(daemon_db, {}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
