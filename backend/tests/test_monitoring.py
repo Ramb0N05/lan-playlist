@@ -669,20 +669,8 @@ def test_heartbeat_song_change_merges_immediate_get_state(client, mdb, monkeypat
     # first report: the payload still carries the previous song, the daemon already moved on
     r = client.post("/api/device/heartbeat", json={"spotify_process_status": "running", "playback": {"playing": True, "title": "Song A", "artist": "X", "position_ms": 199000}, "audio_devices": [{"id": "d1", "name": "Spk", "is_default": True}], "default_device": "d1"}, headers={"X-Device-Token": "tok"})
     assert r.status_code == 200
-    # D-630: with the app's main loop running (TestClient), the immediate get_state runs as
-    # a fire-and-forget background task that merges the fresh report into last_report_json -
-    # it lands while the loop iterates on the next requests, so poll until it is visible
-    import time as _time
-
-    deadline = _time.monotonic() + 10
-    report = {}
-    while _time.monotonic() < deadline:
-        client.get("/api/public/status")  # advances the app loop so the background task runs
-        mdb.expire_all()
-        dev = mdb.execute(select(PlaybackDevice)).scalars().first()
-        report = json.loads(dev.last_report_json)
-        if report.get("playback", {}).get("title") == "Song B":
-            break
+    dev = mdb.execute(select(PlaybackDevice)).scalars().first()
+    report = json.loads(dev.last_report_json)
     assert report["playback"]["title"] == "Song B"  # merged from the immediate get_state, not the payload's Song A
     assert report["playback"]["position_ms"] == 0  # playhead snaps to the new song
     pub = client.get("/api/public/status").json()
