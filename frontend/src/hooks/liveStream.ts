@@ -26,6 +26,12 @@ type CurrentPatch = Partial<NonNullable<PublicStatus["current"]>>;
 // observed_at must not overwrite these fields again
 let lastSseObservedAt: string | null = null;
 let lastSsePatch: CurrentPatch | null = null;
+// D-636: the live fields (waveform_live/record_mode/...) of the newest SSE state, kept
+// separately from the identity guard - they are overlaid onto a stale poll answer ONLY
+// when that answer belongs to a DIFFERENT (old) song, so the old song's live blocks can
+// never leak into the new current; for a same-song poll the poll's own (DB-backed) live
+// values stand, so a poll can never wipe newer SSE blocks either
+let lastSseLivePatch: CurrentPatch | null = null;
 
 export function useStatusStream(enabled: boolean) {
   const queryClient = useQueryClient();
@@ -108,16 +114,20 @@ export function useStatusStream(enabled: boolean) {
       // D-632: the D-509 guard below must also protect the identity fields - a stale
       // poll answer (older observed_at, e.g. served before the device-row commit landed)
       // must not restore the OLD song's title/track id over the pushed event.
-      // D-636: the live fields join the guard as well (reset values of the old song / the
-      // new song's record mode from the event) - a stale poll answer for the OLD song must
-      // not re-import the old song's waveform_live/record_mode into the new current. The
-      // blocks handler below merges every applied delta into the guard afterwards, so the
-      // guard always carries the NEWEST live blocks and can never wipe newer ones.
+      // D-636: the live fields of the patch (reset values of the old song / the new song's
+      // record mode from the event) go into the SEPARATE live guard - a stale poll answer
+      // for the OLD song must not re-import the old song's waveform_live/record_mode into
+      // the new current (the guard overlays them only on a cross-song poll answer).
       const guardPatch: CurrentPatch = {};
-      for (const k of ["title", "artist", "spotify_track_id", "song_id", "is_playing", "paused", "position_ms", "progress_ms", "observed_at", "waveform_live", "waveform_blocks_collected", "waveform_flags", "waveform_record_mode", "waveform_recording_status", "waveform_key", "waveform_bpm", "waveform_energy"] as const) {
+      const livePatch: CurrentPatch = {};
+      for (const k of ["title", "artist", "spotify_track_id", "song_id", "is_playing", "paused", "position_ms", "progress_ms", "observed_at"] as const) {
         if (k in patch) (guardPatch as Record<string, unknown>)[k] = patch[k];
       }
+      for (const k of ["waveform_live", "waveform_blocks_collected", "waveform_flags", "waveform_record_mode", "waveform_recording_status", "waveform_key", "waveform_bpm", "waveform_energy"] as const) {
+        if (k in patch) (livePatch as Record<string, unknown>)[k] = patch[k];
+      }
       lastSsePatch = { ...(lastSsePatch ?? {}), ...guardPatch };
+      lastSseLivePatch = { ...(lastSseLivePatch ?? {}), ...livePatch };
       queryClient.invalidateQueries({ queryKey: ["public-status"] });
       void queryClient.refetchQueries({ queryKey: ["public-status"] });
     });
@@ -195,7 +205,9 @@ export function useStatusStream(enabled: boolean) {
         return { ...old, current: { ...old.current, ...patch } };
       });
       if (applied.patch !== null) {
-        lastSsePatch = { ...(lastSsePatch ?? {}), ...applied.patch };
+        // D-636: applied deltas update the live guard, so a cross-song stale poll answer
+        // is overlaid with the NEWEST live blocks of the current song
+        lastSseLivePatch = { ...(lastSseLivePatch ?? {}), ...applied.patch };
       }
     });
     es.onerror = () => {
@@ -216,9 +228,17 @@ export function useStatusStream(enabled: boolean) {
       const data = event.query.state.data as PublicStatus | undefined;
       const cur = data?.current?.observed_at;
       if (!cur || cur >= lastSseObservedAt) return;
+      // D-636: the live guard fields are overlaid only when the stale poll answer belongs
+      // to a DIFFERENT song than the newest SSE state (e.g. the old song after a track
+      // change) - then the old song's live blocks/record mode must not survive in the new
+      // current. For a same-song poll answer the poll's own DB-backed live values stand.
+      const pollTrack = (data?.current?.spotify_track_id ?? null) as string | null;
+      const guardTrack = (lastSsePatch.spotify_track_id ?? null) as string | null;
+      const crossSong = pollTrack !== guardTrack;
+      const overlay: CurrentPatch = crossSong && lastSseLivePatch ? { ...lastSsePatch, ...lastSseLivePatch } : lastSsePatch;
       guarding = true;
       queryClient.setQueryData<PublicStatus>(["public-status"], (old) =>
-        old && old.current ? { ...old, current: { ...old.current, ...lastSsePatch, observed_at: lastSseObservedAt } } : old,
+        old && old.current ? { ...old, current: { ...old.current, ...overlay, observed_at: lastSseObservedAt } } : old,
       );
       guarding = false;
     });
