@@ -1,7 +1,9 @@
-// D-630: unit check of the track_change SSE patch (frontend/src/lib/trackChange.ts) -
+// D-630/D-634: unit check of the track_change SSE patch (frontend/src/lib/trackChange.ts) -
 // run with plain Node (type stripping), wired into ui_dom_check.py so it runs in the
 // ui-tests CI job. The new song identity (title/artist/track/song id, playing, position)
-// is applied immediately from the event; the old song's live wave is reset.
+// is applied immediately from the event; the old song's live wave AND its record/analysis
+// fields are reset (D-634). D-632: the patch doubles as the D-509 guard content, so a
+// stale poll answer merged with it keeps the NEW identity.
 import { trackChangePatch } from "../src/lib/trackChange.ts";
 
 let failures = 0;
@@ -31,6 +33,12 @@ const eq = (a, b, msg) => assert(JSON.stringify(a) === JSON.stringify(b), `${msg
   eq(p.waveform_live, {}, "old live wave reset");
   eq(p.waveform_blocks_collected, 0, "blocks collected reset");
   eq(p.waveform_flags, null, "old flags reset");
+  // D-634: record/analysis fields of the old song are reset to null as well
+  eq(p.waveform_record_mode, null, "D-634: record mode reset");
+  eq(p.waveform_recording_status, null, "D-634: recording status reset");
+  eq(p.waveform_key, null, "D-634: tonality reset");
+  eq(p.waveform_bpm, null, "D-634: BPM reset");
+  eq(p.waveform_energy, null, "D-634: energy reset");
 }
 
 // 2) sparse event -> only the present fields are patched, null ids become null
@@ -44,6 +52,22 @@ const eq = (a, b, msg) => assert(JSON.stringify(a) === JSON.stringify(b), `${msg
   assert(!("position_ms" in p), "missing position not patched");
   assert(!("artist" in p), "missing artist not patched");
   eq(p.waveform_live, {}, "live wave reset even on sparse events");
+  eq(p.waveform_record_mode, null, "D-634: record mode reset on sparse events");
+  eq(p.waveform_recording_status, null, "D-634: recording status reset on sparse events");
+}
+
+// 3) D-632: the patch is merged into the SSE guard (lastSsePatch in liveStream.ts) - a
+// stale poll answer (older observed_at) that the D-509 guard overlays with the patch
+// must keep the NEW identity, not restore the old song
+{
+  const ev = { title: "Neues Lied", artist: "Andere", playing: true, position_ms: 120, spotify_track_id: "t9", song_id: 9, observed_at: "2026-12-21T12:00:00Z" };
+  const patch = trackChangePatch(ev);
+  const stalePollAnswer = { title: "Altes Lied", artist: "Alt", spotify_track_id: "t1", song_id: 1, observed_at: "2026-12-21T11:59:59Z" };
+  const guarded = { ...stalePollAnswer, ...patch, observed_at: ev.observed_at }; // guard merge semantics of liveStream.ts
+  eq(guarded.title, "Neues Lied", "D-632: guard keeps the new title over a stale poll answer");
+  eq(guarded.spotify_track_id, "t9", "D-632: guard keeps the new track id");
+  eq(guarded.song_id, 9, "D-632: guard keeps the new song id");
+  eq(guarded.observed_at, "2026-12-21T12:00:00Z", "D-632: guard keeps the newer observed_at");
 }
 
 if (failures > 0) {

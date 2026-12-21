@@ -97,7 +97,7 @@ export function SongDetailDialog({ song, onClose }: { song: SongDetail; onClose:
     : ownWaveforms;
   const wfLoading = song.spotify_track_id ? waveforms.loadingIds.includes(song.spotify_track_id) : false;
   const wf = song.spotify_track_id
-    ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null, waveforms.data?.flags)
+    ? cardWaveform(waveformMode, song.spotify_track_id, song.duration_ms, waveforms.data?.waveforms, statusData?.current ?? null, waveforms.data?.flags, waveforms.data?.invalidated)
     : null;
   // D-565: shared playhead hook - same rAF animation as the queue cards (useSmoothProgress inside)
   const { progressMs, percent: playheadPercentValue } = usePlayhead(statusData?.current ?? null);

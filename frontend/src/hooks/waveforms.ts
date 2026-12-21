@@ -181,6 +181,7 @@ export function cardWaveform(
   waveforms: Record<string, RawWaveValue[]> | undefined,
   current: PublicStatus["current"],
   flagsMap?: Record<string, Record<string, string[]> | null>,
+  invalidatedMap?: Record<string, boolean>, // D-623/D-634: re-record pending per track
 ): CardWaveform | null {
   if (mode === "off") return null;
   if (mode === "daemon") {
@@ -205,9 +206,12 @@ export function cardWaveform(
       const flags = liveFlags ?? flagsMap?.[trackId] ?? null;
       if (keys.length === 0) {
         // B2: no confirmed blocks yet - fall back to the stored recording when
-        // present; never render a hard empty wave while a recording is active
+        // present; never render a hard empty wave while a recording is active.
+        // D-634: the fallback is skipped when the row is INVALIDATED (re-record pending)
+        // - the stored wave is the old, invalidated one and must not be shown while the
+        // new recording is starting; the placeholder (values null) renders instead
         const rec0 = waveforms?.[trackId];
-        if (rec0 && rec0.length) return { values: normalizeWaveValues(rec0), totalBlocks, flags };
+        if (rec0 && rec0.length && !invalidatedMap?.[trackId]) return { values: normalizeWaveValues(rec0), totalBlocks, flags };
         return { values: null, totalBlocks, flags };
       }
       const idxs = keys.map(Number).sort((a, b) => a - b);

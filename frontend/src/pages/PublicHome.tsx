@@ -256,7 +256,7 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   const wfByTrack = useMemo(() => {
     const m = new Map<string, ReturnType<typeof cardWaveform>>();
     for (const q of s?.queue ?? []) {
-      if (q.spotify_track_id) m.set(q.spotify_track_id, cardWaveform(waveformMode, q.spotify_track_id, q.duration_ms, waveforms.data?.waveforms, s?.current ?? null, waveforms.data?.flags));
+      if (q.spotify_track_id) m.set(q.spotify_track_id, cardWaveform(waveformMode, q.spotify_track_id, q.duration_ms, waveforms.data?.waveforms, s?.current ?? null, waveforms.data?.flags, waveforms.data?.invalidated));
     }
     return m;
   }, [waveformMode, waveforms.data, s?.current, s?.queue]);

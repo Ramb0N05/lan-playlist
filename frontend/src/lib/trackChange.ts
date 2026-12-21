@@ -1,7 +1,9 @@
-// D-630: patch built from a pushed "track_change" SSE event - the new song identity is
+// D-630/D-634: patch built from a pushed "track_change" SSE event - the new song identity is
 // applied to the cached public-status immediately, so the playhead switches within one
 // push (the status refetch follows right after for queue/details/duration). The live
-// waveform blocks of the OLD song are reset with the change.
+// waveform blocks of the OLD song are reset with the change. D-634: the record/analysis
+// fields of the old song are reset to null as well - until the refetch arrives they must
+// not keep showing the previous song's record mode/status/tonality/BPM/energy.
 export interface TrackChangeEvent {
   title?: string | null;
   artist?: string | null;
@@ -17,6 +19,11 @@ export function trackChangePatch(ev: TrackChangeEvent): Record<string, unknown> 
     waveform_live: {},
     waveform_blocks_collected: 0,
     waveform_flags: null,
+    waveform_record_mode: null, // D-634: no stale record mode of the old song
+    waveform_recording_status: null, // D-634: no stale row status of the old song
+    waveform_key: null, // D-634: no stale tonality of the old song
+    waveform_bpm: null, // D-634: no stale BPM of the old song
+    waveform_energy: null, // D-634: no stale energy of the old song
   };
   if (ev.title != null) patch.title = ev.title;
   if (ev.artist != null) patch.artist = ev.artist;
