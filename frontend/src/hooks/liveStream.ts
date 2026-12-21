@@ -193,6 +193,9 @@ export function useStatusStream(enabled: boolean) {
         }
         return { ...old, current: { ...old.current, ...patch } };
       });
+      // D-632: keep the guard patch in sync - a stale poll answer must not wipe blocks
+      // that arrived after the track_change event (the guard replays lastSsePatch)
+      lastSsePatch = { ...(lastSsePatch ?? {}), ...patch };
     });
     es.onerror = () => {
       if (es.readyState === EventSource.CLOSED) {
