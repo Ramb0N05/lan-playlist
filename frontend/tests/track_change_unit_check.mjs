@@ -70,6 +70,29 @@ const eq = (a, b, msg) => assert(JSON.stringify(a) === JSON.stringify(b), `${msg
   eq(guarded.observed_at, "2026-12-21T12:00:00Z", "D-632: guard keeps the newer observed_at");
 }
 
+// 4) D-636: the event carries the NEW song's record mode / row status (backend >= 0.44.4) -
+// they are applied instead of null, so the new song is marked as recording immediately
+{
+  const p = trackChangePatch({
+    title: "Neues Lied", spotify_track_id: "t9", playing: true,
+    waveform_record_mode: "initial", waveform_recording_status: null,
+  });
+  eq(p.waveform_record_mode, "initial", "D-636: record mode of the NEW song applied from the event");
+  eq(p.waveform_recording_status, null, "D-636: status of the NEW song (null) applied from the event");
+}
+// 5) D-636: a complete new song (mode None in the event) must NOT be marked as recording
+{
+  const p = trackChangePatch({ title: "Fertig", spotify_track_id: "t8", playing: true, waveform_record_mode: null, waveform_recording_status: "complete" });
+  eq(p.waveform_record_mode, null, "D-636: complete new song -> record mode null");
+  eq(p.waveform_recording_status, "complete", "D-636: complete new song -> status complete");
+}
+// 6) D-636 backwards compatible: old backends send no record fields -> D-634 reset to null
+{
+  const p = trackChangePatch({ title: "Alt-Backend", spotify_track_id: "t7", playing: true });
+  eq(p.waveform_record_mode, null, "D-636/D-634: absent event field -> record mode reset to null");
+  eq(p.waveform_recording_status, null, "D-636/D-634: absent event field -> status reset to null");
+}
+
 if (failures > 0) {
   console.error(`${failures} failure(s)`);
   process.exit(1);

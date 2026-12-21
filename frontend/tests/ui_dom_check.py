@@ -294,6 +294,25 @@ def post_daemon_log() -> None:
     )
 
 
+def post_heartbeat_waveform(playback: dict, samples: list | None = None, port: int = 8123) -> None:
+    """Real daemon heartbeat against a running backend (publishes the real SSE events:
+    track_change / position / blocks / waveform_finalized)."""
+    payload = {
+        "spotify_process_status": "running",
+        "playback": playback,
+        "audio_devices": [{"id": "d1", "name": "Lautsprecher", "is_default": True}],
+        "default_device": "d1",
+    }
+    if samples is not None:
+        payload["waveform_samples"] = samples
+    httpx.post(
+        f"http://127.0.0.1:{port}/api/device/heartbeat",
+        json=payload,
+        headers={"X-Device-Token": "tok"},
+        timeout=10,
+    )
+
+
 def _with_db(db_name: str, fn) -> None:
     """Run fn(session) against one of the seeded UI test DBs."""
     from sqlalchemy import create_engine as _ce
@@ -500,6 +519,15 @@ def main() -> int:
     if _tc.returncode != 0:
         print(_tc.stderr.strip())
         raise SystemExit("track_change_unit_check failed")
+    # D-636: blocks-delta builder (track identity guard) via plain Node
+    _lb = subprocess.run(
+        ["node", str(Path(__file__).parent / "live_blocks_unit_check.mjs")],
+        capture_output=True, text=True,
+    )
+    print(_lb.stdout.strip())
+    if _lb.returncode != 0:
+        print(_lb.stderr.strip())
+        raise SystemExit("live_blocks_unit_check failed")
     # D-572: feature-group unit check (majority exactly 50% -> priority, merge gap == shorter
     # length -> no merge, transitive merge, icon >= 24 px / height-3 / centered on y=50)
     _ff = subprocess.run(
@@ -4084,6 +4112,73 @@ def main() -> int:
                 assert w1["lastRight"] == cols1[-1][0] + cols1[-1][1] and w1["lastRight"] < W1 - 1, f"D-533: growing wave must NOT span the full card width: {w1}"
 
             check("d473-daemon-complete-growing", c_d473_daemon_complete_and_growing)
+
+            def c_d636_song_change_live_waveform():
+                # D-636: song change while recording (daemon/SSE live path) - the NEW song's
+                # card must show its growing live wave right after the change (the track_change
+                # event carries the new song's record mode, blocks deltas carry the track id),
+                # and the OLD song's card keeps its finalized wave; stale live data of the old
+                # song must neither leak into the new card nor wipe the new live wave
+                def _del_t2_recording(db):
+                    from sqlalchemy import delete as _del
+
+                    db.execute(_del(TrackWaveformRecording).where(TrackWaveformRecording.spotify_track_id == "t2"))
+
+                _with_db(daemon_db, _del_t2_recording)  # t2 record-needed (no row -> mode "initial")
+                set_recording(daemon_db, "t1", {i: 0.3 + 0.05 * (i % 5) for i in range(80)}, "growing", 200000, bpm=120.0)
+                set_device_report(daemon_db, {"loopback_available": True}, playback={"playing": True, "title": "Testlied", "artist": "Künstler", "position_ms": 8000})
+                driver.get(daemon_url)  # different origin (daemon-mode instance), full reload required
+                has("queue-item-1-waveform", timeout=8.0)
+
+                def bars_of(testid):
+                    return driver.execute_script(
+                        WAVE_COLS_FN +
+                        "const el = document.querySelector(\"[data-testid='" + testid + "']\");"
+                        "return el ? {n: __waveCols(el, 'top').length + __waveCols(el, 'bottom').length, cls: el.className} : null;"
+                    )
+
+                w1 = bars_of("queue-item-1-waveform")
+                assert w1 and w1["n"] > 0 and "waveform-live" in (w1["cls"] or ""), f"D-636: t1 current+recording -> live wave on its card before the change: {w1}"
+                # song change to t2 (Adminsong) with the first 10 blocks of the new recording
+                post_heartbeat_waveform({"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 500},
+                                        samples=[[i, [0.5, 0.5]] for i in range(10)], port=8124)
+                deadline = time.time() + 10
+                while time.time() < deadline and "Adminsong" not in text_of("current-song"):
+                    _settle(0.25)
+                assert "Adminsong" in text_of("current-song"), "D-636: current line must switch to t2 via the pushed track_change"
+                # the NEW song's card shows its growing live wave (10 blocks, live rects)
+                deadline = time.time() + 10
+                w2 = None
+                while time.time() < deadline:
+                    w2 = bars_of("queue-item-2-waveform")
+                    if w2 and w2["n"] > 0 and "waveform-live" in (w2["cls"] or ""):
+                        break
+                    _settle(0.25)
+                assert w2 and w2["n"] > 0 and "waveform-live" in (w2["cls"] or ""), f"D-636: t2 card must render the live growing wave after the change: {w2}"
+                n2_first = w2["n"]
+                # the OLD song's card keeps its (now finalized) wave - not wiped by the change
+                deadline = time.time() + 10
+                w1b = None
+                while time.time() < deadline:
+                    w1b = bars_of("queue-item-1-waveform")
+                    if w1b and w1b["n"] > 0:
+                        break
+                    _settle(0.25)
+                assert w1b and w1b["n"] > 0, f"D-636: t1 card must keep its finalized wave after the change: {w1b}"
+                assert "waveform-live" not in (w1b["cls"] or ""), f"D-636: t1 card must not render live anymore: {w1b}"
+                # next blocks delta of the new song -> the live wave grows on t2's card
+                post_heartbeat_waveform({"playing": True, "title": "Adminsong", "artist": "Admin-Band", "position_ms": 1500},
+                                        samples=[[i, [0.5, 0.5]] for i in range(10, 20)], port=8124)
+                deadline = time.time() + 10
+                w2b = None
+                while time.time() < deadline:
+                    w2b = bars_of("queue-item-2-waveform")
+                    if w2b and w2b["n"] > n2_first:
+                        break
+                    _settle(0.25)
+                assert w2b and w2b["n"] > n2_first, f"D-636: t2 live wave must grow with the next delta ({n2_first} -> {w2b and w2b['n']})"
+
+            check("d636-song-change-live-waveform", c_d636_song_change_live_waveform)
 
             def c_d541_helper_uniform():
                 # D-541: the shared WaveformDisplay helper renders bars + badges with the
