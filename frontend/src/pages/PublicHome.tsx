@@ -17,6 +17,7 @@ import { SquareCover } from "../components/SquareCover";
 import { Button, Card, IconBtn, formatDuration } from "../components/ui";
 import { useFeaturesVisible } from "../hooks/featuresVisible";
 import { copyText } from "../lib/clipboard";
+import { waveformBatchPredicate } from "../lib/waveformInvalidate";
 import { cardCoverage } from "../lib/coverage";
 import { resetModeLabel } from "../lib/resetModes";
 import { formatDateTime } from "../lib/datetime";
@@ -198,14 +199,20 @@ export function PublicHome({ onLogin, isLoggedIn = false }: { onLogin: () => voi
   // D-486: on a song change (incl. "song playing" -> "no song") the finished daemon
   // recording is served via the waveforms endpoint - invalidate the waveform queries so
   // the finalized wave shows on the previous card without a reload (staleTime is 30 min,
-  // so without this the client would never refetch); the api mode refetch is DB-only
+  // so without this the client would never refetch); the api mode refetch is DB-only.
+  // D-628: only the batches containing the PREVIOUS song are invalidated - a global
+  // invalidation also refetched the new song's batch (and the still-recording one),
+  // causing visible waveform reloads on every song change
   const prevWaveTrackRef = useRef<string | null>(null);
   useEffect(() => {
     const tid = s?.current?.spotify_track_id ?? null;
     const prev = prevWaveTrackRef.current;
     prevWaveTrackRef.current = tid;
     if (prev !== null && prev !== tid) {
-      queryClient.invalidateQueries({ queryKey: ["waveforms"] });
+      queryClient.invalidateQueries({
+        queryKey: ["waveforms"],
+        predicate: waveformBatchPredicate(prev),
+      });
     }
   }, [s?.current?.spotify_track_id, queryClient]);
 
