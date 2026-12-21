@@ -3203,14 +3203,15 @@ def test_d629_analysis_stored_without_open_session(db, event, song, device, monk
     _daemon_mode(monkeypatch)
     device_routes._wf_sessions.clear()
     monkeypatch.setattr(live_hub, "publish", lambda e, d: None)
-    # paused beat: song_changed but not playing -> no session is opened
+    # paused beat: song_changed but not playing -> D-634: the session OPENS anyway (mode
+    # from the row), so D-592 samples merge from the first playing beat on
     beat = _beat({"playing": False, "title": "Testlied", "artist": "Künstler", "position_ms": 0})
     beat["track_key"] = 5
     beat["track_mode"] = 1
     beat["bpm"] = 111.0
     device_routes.heartbeat(beat, db=db, x_device_token="tok")
     db.commit()
-    assert (event.id, "trk-rec") not in device_routes._wf_sessions  # still no session
+    assert (event.id, "trk-rec") in device_routes._wf_sessions  # D-634: session open despite playing=false
     row = wr.get_recording(db, event.id, "trk-rec")
     assert row is not None and row.track_key == 5 and row.track_mode == 1 and abs(row.bpm - 111.0) < 1e-6
     # a complete row (mode None) is still NEVER overwritten without a session (D-592)
@@ -3241,7 +3242,20 @@ def test_d630_song_change_publishes_track_change_sse(db, event, song, device, mo
     _daemon_mode(monkeypatch)
     device_routes._wf_sessions.clear()
     events = []
-    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+
+    def fake_publish(e, d):
+        # D-632: capture the COMMITTED last_report_json at publish time - the device-row
+        # write must already have landed when "track_change" goes out
+        from sqlalchemy import select
+        dev = db.execute(select(PlaybackDevice).where(PlaybackDevice.id == device.id)).scalar_one()
+        title = None
+        try:
+            title = _json.loads(dev.last_report_json or "{}").get("playback", {}).get("title")
+        except Exception:
+            title = None
+        events.append((e, d, title))
+
+    monkeypatch.setattr(live_hub, "publish", fake_publish)
     # B3 immediate get_state runs inline in tests - stub the daemon client
     import app.db as app_db
     import app.services.playback.daemon_client as dc
@@ -3261,13 +3275,116 @@ def test_d630_song_change_publishes_track_change_sse(db, event, song, device, mo
     new_beat = {**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100}
     device_routes.heartbeat(_beat(new_beat), db=db, x_device_token="tok")
     db.commit()
-    tc = [d for e, d in events if e == "track_change"]
+    tc = [(d, t) for e, d, t in events if e == "track_change"]
     assert len(tc) == 1
-    assert tc[0]["title"] == "Anderer" and tc[0]["artist"] == "Andere"
-    assert tc[0]["playing"] is True and tc[0]["position_ms"] == 100
-    assert tc[0]["spotify_track_id"] == "trk-rec2" and tc[0]["song_id"] is not None
+    assert tc[0][0]["title"] == "Anderer" and tc[0][0]["artist"] == "Andere"
+    assert tc[0][0]["playing"] is True and tc[0][0]["position_ms"] == 100
+    assert tc[0][0]["spotify_track_id"] == "trk-rec2" and tc[0][0]["song_id"] is not None
+    # D-632: when "track_change" was published, last_report_json was ALREADY committed
+    # with the new song - the frontend's immediate refetch therefore sees the new state
+    assert tc[0][1] == "Anderer", f"D-632: track_change published before the device-row commit: {tc[0][1]!r}"
     # same song again -> no track_change event
     events.clear()
     device_routes.heartbeat(_beat({**new_beat, "position_ms": 200}), db=db, x_device_token="tok")
-    assert not [e for e, _d in events if e == "track_change"]
+    assert not [e for e, _d, _t in events if e == "track_change"]
+    device_routes._wf_sessions.clear()
+
+
+def test_d633_waveform_finalized_sse_on_play_end(db, event, song, device, monkeypatch):
+    # D-633: when a song change ends the previous track's play, the background write
+    # commits the finalization and publishes "waveform_finalized" {track, status} AFTER
+    # the commit, so the frontend can refetch that track's final waveform batch
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    # second song + a growing row for the first song (50 of 100 blocks -> partial)
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(50)])
+    device.last_report_json = _json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100}), db=db, x_device_token="tok")
+    db.commit()
+    fin = [d for e, d in events if e == "waveform_finalized"]
+    assert fin == [{"spotify_track_id": "trk-rec", "status": "partial"}], f"D-633: finalized SSE after commit: {events}"
+    row = wr.get_recording(db, event.id, "trk-rec")
+    assert row is not None and row.status == "partial"
+    device_routes._wf_sessions.clear()
+
+
+def test_d633_stale_growing_rows_finalized_on_unmatched_change(db, event, song, device, monkeypatch):
+    # D-633: song change where the PREVIOUS playback matches no song -> stale "growing"
+    # rows (except the new track's) are finalized anyway (warn-logged), none stays growing
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: None)
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    # growing row for an unknown track (no Song row matches "Unbekannt")
+    wr.merge_samples(db, event.id, "trk-unknown", 10000, [[i, [0.5, 0.5]] for i in range(10)])
+    device.last_report_json = _json.dumps({"playback": {"playing": True, "title": "Unbekannt", "artist": "Niemand", "position_ms": 500}, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100}), db=db, x_device_token="tok")
+    db.commit()
+    row = wr.get_recording(db, event.id, "trk-unknown")
+    assert row is not None and row.status in ("partial", "complete"), f"D-633: stale growing row must be finalized: {row.status}"
+    device_routes._wf_sessions.clear()
+
+
+def test_d634_session_opens_on_change_beat_without_playing(db, event, song, device, monkeypatch):
+    # D-634: the change beat with playing=false (transition phase at song end) opens the
+    # recording session (mode from the row) and does NOT end it in the same beat, so the
+    # first playing beat can merge samples (D-592)
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: None)
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(10)])
+    device.last_report_json = _json.dumps({"playback": {"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 7000}, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    device_routes.heartbeat(_beat({"playing": False, "title": "Testlied", "artist": "Künstler", "position_ms": 0}), db=db, x_device_token="tok")
+    db.commit()
+    assert (event.id, "trk-rec") in device_routes._wf_sessions, "D-634: session must be open after the change beat even without playing"
     device_routes._wf_sessions.clear()

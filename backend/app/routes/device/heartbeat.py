@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ...config import get_settings
 from ...db import get_db
-from ...models import Event, PlaybackDevice, Song, TrackCache
+from ...models import Event, PlaybackDevice, Song, TrackCache, TrackWaveformRecording
 from ...services import logstore
 from ...services.playback import hash_token, match_daemon_track
 from ...timeutil import utcnow_iso
@@ -39,10 +39,14 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
     concurrent watchdog tick, playlist sync or add_song can never make the heartbeat
     fail with "database is locked". Runs on its own short session in a background task
     on the main loop in production, or inline on the request session in tests (no main
-    loop). Returns the SSE "blocks" delta to publish after the commit (None = no delta)."""
+    loop). Returns {"delta": <SSE "blocks" delta or None>, "finalized": [...]} to
+    publish after the commit - "finalized" (D-633) lists the tracks whose play ended
+    in this beat as {"spotify_track_id", "status"} for the "waveform_finalized" SSE."""
     from ...db import write_txn
     from ...scheduler.jobs import record_daemon_play_seconds, record_play_observation
     from ...services import waveform_recording
+
+    finalized: list[dict] = []
 
     # MOD-130: daemon log entries (dedup by boot_id+seq) - own short write transaction
     log_work = work.get("log")
@@ -61,7 +65,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
     # D-472/D-545/D-524: daemon-recorded waveform bookkeeping (mode "daemon" only)
     wf = work.get("waveform")
     if wf is None:
-        return None
+        return None  # caller publishes nothing
     # D-612: the ack slot rides with the work - marked ok=True only after the merge
     # transaction COMMITTED (write_txn returned), ok=False on any failure
     ack_slot = wf.get("ack_slot")
@@ -146,7 +150,10 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     except (TypeError, ValueError):
                         jump_back = 0.0
                     repeat_play = jump_back > REPEAT_JUMP_BACK_MS
-            if (song_changed or repeat_play) and new_playback.get("playing"):
+            if song_changed or repeat_play:
+                # D-634: the session opens on the change beat even when playing=false
+                # (transition phase at song end), so D-592 samples merge from the first
+                # playing beat on; the mode comes from the row as before
                 if repeat_play:
                     # D-508: the previous play of this track ends before the repeat starts
                     _end_wf_play(s, wf_event_id, wf_track, wf_duration, final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
@@ -287,9 +294,36 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
                     # D-560: the final_analysis of the previous track feeds its R1 pending gate
                     _end_wf_play(s, wf_event_id, prev_song.spotify_track_id, _track_duration_ms(s, prev_song),
                                  final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
-                if not new_playback.get("playing"):
+                    prev_row = waveform_recording.get_recording(s, wf_event_id, prev_song.spotify_track_id)
+                    # D-633: report the ended play for the "waveform_finalized" SSE so the
+                    # frontend refetches the previous song's (now final) waveform batch
+                    finalized.append({"spotify_track_id": prev_song.spotify_track_id,
+                                      "status": prev_row.status if prev_row is not None else None})
+                elif song_changed and prev_playback.get("title"):
+                    # D-633: the previous playback matched no song - finalize stale "growing"
+                    # rows anyway (warn-logged), so no row stays growing forever and stops
+                    # being served by recordings_map; the new track's row is left alone
+                    logger.warning(
+                        "D-633: previous playback %r/%r matched no song - finalizing stale growing recordings of event %s",
+                        prev_playback.get("title"), prev_playback.get("artist"), wf_event_id,
+                    )
+                    stale_rows = s.execute(select(TrackWaveformRecording).where(
+                        TrackWaveformRecording.event_id == wf_event_id,
+                        TrackWaveformRecording.status == "growing",
+                        TrackWaveformRecording.spotify_track_id != wf_track,
+                    )).scalars().all()
+                    for stale_row in stale_rows:
+                        waveform_recording.finalize_recording(s, wf_event_id, stale_row.spotify_track_id)
+                        finalized.append({"spotify_track_id": stale_row.spotify_track_id, "status": stale_row.status})
+                if not new_playback.get("playing") and not song_changed:
+                    # D-634: on the change beat itself (song_changed, possibly not playing)
+                    # the just-opened session of the new track stays open; only a real stop
+                    # (same song, not playing) ends it
                     _end_wf_play(s, wf_event_id, wf_song.spotify_track_id, wf_duration,
                                  final_analysis=hb_final_analysis if isinstance(hb_final_analysis, dict) else None)
+                    ended_row = waveform_recording.get_recording(s, wf_event_id, wf_song.spotify_track_id)
+                    finalized.append({"spotify_track_id": wf_song.spotify_track_id,
+                                      "status": ended_row.status if ended_row is not None else None})
         return delta
 
     try:
@@ -300,7 +334,7 @@ def _process_heartbeat_writes(db: Session, work: dict) -> dict | None:
         raise
     if ack_slot is not None:
         ack_slot["ok"] = True  # D-612: merge committed -> the batch may be acked
-    return delta
+    return {"delta": delta, "finalized": finalized}
 
 
 _HEARTBEAT_BG_WAIT_SEC = 30
@@ -372,12 +406,17 @@ def _dispatch_heartbeat_writes(db: Session, work: dict) -> None:
             # .result() below, so the session is never used concurrently; the sync DB
             # work itself runs in the threadpool and never blocks the main loop
             try:
-                delta = await run_in_threadpool(_process_heartbeat_writes, db, work)
-                if delta is not None:
+                result = await run_in_threadpool(_process_heartbeat_writes, db, work)
+                if result is not None:
                     from ...services import live as live_hub
 
                     try:
-                        live_hub.publish("blocks", delta)
+                        if result["delta"] is not None:
+                            live_hub.publish("blocks", result["delta"])
+                        # D-633: a play of another track ended and committed -> tell the
+                        # stream so the frontend refetches that track's final waveform
+                        for fin in result["finalized"]:
+                            live_hub.publish("waveform_finalized", fin)
                     except Exception:
                         pass  # never let the live stream break the background task
             except Exception:
@@ -390,12 +429,15 @@ def _dispatch_heartbeat_writes(db: Session, work: dict) -> None:
         except Exception:
             logger.exception("heartbeat background write task failed")
     else:
-        wf_delta = _process_heartbeat_writes(db, work)
-        if wf_delta is not None:
+        result = _process_heartbeat_writes(db, work)
+        if result is not None:
             from ...services import live as live_hub
 
             try:
-                live_hub.publish("blocks", wf_delta)
+                if result["delta"] is not None:
+                    live_hub.publish("blocks", result["delta"])
+                for fin in result["finalized"]:
+                    live_hub.publish("waveform_finalized", fin)
             except Exception:
                 pass  # never let the live stream break the heartbeat
 
@@ -485,11 +527,29 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     hb_song = None
     if hb_event is not None and new_playback.get("title"):
         hb_song = match_daemon_track(db, hb_event.id, new_playback.get("title"), new_playback.get("artist"))
+    # D-632: commit the device row (last_report_json) BEFORE any SSE publish - the
+    # frontend refetches /api/public/status immediately after "track_change", and that
+    # refetch must already see the new song (previously the publish raced the commit and
+    # the stale answer could stick until the next poll)
+    from ...db import write_txn
+
+    def _device_write(s: Session) -> None:
+        dev = s.execute(select(PlaybackDevice).where(PlaybackDevice.device_token_hash == token_hash)).scalar_one()
+        dev.last_seen = utcnow_iso()
+        dev.spotify_process_status = payload.get("spotify_process_status")
+        if payload.get("daemon_version"):
+            dev.daemon_version = str(payload["daemon_version"])  # D-500: persists, shown even when offline
+        dev.last_report_json = json.dumps(merged, ensure_ascii=False)
+        if payload.get("listener_address"):
+            dev.listener_address = payload["listener_address"]
+
+    write_txn(db, _device_write)
     if song_changed:
-        # D-630: push the new song identity to the SSE stream immediately (not only with
-        # the next beat's waveform_events) so the frontend switches the playhead within one
-        # push instead of waiting for the next status poll/refetch round trip; published
-        # BEFORE the bounded B3 immediate get_state below so that wait can never delay it
+        # D-630/D-632: push the new song identity to the SSE stream immediately (not only
+        # with the next beat's waveform_events) so the frontend switches the playhead within
+        # one push instead of waiting for the next status poll/refetch round trip; published
+        # AFTER the device-row commit (D-632) and BEFORE the bounded B3 immediate get_state
+        # below so that wait can never delay it
         from ...services import live as _live_hub
 
         try:
@@ -512,6 +572,7 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         if fresh_state and fresh_state.get("playback"):
             merged = {**merged, **fresh_state}
             new_playback = merged.get("playback") or new_playback
+            write_txn(db, _device_write)  # D-632: persist the fresher merged report as well
     # D-472/D-612: response-side waveform values - record_request is read from the
     # recording row - in production BEFORE the background merge runs (the response must
     # not wait for it), in tests AFTER the inline merge (same order as the old
@@ -653,44 +714,12 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
     if wf_work is not None:
         work["waveform"] = wf_work
 
-    # D-567: one short device-row write (BEGIN IMMEDIATE + bounded retry) on the request
-    # session - the rollback inside write_txn first ends the read snapshot of the
-    # lookups above, so the session never upgrades a read into a write transaction
-    from ...db import write_txn
-
-    def _device_write(s: Session) -> None:
-        dev = s.execute(select(PlaybackDevice).where(PlaybackDevice.device_token_hash == token_hash)).scalar_one()
-        dev.last_seen = utcnow_iso()
-        dev.spotify_process_status = payload.get("spotify_process_status")
-        if payload.get("daemon_version"):
-            dev.daemon_version = str(payload["daemon_version"])  # D-500: persists, shown even when offline
-        dev.last_report_json = json.dumps(merged, ensure_ascii=False)
-        if payload.get("listener_address"):
-            dev.listener_address = payload["listener_address"]
-
-    write_txn(db, _device_write)
-    # heavy writes: background task on the main loop (production) or inline (tests)
-    if work:
-        _dispatch_heartbeat_writes(db, work)
-    # R3: a batch whose merge COMMITTED is acked in THIS response (no follow-up beat
-    # needed - previously the last blocks of a play hung unacked at song end/stop in
-    # lazy/replay mode); on merge failure in replay mode the replay marker goes out
-    # immediately as well. The watermark never skips a failed earlier batch.
-    if wf_work is not None and immediate_ack_allowed:
-        slot = wf_work.get("ack_slot")
-        if slot is not None and isinstance(slot.get("ack"), int):
-            if slot.get("ok"):
-                waveform_ack = max(waveform_ack if isinstance(waveform_ack, int) else -1, slot["ack"])
-            elif ack_mode == "replay":
-                waveform_replay = True
-    if wf_work is not None and record_request is None and not jobs_mod.main_loop_running():
-        # tests (no main loop): the heavy writes ran inline above, so the record request
-        # is computed from the post-merge row state - same order as the old
-        # single-transaction heartbeat
-        record_request, wf_record_push = _compute_record_request()
-    # D-506: publish the position event to all open SSE connections (thread-safe; the
-    # route runs in a worker thread, the stream generators live on the event loop); the
-    # waveform "blocks" delta is published by the write task after its commit
+    # D-506/D-632: publish the position/waveform_events SSE events to all open SSE
+    # connections (thread-safe; the route runs in a worker thread, the stream
+    # generators live on the event loop) BEFORE the heavy writes dispatch - the
+    # dispatch can block (up to _HEARTBEAT_BG_WAIT_SEC in production) and must never
+    # sit in the SSE publish path; the waveform "blocks" delta and the D-633
+    # "waveform_finalized" events are published by the write task after its commit
     from ...services import live as live_hub
 
     if isinstance(hb_waveform_events, list) and hb_waveform_events:
@@ -717,6 +746,25 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         })
     except Exception:
         pass  # never let the live stream break the heartbeat
+    # heavy writes: background task on the main loop (production) or inline (tests)
+    if work:
+        _dispatch_heartbeat_writes(db, work)
+    # R3: a batch whose merge COMMITTED is acked in THIS response (no follow-up beat
+    # needed - previously the last blocks of a play hung unacked at song end/stop in
+    # lazy/replay mode); on merge failure in replay mode the replay marker goes out
+    # immediately as well. The watermark never skips a failed earlier batch.
+    if wf_work is not None and immediate_ack_allowed:
+        slot = wf_work.get("ack_slot")
+        if slot is not None and isinstance(slot.get("ack"), int):
+            if slot.get("ok"):
+                waveform_ack = max(waveform_ack if isinstance(waveform_ack, int) else -1, slot["ack"])
+            elif ack_mode == "replay":
+                waveform_replay = True
+    if wf_work is not None and record_request is None and not jobs_mod.main_loop_running():
+        # tests (no main loop): the heavy writes ran inline above, so the record request
+        # is computed from the post-merge row state - same order as the old
+        # single-transaction heartbeat
+        record_request, wf_record_push = _compute_record_request()
     # MOD-357: a changed playback title/artist (song change) triggers an immediate
     # watchdog tick in the background (own DB session, in-flight guarded), so the
     # context check (foreign_context, manual queue) follows within seconds instead
