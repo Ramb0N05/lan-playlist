@@ -9,6 +9,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PublicStatus, WaveformEvent } from "../api/types";
 import { trackChangePatch, type TrackChangeEvent } from "../lib/trackChange";
+import { waveformBatchPredicate } from "../lib/waveformInvalidate";
 import { noteMeasuredLatencyMs } from "./polling";
 
 let sseFallback = false;
@@ -97,13 +98,28 @@ export function useStatusStream(enabled: boolean) {
       // push (title/artist/track identity from the event), then refetch the full status
       // for queue/details/duration
       const d = parse(ev) as TrackChangeEvent;
+      const patch = trackChangePatch(d);
       queryClient.setQueryData<PublicStatus>(["public-status"], (old) => {
         if (!old || !old.current) return old;
-        return { ...old, current: { ...old.current, ...trackChangePatch(d) } };
+        return { ...old, current: { ...old.current, ...patch } };
       });
       if (d.observed_at) lastSseObservedAt = d.observed_at;
+      // D-632: the D-509 guard below must also protect the identity fields - a stale
+      // poll answer (older observed_at, e.g. served before the device-row commit landed)
+      // must not restore the OLD song's title/track id over the pushed event
+      lastSsePatch = { ...(lastSsePatch ?? {}), ...patch };
       queryClient.invalidateQueries({ queryKey: ["public-status"] });
       void queryClient.refetchQueries({ queryKey: ["public-status"] });
+    });
+    es.addEventListener("waveform_finalized", (ev) => {
+      // D-633: the backend finalizes a finished play after its background commit and
+      // pushes the track id - invalidate exactly the waveform batches containing that
+      // track, so the previous song's card loads the final wave (staleTime is 30 min,
+      // without this the finalized wave would never be refetched)
+      const d = parse(ev);
+      const trackId = typeof d.spotify_track_id === "string" ? d.spotify_track_id : null;
+      if (!trackId) return;
+      queryClient.invalidateQueries({ queryKey: ["waveforms"], predicate: waveformBatchPredicate(trackId) });
     });
     es.addEventListener("position", (ev) => {
       const d = parse(ev);
@@ -135,7 +151,10 @@ export function useStatusStream(enabled: boolean) {
         };
       });
       if (d.observed_at) lastSseObservedAt = d.observed_at;
+      // D-632: merge (not replace) so identity fields pushed by an earlier track_change
+      // stay in the guard patch
       lastSsePatch = {
+        ...(lastSsePatch ?? {}),
         position_ms: d.position_ms,
         progress_ms: d.position_ms,
         is_playing: d.is_playing,
