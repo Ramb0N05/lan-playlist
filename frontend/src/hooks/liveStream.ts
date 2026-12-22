@@ -9,7 +9,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PublicStatus, WaveformEvent } from "../api/types";
 import { trackChangePatch, type TrackChangeEvent } from "../lib/trackChange";
-import { blocksDeltaPatch, type BlocksDelta } from "../lib/liveBlocks";
+import { blocksDeltaPatch, stalePollOverlay, LIVE_GUARD_KEYS, type BlocksDelta } from "../lib/liveBlocks";
 import { waveformBatchPredicate } from "../lib/waveformInvalidate";
 import { noteMeasuredLatencyMs } from "./polling";
 
@@ -123,7 +123,7 @@ export function useStatusStream(enabled: boolean) {
       for (const k of ["title", "artist", "spotify_track_id", "song_id", "is_playing", "paused", "position_ms", "progress_ms", "observed_at"] as const) {
         if (k in patch) (guardPatch as Record<string, unknown>)[k] = patch[k];
       }
-      for (const k of ["waveform_live", "waveform_blocks_collected", "waveform_flags", "waveform_record_mode", "waveform_recording_status", "waveform_key", "waveform_bpm", "waveform_energy"] as const) {
+      for (const k of LIVE_GUARD_KEYS) {
         if (k in patch) (livePatch as Record<string, unknown>)[k] = patch[k];
       }
       lastSsePatch = { ...(lastSsePatch ?? {}), ...guardPatch };
@@ -226,16 +226,15 @@ export function useStatusStream(enabled: boolean) {
       if (event.action.type !== "success" || event.action.manual) return; // only real fetches (poll answers)
       if (guarding || !lastSseObservedAt || !lastSsePatch) return;
       const data = event.query.state.data as PublicStatus | undefined;
-      const cur = data?.current?.observed_at;
-      if (!cur || cur >= lastSseObservedAt) return;
-      // D-636: the live guard fields are overlaid only when the stale poll answer belongs
-      // to a DIFFERENT song than the newest SSE state (e.g. the old song after a track
-      // change) - then the old song's live blocks/record mode must not survive in the new
-      // current. For a same-song poll answer the poll's own DB-backed live values stand.
-      const pollTrack = (data?.current?.spotify_track_id ?? null) as string | null;
-      const guardTrack = (lastSsePatch.spotify_track_id ?? null) as string | null;
-      const crossSong = pollTrack !== guardTrack;
-      const overlay: CurrentPatch = crossSong && lastSseLivePatch ? { ...lastSsePatch, ...lastSseLivePatch } : lastSsePatch;
+      // D-636/F1/F2: a stale poll answer (older observed_at than the newest SSE event) is
+      // overlaid with the SSE guards - always the identity fields, and the live fields too: on
+      // a cross-song answer (the old song) the live guard wins outright so the old song's
+      // blocks/mode cannot leak into the new current; on a same-song answer the poll's own
+      // DB-backed live values are unioned with the live guard, so a stale answer served
+      // before the background merge committed (e.g. the refetch right after a track_change)
+      // can never wipe the new song's newer SSE blocks.
+      const overlay: CurrentPatch | null = stalePollOverlay(data?.current, lastSseObservedAt, lastSsePatch, lastSseLivePatch);
+      if (overlay === null) return;
       guarding = true;
       queryClient.setQueryData<PublicStatus>(["public-status"], (old) =>
         old && old.current ? { ...old, current: { ...old.current, ...overlay, observed_at: lastSseObservedAt } } : old,

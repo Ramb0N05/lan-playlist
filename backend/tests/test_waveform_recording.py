@@ -3478,3 +3478,73 @@ def test_d636_track_change_sse_record_mode_of_complete_new_song_is_none(db, even
     assert tc[0]["waveform_record_mode"] is None, f"D-636: complete new song -> record mode None: {tc[0]}"
     assert tc[0]["waveform_recording_status"] == "complete", f"D-636: complete new song -> status complete: {tc[0]}"
     device_routes._wf_sessions.clear()
+
+
+async def test_f1f2_song_change_after_fully_recorded_song_keeps_new_song_live_fields(db, event, song, device, monkeypatch):
+    # F1/F2: song A ("trk-rec") was played to the end with an active recording; the change
+    # beat to song B ("trk-rec2", no row -> mode "initial") must publish a track_change SSE
+    # carrying the NEW song's record mode/status and blocks deltas carrying the NEW track id,
+    # and /api/public/status right after the change must report B as recording with its live
+    # blocks - so the frontend renders the growing live wave of the new song
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=10000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    device.last_report_json = _json.dumps({"playback": {"playing": False, "title": "", "position_ms": 0}, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    # song A plays and records in full (100 blocks of the 10 s song)
+    device_routes.heartbeat(_beat(PLAYING, samples=[[i, [0.5, 0.5]] for i in range(10)]), db=db, x_device_token="tok")
+    db.commit()
+    for pos in (4000, 7000, 9900):
+        lo = 10 * (pos // 1000)
+        device_routes.heartbeat(_beat({**PLAYING, "position_ms": pos}, samples=[[i, [0.5, 0.5]] for i in range(lo, min(lo + 30, 100))]), db=db, x_device_token="tok")
+        db.commit()
+    row_a = wr.get_recording(db, event.id, "trk-rec")
+    assert row_a is not None and row_a.status == "growing"
+    events.clear()
+    # song change to B, first blocks of B in the same beat
+    device_routes.heartbeat(_beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 200},
+                                  samples=[[i, [0.4, 0.4]] for i in range(5)]), db=db, x_device_token="tok")
+    db.commit()
+    tc = [d for e, d in events if e == "track_change"]
+    assert len(tc) == 1, f"F1: exactly one track_change event: {events}"
+    assert tc[0]["spotify_track_id"] == "trk-rec2"
+    assert tc[0]["waveform_record_mode"] == "initial", f"F1: track_change carries the NEW song's record mode: {tc[0]}"
+    assert tc[0]["waveform_recording_status"] is None, f"F1: new song without row has status None: {tc[0]}"
+    blocks = [d for e, d in events if e == "blocks"]
+    assert blocks and all(d.get("spotify_track_id") == "trk-rec2" for d in blocks), f"F1: change-beat deltas carry the new track id: {blocks}"
+    fin = [d for e, d in events if e == "waveform_finalized"]
+    assert any(d.get("spotify_track_id") == "trk-rec" for d in fin), f"F2: old song's play finalized on the change beat: {fin}"
+    # status right after the change: the new song is recording with its live blocks
+    res = await public_routes.public_status(db=db)
+    cur = res["current"]
+    assert cur["spotify_track_id"] == "trk-rec2"
+    assert cur["waveform_record_mode"] == "initial", f"F1: status reports the new song's record mode: {cur['waveform_record_mode']}"
+    assert cur["waveform_recording_status"] == "growing"
+    assert len(cur["waveform_live"]) == 5, f"F1: status carries the new song's live blocks: {cur['waveform_live']}"
+    # next beat of B: delta still carries the new track id, live grows
+    events.clear()
+    device_routes.heartbeat(_beat({"playing": True, "title": "Anderer", "artist": "Andere", "position_ms": 800},
+                                  samples=[[i, [0.4, 0.4]] for i in range(5, 12)]), db=db, x_device_token="tok")
+    db.commit()
+    blocks = [d for e, d in events if e == "blocks"]
+    assert blocks and all(d.get("spotify_track_id") == "trk-rec2" for d in blocks), f"F1: later deltas keep the new track id: {blocks}"
+    res = await public_routes.public_status(db=db)
+    assert res["current"]["spotify_track_id"] == "trk-rec2" and len(res["current"]["waveform_live"]) == 12
+    device_routes._wf_sessions.clear()
