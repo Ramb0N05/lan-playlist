@@ -119,6 +119,7 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
     last_waveform_ack = -1
     last_wf_request_track: str | None = None
     wf_reset_key = None
+    wf_ack_reset_pending = False  # D-640: a track-change reset happened since the last processed response
     recording_active = False  # D-502: waveform_record_requested active in the last response
     beat_count = 0
     last_sent = monotonic() - configured_interval  # first beat goes out immediately
@@ -265,6 +266,9 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                 if wf_reset_key != key:
                     # D-480: the old waveform_ack is a block index of the PREVIOUS track - reset it
                     last_waveform_ack = -1
+                    # D-640: the next beat's response may still carry an ack index of the OLD
+                    # raster (lazy backend acks the previous beat's batch) - it must be ignored
+                    wf_ack_reset_pending = True
                     # D-609 (aendert D-593): drain the tail with the OLD anchor FIRST - the
                     # stream stays open across the track change (the read gate is
                     # `playing`), and the drain reads at least the effective latency long,
@@ -426,9 +430,15 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                     last_log_ack = result["log_ack"]
                     log_buffer.ack(last_log_ack)  # MOD-130: backend confirmed -> delete locally
                 if capture is not None and isinstance(result, dict):
-                    if isinstance(result.get("waveform_ack"), int):
+                    # D-640: if a track-change reset happened since the last processed
+                    # response, this response's waveform_ack is an index on the PREVIOUS
+                    # track's raster - it must never cross the reset (no max(), no
+                    # capture.ack(), otherwise it would delete the new track's blocks)
+                    stale_wf_ack = wf_ack_reset_pending
+                    if isinstance(result.get("waveform_ack"), int) and not stale_wf_ack:
                         last_waveform_ack = max(last_waveform_ack, result["waveform_ack"])
                         capture.ack(result["waveform_ack"])  # D-471: confirmed -> delete locally
+                    wf_ack_reset_pending = False  # one response processed after the reset
                     if result.get("waveform_ack_prev"):
                         # D-545: the prev batch was confirmed - empty the prev buffer only;
                         # capture.ack() must NEVER see a prev index (a high prev index would
@@ -478,6 +488,7 @@ async def heartbeat_loop(config, control, devices, get_status, send=None, sleep=
                                 # (e.g. backend restart mid-song) - same reset, but never on a beat
                                 # that already reset above (would drop the new track's samples)
                                 last_waveform_ack = -1
+                                wf_ack_reset_pending = True  # D-640: same reset semantics as above
                                 capture.discard_pending()
                             if req_track is not None:
                                 last_wf_request_track = req_track

@@ -740,6 +740,124 @@ async def test_heartbeat_loop_waveform_resets_ack_on_track_change():
     assert sends[4]["waveform_samples"] == [[0, [0.4, 0.4]], [1, [0.5, 0.5]]]  # B delivers small indices despite the old ack 1000
 
 
+async def test_d640_stale_waveform_ack_in_change_beat_response_is_ignored():
+    # D-640: with WAVEFORM_ACK_MODE=lazy the backend acks the PREVIOUS beat's batch in the
+    # current response - on the beat that observes the track change that slot belongs to
+    # the OLD track, so its waveform_ack (e.g. 1800) is an index on the OLD raster. The daemon
+    # must ignore it: last_waveform_ack stays -1 and capture.ack() must NOT delete the new
+    # track's blocks 0..1 from _pending; the next beat still transports them.
+    from daemon.heartbeat import heartbeat_loop
+
+    clock = FakeClock()
+
+    class FlipControl:
+        def get_state(self):
+            if clock.t < 1001.5:
+                return {"playing": True, "title": "A", "artist": "X", "position_ms": 180000}
+            return {"playing": True, "title": "B", "artist": "Y", "position_ms": 500}
+
+    class StubCapture:
+        def __init__(self):
+            self.pending = {1800: [0.9, 0.9]}  # unacked sample of song A at its last block (D-484: pair)
+            self.prev = {}
+            self.discarded = 0
+            self.requested = False
+            self.loopback_available = True
+            self.playback = None
+            self.output_latency_ms = 0.0  # D-538
+
+        def set_output_latency_ms(self, ms):
+            self.output_latency_ms = ms  # D-538
+
+        def sync_playback(self, playback):
+            self.playback = playback
+
+        def set_anchor(self, position_ms, monotonic_ts=None):
+            pass  # D-501: anchor handled by the real capture; not needed here
+
+        def invalidate_anchor(self):
+            pass  # D-501
+
+        def set_requested(self, requested):
+            self.requested = requested
+
+        def ensure_started(self):
+            pass
+
+        def samples_since(self, ack_max):
+            return [[k, self.pending[k]] for k in sorted(self.pending) if k > ack_max]
+
+        def ack(self, max_idx):
+            for k in [k for k in self.pending if k <= max_idx]:
+                del self.pending[k]
+
+        def discard_pending(self):
+            self.discarded += 1
+            self.pending.clear()
+
+        def take_pending_as_prev(self):  # D-545: pending moves to the prev buffer instead
+            self.prev = dict(self.pending)
+            self.pending.clear()
+
+        def prev_samples(self):  # D-545
+            return [[k, self.prev[k]] for k in sorted(getattr(self, "prev", {}))]
+
+        def ack_prev(self):  # D-545
+            self.prev = {}
+
+        def analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}  # D-519: stub has no evaluated values
+
+        def final_analysis(self):
+            return {"track_key": None, "track_mode": None, "bpm": None}  # D-524
+
+        def reset_analysis(self):
+            pass  # D-519
+
+        def set_target_blocks(self, blocks):
+            self.targets = blocks
+
+    cap = StubCapture()
+    sends = []
+    reqA = {"spotify_track_id": "A", "duration_ms": 200000}
+    reqB = {"spotify_track_id": "B", "duration_ms": 100000}
+    responses = [
+        {"ok": True, "waveform_ack": 1000, "waveform_record_requested": reqA},  # beat 0 (A): ack 1000 -> 1800 stays unacked
+        {"ok": True, "waveform_record_requested": reqA},  # beat 1 (A)
+        {"ok": True, "waveform_record_requested": reqA},  # beat 2 (A)
+        # beat 3 (B at t=1001.5): track change -> reset; the stale lazy ack of A's last
+        # batch (old raster index 1800) rides with this response and MUST be ignored
+        {"ok": True, "waveform_ack": 1800, "waveform_ack_prev": True, "waveform_record_requested": reqB},
+        {"ok": True, "waveform_record_requested": reqB},  # beat 4 (B)
+    ]
+
+    async def fake_send(config, ctrl, dev, status, include_heavy=False, playback=None, **kwargs):
+        sends.append({"t": clock.t, "playback": playback, **kwargs})
+        idx = len(sends) - 1
+        if idx == 3:
+            cap.pending = {0: [0.4, 0.4], 1: [0.5, 0.5]}  # capture thread ingested B's blocks 0 and 1
+        return responses[idx] if idx < len(responses) else {"ok": True}
+
+    task = asyncio.ensure_future(
+        heartbeat_loop(FakeConfig(), FlipControl(), FakeDevices(), lambda: "running", send=fake_send, sleep=clock.sleep, monotonic=clock.monotonic, capture=cap)
+    )
+    try:
+        for _ in range(10000):
+            if len(sends) >= 5:
+                break
+            await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    # D-640: the stale ack 1800 from the change-beat response must not delete B's blocks...
+    assert cap.pending == {0: [0.4, 0.4], 1: [0.5, 0.5]}, f"D-640: stale old-raster ack deleted the new track's blocks: {cap.pending}"
+    # ...so the beat after the change still transports B from block index 0
+    assert sends[4]["waveform_samples"] == [[0, [0.4, 0.4]], [1, [0.5, 0.5]]], f"D-640: B's blocks must still be sent after the stale ack: {sends[4].get('waveform_samples')}"
+
+
 async def test_d545_prev_batch_resent_until_ack_and_acks_stay_track_separate():
     # D-545: without waveform_ack_prev the prev batch is resent on every beat; the
     # regular waveform_ack applies only to the new track's pending (ack collision in
