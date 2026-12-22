@@ -9,7 +9,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PublicStatus, WaveformEvent } from "../api/types";
 import { trackChangePatch, type TrackChangeEvent } from "../lib/trackChange";
-import { blocksDeltaPatch, stalePollOverlay, LIVE_GUARD_KEYS, type BlocksDelta } from "../lib/liveBlocks";
+import { blocksDeltaPatch, stalePollOverlay, positionGuardState, LIVE_GUARD_KEYS, type BlocksDelta } from "../lib/liveBlocks";
 import { waveformBatchPredicate } from "../lib/waveformInvalidate";
 import { noteMeasuredLatencyMs } from "./polling";
 
@@ -170,16 +170,14 @@ export function useStatusStream(enabled: boolean) {
           },
         };
       });
-      if (d.observed_at) lastSseObservedAt = d.observed_at;
       // D-632: merge (not replace) so identity fields pushed by an earlier track_change
-      // stay in the guard patch
-      lastSsePatch = {
-        ...(lastSsePatch ?? {}),
-        position_ms: d.position_ms,
-        progress_ms: d.position_ms,
-        is_playing: d.is_playing,
-        observed_at: d.observed_at,
-      };
+      // stay in the guard patch. D-639: only an APPLIED event enters the guard - a rejected
+      // (mismatched) event must not update lastSseObservedAt/lastSsePatch, otherwise the
+      // D-509 overlay would patch the old song's stale position into the new song's current
+      // on the next poll/refetch answer
+      const guard = positionGuardState({ patch: lastSsePatch, observedAt: lastSseObservedAt }, d, mismatch);
+      lastSsePatch = guard.patch;
+      lastSseObservedAt = guard.observedAt;
       if (mismatch) {
         // D-585: song change seen via the event identity - refetch the status IMMEDIATELY
         // (not only at the next poll tick) so the playhead snaps to the new song within one

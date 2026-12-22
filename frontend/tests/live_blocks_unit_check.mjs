@@ -4,7 +4,7 @@
 // of ANOTHER song (late delta of the previous song after a track change) must be skipped
 // (null), a matching delta merges its samples/flags/analysis into the live patch. Deltas
 // without the field (old backends) keep the previous behavior (always applied).
-import { blocksDeltaPatch, stalePollOverlay, LIVE_GUARD_KEYS } from "../src/lib/liveBlocks.ts";
+import { blocksDeltaPatch, stalePollOverlay, positionGuardState, LIVE_GUARD_KEYS } from "../src/lib/liveBlocks.ts";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -146,6 +146,35 @@ const SSE_AT = "2026-12-22T01:00:10.000Z";
 // 11) LIVE_GUARD_KEYS covers exactly the live fields of the guard
 {
   eq([...LIVE_GUARD_KEYS].sort(), ["waveform_bpm", "waveform_blocks_collected", "waveform_energy", "waveform_flags", "waveform_key", "waveform_live", "waveform_record_mode", "waveform_recording_status"].sort(), "LIVE_GUARD_KEYS list");
+}
+
+// --- D-639 (F2 residual): positionGuardState - a REJECTED (mismatched) position event must
+//    not enter the D-509 guard, only an applied one may update it ---
+// 12) mismatch -> guard state returned unchanged (old song's stale position must not be
+//     overlaid into the new current by the next poll/refetch answer)
+{
+  const last = { patch: { spotify_track_id: "trkB", position_ms: 700, observed_at: "2026-12-22T01:00:11.000Z" }, observedAt: "2026-12-22T01:00:11.000Z" };
+  const out = positionGuardState(last, { position_ms: 99999, is_playing: true, observed_at: "2026-12-22T01:00:13.000Z" }, true);
+  eq(out, last, "D-639: mismatched position event leaves the guard untouched");
+}
+
+// 13) applied -> position fields merged into the guard, observedAt advanced
+{
+  const last = { patch: { spotify_track_id: "trkB", position_ms: 700, observed_at: "2026-12-22T01:00:11.000Z" }, observedAt: "2026-12-22T01:00:11.000Z" };
+  const out = positionGuardState(last, { position_ms: 900, is_playing: true, observed_at: "2026-12-22T01:00:12.000Z" }, false);
+  eq(out.patch.position_ms, 900, "applied event updates guard position_ms");
+  eq(out.patch.progress_ms, 900, "progress_ms follows position_ms");
+  eq(out.patch.is_playing, true, "is_playing updated");
+  eq(out.patch.spotify_track_id, "trkB", "D-632: identity fields from earlier events stay in the guard");
+  eq(out.observedAt, "2026-12-22T01:00:12.000Z", "observedAt advanced to the event's");
+}
+
+// 14) applied event without observed_at keeps the previous observedAt
+{
+  const last = { patch: null, observedAt: "2026-12-22T01:00:11.000Z" };
+  const out = positionGuardState(last, { position_ms: 950, is_playing: false, observed_at: null }, false);
+  eq(out.observedAt, "2026-12-22T01:00:11.000Z", "missing observed_at keeps the previous guard timestamp");
+  eq(out.patch.position_ms, 950, "position still merged");
 }
 
 if (failures > 0) {

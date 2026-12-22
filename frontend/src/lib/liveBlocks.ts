@@ -74,6 +74,35 @@ export function stalePollOverlay(
   return overlay as BlocksPatch;
 }
 
+// D-639 (F2 residual): guard bookkeeping of a position SSE event. A REJECTED event
+// (track identity mismatch with the current song) must NOT enter the D-509 guard - if it
+// did, the guard would overlay the old song's stale position fields into the NEW song's
+// current on the next poll/refetch answer (whose observed_at is older than the rejected
+// event's publish time). Only an applied event updates the guard.
+export interface PositionEventData {
+  position_ms?: number | null;
+  is_playing?: boolean;
+  observed_at?: string | null;
+}
+
+export function positionGuardState(
+  last: { patch: Partial<Current> | null; observedAt: string | null },
+  d: PositionEventData,
+  mismatch: boolean,
+): { patch: Partial<Current> | null; observedAt: string | null } {
+  if (mismatch) return last;
+  return {
+    patch: {
+      ...(last.patch ?? {}),
+      position_ms: d.position_ms ?? undefined,
+      progress_ms: d.position_ms ?? undefined,
+      is_playing: d.is_playing ?? undefined,
+      observed_at: d.observed_at ?? undefined,
+    },
+    observedAt: d.observed_at ?? last.observedAt,
+  };
+}
+
 // Returns the patch to apply to current, or null when the delta belongs to another track
 // (identity mismatch) and must be skipped.
 export function blocksDeltaPatch(current: Current, d: BlocksDelta): BlocksPatch | null {

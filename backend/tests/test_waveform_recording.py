@@ -3548,3 +3548,59 @@ async def test_f1f2_song_change_after_fully_recorded_song_keeps_new_song_live_fi
     res = await public_routes.public_status(db=db)
     assert res["current"]["spotify_track_id"] == "trk-rec2" and len(res["current"]["waveform_live"]) == 12
     device_routes._wf_sessions.clear()
+
+
+def test_d639_f1_complete_old_song_then_new_recording_shows_new_live_wave(db, event, song, device, monkeypatch):
+    # D-639/F1 acceptance: the old song played to the end (recording COMPLETE, SSE
+    # "waveform_finalized"), then a new record-needed song starts - the track_change event
+    # must carry the NEW song's record mode, the blocks delta must carry the NEW track id,
+    # and the status snapshot's waveform_live must contain exactly the new song's blocks
+    # (not the old song's wave, not empty)
+    import json as _json
+
+    from app.services import live as live_hub
+
+    _daemon_mode(monkeypatch)
+    device_routes._wf_sessions.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    import app.db as app_db
+    import app.services.playback.daemon_client as dc
+    from sqlalchemy.orm import sessionmaker
+
+    async def fake_daemon_action(db_, device_id, action, actor_id, args=None, client=None):
+        return {"ok": True, "state": {}}
+
+    monkeypatch.setattr(dc, "daemon_action", fake_daemon_action)
+    monkeypatch.setattr(app_db, "get_session_factory", lambda: sessionmaker(bind=db.bind, autoflush=False, expire_on_commit=False))
+    # new song B: record-needed (no recording row -> mode "initial")
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    # old song A: COMPLETE recording (full raster of 100 blocks for 10000 ms)
+    wr.merge_samples(db, event.id, "trk-rec", 10000, [[i, [0.5, 0.5]] for i in range(100)])
+    wr.finalize_recording(db, event.id, "trk-rec", 10000)
+    assert wr.get_recording(db, event.id, "trk-rec").status == "complete"
+    device.last_report_json = _json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    # change beat to B with B's first samples
+    device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100},
+                                  samples=[[0, [0.4, 0.4]], [1, [0.4, 0.4]]]), db=db, x_device_token="tok")
+    db.commit()
+    tc = [d for e, d in events if e == "track_change"]
+    assert len(tc) == 1, f"F1: exactly one track_change event expected: {events}"
+    assert tc[0]["spotify_track_id"] == "trk-rec2"
+    assert tc[0]["waveform_record_mode"] == "initial", f"F1: track_change must carry the NEW song's record mode: {tc[0]}"
+    blocks = [d for e, d in events if e == "blocks"]
+    assert blocks and all(d.get("spotify_track_id") == "trk-rec2" for d in blocks), f"F1: blocks delta must carry the new track id: {blocks}"
+    fin = [d for e, d in events if e == "waveform_finalized"]
+    assert fin == [{"spotify_track_id": "trk-rec", "status": "complete"}], f"F1: old song finalized as complete: {fin}"
+    # the status snapshot for the new current song carries exactly B's live blocks
+    from app.routes.public import _live_snapshot
+
+    snap = _live_snapshot(db)
+    assert snap["spotify_track_id"] == "trk-rec2"
+    assert snap["waveform_record_mode"] == "initial", f"F1: status must report the new song's record mode: {snap}"
+    assert snap["waveform_live"] == {"0": [0.4, 0.4], "1": [0.4, 0.4]}, f"F1: waveform_live must contain exactly the new song's blocks: {snap['waveform_live']}"
+    assert snap["blocks_collected"] == 2
+    device_routes._wf_sessions.clear()
