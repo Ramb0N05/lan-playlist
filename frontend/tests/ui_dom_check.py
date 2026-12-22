@@ -4186,6 +4186,17 @@ def main() -> int:
                             break
                         _settle(0.25)
                     assert w2b and w2b["n"] > n2_first, f"D-636: t2 live wave must grow with the next delta ({n2_first} -> {w2b and w2b['n']})"
+                    # F1/F2: a status poll answer after the change (stale observed_at, served
+                    # while the new song records) must not wipe the new card's live wave
+                    n2_grown = w2b["n"]
+                    deadline = time.time() + 8
+                    w2c = None
+                    while time.time() < deadline:
+                        w2c = bars_of("queue-item-2-waveform")
+                        if w2c and w2c["n"] >= n2_grown and "waveform-live" in (w2c["cls"] or ""):
+                            break
+                        _settle(0.25)
+                    assert w2c and w2c["n"] >= n2_grown and "waveform-live" in (w2c["cls"] or ""), f"F1/F2: t2 live wave must survive status polls after the change: {w2c}"
                 finally:
                     _restore_state()
 

@@ -4,7 +4,7 @@
 // of ANOTHER song (late delta of the previous song after a track change) must be skipped
 // (null), a matching delta merges its samples/flags/analysis into the live patch. Deltas
 // without the field (old backends) keep the previous behavior (always applied).
-import { blocksDeltaPatch } from "../src/lib/liveBlocks.ts";
+import { blocksDeltaPatch, stalePollOverlay, LIVE_GUARD_KEYS } from "../src/lib/liveBlocks.ts";
 
 let failures = 0;
 const assert = (cond, msg) => {
@@ -70,6 +70,82 @@ const currentB = {
   const p = blocksDeltaPatch(currentB, { samples: [], blocks_collected: 1, energy: null, spotify_track_id: "trkB" });
   eq(p.waveform_energy, null, "energy null applied");
   assert(!("waveform_bpm" in p), "missing bpm changes nothing");
+}
+
+// --- F1/F2: stalePollOverlay (D-509 guard overlay for stale status poll answers) ---
+// guard state after a track_change to trkB plus one applied blocks delta of trkB
+const guardPatch = { title: "Anderer", spotify_track_id: "trkB", song_id: 2, position_ms: 200, observed_at: "2026-12-22T01:00:10.000Z" };
+const liveGuard = {
+  waveform_live: { "0": [0.4, 0.4], "1": [0.4, 0.4], "2": [0.4, 0.4], "3": [0.4, 0.4], "4": [0.4, 0.4] },
+  waveform_blocks_collected: 5,
+  waveform_flags: null,
+  waveform_record_mode: "initial",
+  waveform_recording_status: null,
+  waveform_key: null,
+  waveform_bpm: null,
+  waveform_energy: 61,
+};
+const SSE_AT = "2026-12-22T01:00:10.000Z";
+
+// 6) F1/F2: fresh poll answer (observed_at >= newest SSE) -> no overlay
+{
+  const o = stalePollOverlay({ spotify_track_id: "trkB", observed_at: "2026-12-22T01:00:11.000Z", waveform_live: {}, waveform_blocks_collected: 0 }, SSE_AT, guardPatch, liveGuard);
+  eq(o, null, "fresh poll answer -> no overlay");
+}
+
+// 7) F1: same-song stale poll answer served BEFORE the merge committed (empty live) must not
+//    wipe the newer SSE blocks - union keeps the guard's blocks, frontier = max, mode kept
+{
+  const o = stalePollOverlay(
+    { spotify_track_id: "trkB", observed_at: "2026-12-22T01:00:09.900Z", waveform_live: {}, waveform_blocks_collected: 0, waveform_record_mode: "initial", waveform_recording_status: null },
+    SSE_AT, guardPatch, liveGuard,
+  );
+  assert(o !== null, "stale poll -> overlay built");
+  eq(o.waveform_live, liveGuard.waveform_live, "F1: same-song stale poll keeps the SSE live blocks (no wipe)");
+  eq(o.waveform_blocks_collected, 5, "F1: frontier is the max of poll and guard");
+  eq(o.waveform_record_mode, "initial", "F1: record mode of the new song survives the stale poll");
+  eq(o.spotify_track_id, "trkB", "identity guard applied");
+  eq(o.observed_at, SSE_AT, "guard observed_at applied");
+}
+
+// 8) same-song stale poll with NEWER DB-backed blocks -> union keeps both, max frontier
+{
+  const pollLive = { "0": [0.4, 0.4], "1": [0.4, 0.4], "2": [0.4, 0.4], "3": [0.4, 0.4], "4": [0.4, 0.4], "5": [0.4, 0.4], "6": [0.4, 0.4] };
+  const o = stalePollOverlay(
+    { spotify_track_id: "trkB", observed_at: "2026-12-22T01:00:09.900Z", waveform_live: pollLive, waveform_blocks_collected: 7 },
+    SSE_AT, guardPatch, liveGuard,
+  );
+  eq(o.waveform_live, pollLive, "same-song stale poll: union keeps poll blocks the guard does not know");
+  eq(o.waveform_blocks_collected, 7, "frontier = max(poll 7, guard 5)");
+}
+
+// 9) F2: cross-song stale poll answer (OLD song) -> live guard wins outright, old blocks must
+//    not leak into the new current
+{
+  const oldLive = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [String(i), [0.9, 0.9]]));
+  const o = stalePollOverlay(
+    { spotify_track_id: "trkA", observed_at: "2026-12-22T01:00:09.800Z", waveform_live: oldLive, waveform_blocks_collected: 100, waveform_record_mode: "initial" },
+    SSE_AT, guardPatch, liveGuard,
+  );
+  assert(o !== null, "cross-song stale poll -> overlay built");
+  eq(o.waveform_live, liveGuard.waveform_live, "F2: old song's live blocks do not leak into the new current");
+  eq(o.waveform_blocks_collected, 5, "F2: old song's frontier does not leak");
+  eq(o.waveform_record_mode, "initial", "F2: new song's record mode kept");
+  eq(o.spotify_track_id, "trkB", "F2: new song identity kept over the old song's poll");
+  eq(o.title, "Anderer", "F2: new title kept");
+}
+
+// 10) no live guard yet (only identity guard) -> identity overlay only
+{
+  const o = stalePollOverlay({ spotify_track_id: "trkA", observed_at: "2026-12-22T01:00:09.800Z", waveform_live: { "0": [0.9, 0.9] } }, SSE_AT, guardPatch, null);
+  assert(o !== null, "stale poll without live guard -> identity overlay");
+  eq(o.spotify_track_id, "trkB", "identity guard applied");
+  assert(!("waveform_live" in o), "no live guard -> no live fields overlaid");
+}
+
+// 11) LIVE_GUARD_KEYS covers exactly the live fields of the guard
+{
+  eq([...LIVE_GUARD_KEYS].sort(), ["waveform_bpm", "waveform_blocks_collected", "waveform_energy", "waveform_flags", "waveform_key", "waveform_live", "waveform_record_mode", "waveform_recording_status"].sort(), "LIVE_GUARD_KEYS list");
 }
 
 if (failures > 0) {

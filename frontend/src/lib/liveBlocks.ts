@@ -22,6 +22,58 @@ export interface BlocksDelta {
 type Current = NonNullable<PublicStatus["current"]>;
 export type BlocksPatch = Partial<Current>;
 
+// D-636/F1/F2: the live fields of the newest SSE state that the D-509 guard must protect
+// against stale status poll answers (hooks/liveStream.ts lastSseLivePatch)
+export const LIVE_GUARD_KEYS = [
+  "waveform_live",
+  "waveform_blocks_collected",
+  "waveform_flags",
+  "waveform_record_mode",
+  "waveform_recording_status",
+  "waveform_key",
+  "waveform_bpm",
+  "waveform_energy",
+] as const;
+
+// F1/F2: overlay for a stale status poll answer (its current.observed_at is older than the
+// newest SSE event). Identity/position fields always come from the SSE identity guard. Live
+// fields: on a cross-song answer (the OLD song) the SSE live guard wins outright, so the old
+// song's blocks/mode can never leak into the new current; on a SAME-SONG answer the poll's
+// DB-backed live values are merged with the guard (union of live blocks, max frontier, guard
+// wins the scalar live fields) - a stale answer served before the background merge committed
+// (empty waveform_live, e.g. the refetch right after a track_change) must never wipe newer
+// SSE blocks. Returns null when the poll answer is not stale (nothing to overlay).
+export function stalePollOverlay(
+  pollCurrent: Current | null | undefined,
+  lastSseObservedAt: string | null,
+  lastSsePatch: Partial<Current> | null,
+  lastSseLivePatch: BlocksPatch | null,
+): BlocksPatch | null {
+  const cur = pollCurrent?.observed_at;
+  if (!cur || !lastSseObservedAt || cur >= lastSseObservedAt) return null;
+  const guardTrack = (lastSsePatch?.spotify_track_id ?? null) as string | null;
+  const pollTrack = (pollCurrent?.spotify_track_id ?? null) as string | null;
+  const crossSong = pollTrack !== guardTrack;
+  const overlay: Record<string, unknown> = { ...(lastSsePatch ?? {}) };
+  if (crossSong || !lastSseLivePatch) {
+    Object.assign(overlay, lastSseLivePatch ?? {});
+    return overlay as BlocksPatch;
+  }
+  const pollLive = (pollCurrent?.waveform_live ?? {}) as Record<string, unknown>;
+  const guardLive = (lastSseLivePatch.waveform_live ?? {}) as Record<string, unknown>;
+  overlay.waveform_live = { ...pollLive, ...guardLive };
+  const pc = pollCurrent?.waveform_blocks_collected;
+  const gc = lastSseLivePatch.waveform_blocks_collected;
+  const pollCollected = typeof pc === "number" ? pc : 0;
+  const guardCollected = typeof gc === "number" ? gc : 0;
+  overlay.waveform_blocks_collected = Math.max(pollCollected, guardCollected);
+  for (const k of LIVE_GUARD_KEYS) {
+    if (k === "waveform_live" || k === "waveform_blocks_collected") continue;
+    if (k in lastSseLivePatch) overlay[k] = lastSseLivePatch[k];
+  }
+  return overlay as BlocksPatch;
+}
+
 // Returns the patch to apply to current, or null when the delta belongs to another track
 // (identity mismatch) and must be skipped.
 export function blocksDeltaPatch(current: Current, d: BlocksDelta): BlocksPatch | null {
