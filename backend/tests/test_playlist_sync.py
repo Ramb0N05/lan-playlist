@@ -331,3 +331,104 @@ async def test_d567_concurrent_heartbeat_sync_add_song_no_lock_errors(file_db):
         assert check.execute(select(func.count(PlayHistory.id)).where(PlayHistory.event_id == event.id)).scalar_one() >= 1
     finally:
         check.close()
+
+
+# --- F3: every sync must set position_in_playlist 1..N in the exact Spotify item order ---
+
+class _PagedClient:
+    """F3: paginated items (limit 100) plus get_playlist for the snapshot/meta paths."""
+
+    def __init__(self, items, snapshot="snap-f3"):
+        self._items = items
+        self._snapshot = snapshot
+        self.calls = 0
+
+    async def get_playlist_items(self, playlist_id, token, offset=0, limit=100):
+        self.calls += 1
+        page = self._items[offset:offset + limit]
+        nxt = offset + limit < len(self._items)
+        return {"items": page, "total": len(self._items), "limit": limit, "offset": offset, "next": "x" if nxt else None}
+
+    async def get_playlist(self, playlist_id, token):
+        return {"id": playlist_id, "snapshot_id": self._snapshot, "name": "P", "public": True,
+                "items": {"total": len(self._items)}}
+
+
+def _seed_reversed(db, event, tids):
+    """F3: seed the DB in the exact REVERSE of the upcoming Spotify order (positions 1..N)."""
+    now = to_iso(datetime.now(timezone.utc))
+    for pos, tid in enumerate(reversed(tids), start=1):
+        db.add(Song(event_id=event.id, spotify_track_id=tid, title=f"Song {tid}", artist="K",
+                    duration_ms=1000, added_by_user_id=None, added_at=now, position_in_playlist=pos))
+    db.commit()
+
+
+def _assert_spotify_order(db, event, tids):
+    """F3: DB positions 1..N in Spotify order AND the queue query (order_by position, id)
+    returns exactly that order."""
+    songs = db.execute(
+        select(Song).where(Song.event_id == event.id, Song.removed_at.is_(None))
+        .order_by(Song.position_in_playlist, Song.id)
+    ).scalars().all()
+    assert [s.spotify_track_id for s in songs] == tids, "queue order != spotify order"
+    by_tid = {s.spotify_track_id: s.position_in_playlist for s in songs}
+    for i, tid in enumerate(tids, start=1):
+        assert by_tid[tid] == i, f"{tid}: position_in_playlist {by_tid[tid]} != {i}"
+
+
+def _f3_tids(n=250):
+    return [f"{i:022d}" for i in range(n)]
+
+
+def test_f3_sync_playlist_from_spotify_positions_match_spotify_order_250_items(db, event):
+    """F3: >100 items (3 pages, limit 100) with the DB seeded in reverse order - after the
+    sync, position_in_playlist must be 1..N in exactly the GET /items order."""
+    tids = _f3_tids()
+    _seed_reversed(db, event, tids)
+    client = _PagedClient([_item(t) for t in tids])
+    result = asyncio.run(sync_playlist_from_spotify(db, client, event, "admin-token"))
+    assert result["synced"] is True and result["total"] == 250
+    assert client.calls == 3, f"F3: pagination must fetch all 3 pages, got {client.calls}"
+    db.expire_all()
+    _assert_spotify_order(db, event, tids)
+
+
+def test_f3_sync_event_playlist_positions_match_spotify_order_250_items(db, event):
+    """F3: the watchdog/event-driven path sync_event_playlist must produce the same order."""
+    from app.services.playlist import sync_event_playlist
+
+    tids = _f3_tids()
+    _seed_reversed(db, event, tids)
+    client = _PagedClient([_item(t) for t in tids])
+    result = asyncio.run(sync_event_playlist(db, client, event, "admin-token"))
+    assert result["synced"] is True and result["total"] == 250
+    db.expire_all()
+    _assert_spotify_order(db, event, tids)
+
+
+def test_f3_ensure_playlist_synced_positions_match_spotify_order_250_items(db, event):
+    """F3: the snapshot-gated path ensure_playlist_synced must produce the same order."""
+    from app.services.playlist import ensure_playlist_synced
+
+    tids = _f3_tids()
+    _seed_reversed(db, event, tids)
+    client = _PagedClient([_item(t) for t in tids])
+    result = asyncio.run(ensure_playlist_synced(db, client, event, "admin-token"))
+    assert result["synced"] is True and not result.get("skipped")
+    db.expire_all()
+    _assert_spotify_order(db, event, tids)
+
+
+def test_f3_renumber_positions_sees_pending_position_updates(db, event):
+    """F3 root cause pin: renumber_positions must see pending (unflushed) position updates -
+    the session runs with autoflush=False, so without the flush it renumbers in the OLD order."""
+    from app.services.playlist import renumber_positions
+
+    tids = _f3_tids(5)
+    _seed_reversed(db, event, tids)
+    # simulate the sync's per-song assignment (pending, unflushed) without committing
+    for pos, tid in enumerate(tids, start=1):
+        db.execute(select(Song).where(Song.event_id == event.id, Song.spotify_track_id == tid)).scalar_one().position_in_playlist = pos
+    renumber_positions(db, event.id)
+    db.expire_all()
+    _assert_spotify_order(db, event, tids)

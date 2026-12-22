@@ -632,6 +632,10 @@ def renumber_positions(db: Session, event_id: int) -> None:
     """Positions are always consecutive 1..N matching the playlist order (no duplicates).
     B4: removed songs (removed_at set) keep their old position and are skipped - only
     active songs are renumbered."""
+    # flush pending position updates first: the session runs with autoflush=False, so the
+    # re-query below would otherwise read the OLD DB positions and renumber in the old
+    # order (e.g. after the sync's per-song position assignment in _reconcile_playlist_sync_txn)
+    db.flush()
     songs = db.execute(
         select(Song).where(Song.event_id == event_id, Song.removed_at.is_(None)).order_by(Song.position_in_playlist, Song.id)
     ).scalars().all()
