@@ -3604,3 +3604,83 @@ def test_d639_f1_complete_old_song_then_new_recording_shows_new_live_wave(db, ev
     assert snap["waveform_live"] == {"0": [0.4, 0.4], "1": [0.4, 0.4]}, f"F1: waveform_live must contain exactly the new song's blocks: {snap['waveform_live']}"
     assert snap["blocks_collected"] == 2
     device_routes._wf_sessions.clear()
+
+
+# --- D-640: a waveform_ack must never cross a track change ---
+
+
+def test_d640_lazy_change_beat_does_not_deliver_old_song_ack(db, event, song, device, monkeypatch):
+    # D-640: with WAVEFORM_ACK_MODE=lazy the response of the track-change beat acked the
+    # PREVIOUS beat's batch - a slot of the OLD song whose index is only valid on the old
+    # track's raster (e.g. 99 of a 100-block song). It must be discarded, not delivered:
+    # the change-beat response carries only the NEW song's own watermark, B's samples
+    # merge into B's row and the "blocks" delta starts at block index 0.
+    from app.services import live as live_hub
+
+    _daemon_mode_ack(monkeypatch, "lazy")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    events = []
+    monkeypatch.setattr(live_hub, "publish", lambda e, d: events.append((e, d)))
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    # song A plays to its end: last batch carries blocks 95..99 (old raster max = 99)
+    res1 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 9900},
+                                         samples=[[i, [0.5, 0.5]] for i in range(95, 100)]), db=db, x_device_token="tok")
+    db.commit()
+    assert res1["waveform_ack"] == 99  # R3: A's committed batch acked in the same beat
+    # change beat to B (record-needed, no row yet) with B's first samples at block 0..1
+    events.clear()
+    res2 = device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100},
+                                         samples=[[0, [0.4, 0.4]], [1, [0.4, 0.4]]]), db=db, x_device_token="tok")
+    db.commit()
+    # RED before the fix: res2 carried the OLD song's index 99; the ack must stay on B's raster
+    assert res2.get("waveform_ack") == 1, f"D-640: change-beat ack must be B's own watermark 1, not the old song's 99: {res2.get('waveform_ack')}"
+    # B's samples merged into B's row, transport started at block index 0
+    row_b = wr.get_recording(db, event.id, "trk-rec2")
+    assert row_b is not None and wr._load_blocks(row_b) == {0: [0.4, 0.4], 1: [0.4, 0.4]}
+    blocks = [d for e, d in events if e == "blocks"]
+    assert blocks and all(d.get("spotify_track_id") == "trk-rec2" for d in blocks), f"D-640: blocks delta must carry the new track id: {blocks}"
+    assert blocks and min(int(s[0]) for s in blocks[0]["samples"]) == 0, f"D-640: B's transport must start at block 0: {blocks}"
+    # the next beat of B acks only B's slot - never the old raster again
+    res3 = device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 300},
+                                        samples=[[2, [0.4, 0.4]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert res3.get("waveform_ack") == 2, f"D-640: later beats ack only the new track's watermark: {res3.get('waveform_ack')}"
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+
+
+def test_d640_lazy_change_to_unmatched_track_discards_pending_slot(db, event, song, device, monkeypatch):
+    # D-640 defensive case: the new track matches NO playlist song (wf_song is None, the
+    # ack logic does not run on that beat) - the old song's pending slot must still be
+    # discarded, so a later beat can never receive the stale old-raster index
+    _daemon_mode_ack(monkeypatch, "lazy")
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()
+    db.add(Song(event_id=event.id, spotify_track_id="trk-rec2", title="Anderer", artist="Andere",
+                duration_ms=8000, added_by_user_id=None, added_at=to_iso(datetime.now(timezone.utc)), position_in_playlist=2))
+    device.last_report_json = json.dumps({"playback": PLAYING, "audio_devices": []})
+    device.last_seen = to_iso(datetime.now(timezone.utc))
+    db.commit()
+    res1 = device_routes.heartbeat(_beat({**PLAYING, "position_ms": 9900},
+                                         samples=[[i, [0.5, 0.5]] for i in range(95, 100)]), db=db, x_device_token="tok")
+    db.commit()
+    assert res1["waveform_ack"] == 99
+    assert device_routes._wf_ack_pending.get(device.id, {}).get("ack") == 99  # A's slot parked
+    # change to a title that matches no playlist song: no ack logic runs, slot must die here
+    res2 = device_routes.heartbeat(_beat({**PLAYING, "title": "Unbekannt", "artist": "X", "position_ms": 50}),
+                                    db=db, x_device_token="tok")
+    db.commit()
+    assert "waveform_ack" not in res2
+    assert device_routes._wf_ack_pending == {}, f"D-640: pending slot of the old song must be discarded on the change beat: {device_routes._wf_ack_pending}"
+    # the next matched beat (B) must not receive the stale old-raster index either
+    res3 = device_routes.heartbeat(_beat({**PLAYING, "title": "Anderer", "artist": "Andere", "position_ms": 100},
+                                         samples=[[0, [0.4, 0.4]]]), db=db, x_device_token="tok")
+    db.commit()
+    assert res3.get("waveform_ack") == 0, f"D-640: stale slot survived into a later beat: {res3.get('waveform_ack')}"
+    device_routes._wf_sessions.clear()
+    device_routes._wf_ack_pending.clear()

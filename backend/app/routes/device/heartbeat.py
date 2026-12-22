@@ -620,6 +620,13 @@ def heartbeat(payload: dict, db: Session = Depends(get_db), x_device_token: str 
         wf_song = None
         if wf_event is not None and new_playback.get("title"):
             wf_song = match_daemon_track(db, wf_event.id, new_playback.get("title"), new_playback.get("artist"))
+        if song_changed:
+            # D-640: a waveform_ack index is only valid on the raster of the track whose
+            # batch was received - a pending slot of the PREVIOUS track must be discarded
+            # here, never delivered. This also covers a new track that matches no playlist
+            # song (wf_song None), where the ack logic below does not run at all and the
+            # stale slot would otherwise survive into a later beat.
+            _wf_ack_pending.pop(device.id, None)
         candidate_ack = None
         if isinstance(waveform_samples, list) and waveform_samples and wf_event is not None and wf_song is not None:
             parsed = waveform_recording.parse_samples(waveform_samples)
